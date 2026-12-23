@@ -27,14 +27,7 @@ struct OutgoingToast: View {
                 Label(mailbox.map { "Message sent from \($0)" } ?? "Message sent", systemImage: "checkmark")
             }
         }
-        .font(Theme.Font.bodyMedium)
-        .foregroundStyle(Theme.Palette.sidebarTextStrong)
-        .padding(.horizontal, Theme.Space.l)
-        .frame(height: 36)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sidebarSelected))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-            .strokeBorder(Theme.Palette.sidebarHairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+        .toastFrame()
     }
 }
 

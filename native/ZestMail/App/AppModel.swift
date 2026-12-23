@@ -115,6 +115,10 @@ final class AppModel {
             let store = try environment.openStore()
             self.store = store
             let calendar = CalendarModel(store: store, settings: environment.settings)
+            calendar.editor.accountOnScreen = { [weak self] in self?.activeID }
+            calendar.editor.suggestPeople = { [weak self] account, text in
+                self?.sessions.first { $0.accountID == account }?.directory.suggest(text) ?? []
+            }
             self.calendar = calendar
             // Restoring does not touch the network: credentials are in Keychain, messages in the database.
             var restored: [ConnectedAccount] = []

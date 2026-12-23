@@ -1630,12 +1630,379 @@ enum DebugSupport {
             let hidden = await wait(seconds: 5) { calendar.occurrences.count < before && !calendar.occurrences.contains { $0.calendar == team.id } }
             check("calendar: a hidden calendar leaves the grid", hidden, "\(before) → \(calendar.occurrences.count)")
             calendar.setVisible(team, true)
+            _ = await wait(seconds: 5) { calendar.occurrences.count == before }
+        }
+        await calendarEditing(model: model, calendar: calendar)
+        await calendarMouse(calendar: calendar)
+        // ⌘N: an event here, a message in the mail.
+        if let window = mainWindow, let commandN = key(45, "n", .command, in: window) {
+            let taken = calendar.handleKey(commandN, in: window)
+            check("calendar: ⌘N makes an event", taken && calendar.editor.form?.isNew == true)
+            calendar.editor.cancelForm()
+            _ = await wait(seconds: 3) { window.attachedSheet == nil }
         }
         model.section = .mail
         try? await Task.sleep(for: .milliseconds(500))
         snapshotWindows(named: "calendar-back-to-mail")
+        if let window = NSApp.keyWindow, let commandN = key(45, "n", .command, in: window) {
+            NSApp.postEvent(commandN, atStart: false)
+            let composes = await wait(seconds: 3) { model.session?.composers.isEmpty == false }
+            check("calendar: ⌘N in the mail still writes a message", composes && calendar.editor.form == nil)
+            await model.session?.composers.closeAll()
+        } else {
+            log("calendar: ⌘N in the mail not checked, the window is not key")
+        }
         NSApp.appearance = nil
         log("DONE")
+    }
+
+    /// Edits through the model, as the buttons and the keys make them; the questions are answered here or by pressing
+    /// the buttons of the real dialogs.
+    private static func calendarEditing(model: AppModel, calendar: CalendarModel) async {
+        let editor = calendar.editor, realAsk = editor.ask
+        guard let window = mainWindow, let backend = model.environment.fakeConnector?.mailboxes.first?.calendar else {
+            return check("calendar: editing", false, "no demo calendar")
+        }
+        func found(_ title: String) -> [EventOccurrence] { calendar.occurrences.filter { $0.title == title } }
+        func settle() async { try? await Task.sleep(for: .milliseconds(500)) }
+        func dialog() -> NSWindow? { window.attachedSheet?.attachedSheet ?? window.attachedSheet }
+        func press(_ title: String) async -> Bool {
+            func button(_ view: NSView?) -> NSButton? {
+                guard let view else { return nil }
+                if let button = view as? NSButton, button.title == title { return button }
+                return view.subviews.lazy.compactMap { button($0) }.first
+            }
+            guard await wait(seconds: 3, { button(dialog()?.contentView) != nil }), let found = button(dialog()?.contentView) else { return false }
+            try? await Task.sleep(for: .milliseconds(400))
+            found.performClick(nil)
+            return true
+        }
+        let day = calendar.days[min(1, calendar.days.count - 1)]
+        func at(_ hour: Int, _ minute: Int = 0, on day: Date) -> Date {
+            calendar.calendar.date(bySettingHour: hour, minute: minute, second: 0, of: day) ?? day
+        }
+
+        // Creating: the form, a guest that is not an address, then the event.
+        editor.newEvent(on: day, minute: 16 * 60 + 20)
+        guard let form = editor.form else { return check("calendar: the editor opens", false) }
+        check("calendar: a new event starts at a quarter and lasts an hour", form.start == at(16, 15, on: day) && form.end == at(17, 15, on: day))
+        check("calendar: a new event goes to the primary calendar", calendar.calendar(form.calendar)?.isPrimary == true)
+        form.title = "Debug planning"
+        form.location = "Room Porto"
+        form.guests = [EmailAddress(name: "Maya Chen", email: "maya@northwind.example"), EmailAddress(email: "nobody")]
+        form.notes = "Bring the numbers.\nSecond line."
+        await editor.save()
+        check("calendar: a wrong guest is reported in the editor", editor.form != nil && form.problem?.contains("nobody") == true && found("Debug planning").isEmpty)
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            NSApp.appearance = NSAppearance(named: appearance)
+            await settle()
+            snapshotWindows(named: "calendar-editor-\(name)")
+        }
+        NSApp.appearance = NSAppearance(named: .aqua)
+        form.guests.removeLast()
+        let saving = Task { await editor.save() }
+        let asksGuests = await wait(seconds: 3) { window.attachedSheet?.attachedSheet != nil }
+        await settle()
+        snapshotWindows(named: "calendar-guests-question")
+        let sent = await press("Send")
+        await saving.value
+        let created = await wait(seconds: 3) { found("Debug planning").count == 1 }
+        check("calendar: creating asks about guests and adds the event", asksGuests && sent && created && editor.form == nil && editor.toast?.text == "Event created")
+        _ = await wait(seconds: 3) { window.attachedSheet == nil }
+        await settle()
+        snapshotWindows(named: "calendar-created-toast")
+        let notified = await waitFor(seconds: 5) { await backend.writes.last?.notify == .all }
+        check("calendar: the guests are written to", notified)
+
+        // Moving with the drag of the grid, and back.
+        editor.ask = { _ in 1 }
+        guard let event = found("Debug planning").first else { return }
+        editor.move(event, days: 1, minutes: -128)
+        await settle()
+        snapshotWindows(named: "calendar-drag-light")
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await settle()
+        snapshotWindows(named: "calendar-drag-dark")
+        NSApp.appearance = NSAppearance(named: .aqua)
+        let untouched = found("Debug planning").first?.start == event.start
+        await editor.drop()
+        let target = at(14, 0, on: calendar.calendar.date(byAdding: .day, value: 1, to: day) ?? day)
+        let moved = await wait(seconds: 3) { found("Debug planning").first?.start == target }
+        check("calendar: a dragged event moves by steps", untouched && moved, "\(found("Debug planning").first.map { "\($0.start)" } ?? "-")")
+        if let key = key(6, "z", .command, in: window) { check("calendar: ⌘Z is taken", calendar.handleKey(key, in: window)) }
+        let back = await wait(seconds: 3) { found("Debug planning").first?.start == event.start }
+        check("calendar: undo returns the old time", back)
+        if let event = found("Debug planning").first {
+            editor.resize(event, on: day, minutes: 34)
+            await editor.drop()
+            let longer = await wait(seconds: 3) { found("Debug planning").first?.end == at(17, 45, on: day) }
+            check("calendar: resizing changes the end only", longer && found("Debug planning").first?.start == event.start)
+            await editor.undo()
+            _ = await wait(seconds: 3) { found("Debug planning").first?.end == event.end }
+            editor.move(event, days: 1)
+            let cancelled = key(53, "\u{1b}", in: window).map { calendar.handleKey($0, in: window) } ?? false
+            // The mouse goes on until it is released.
+            editor.move(event, days: 2)
+            await editor.drop()
+            check("calendar: Esc cancels a drag", cancelled && editor.drag == nil && found("Debug planning").first?.start == event.start)
+        }
+
+        // Keys on an open card, and an edit in the form.
+        func open(_ event: EventOccurrence, _ day: Date) { calendar.selection = event.id + "@\(day.timeIntervalSince1970)" }
+        if let event = found("Debug planning").first, let enter = key(36, "\r", in: window), let delete = key(51, "\u{7f}", in: window) {
+            open(event, day)
+            let taken = calendar.handleKey(enter, in: window)
+            let opened = await wait(seconds: 3) { editor.form?.occurrence?.id == event.id }
+            check("calendar: ⏎ opens the editor", taken && opened && editor.form?.patch == EventPatch() && editor.form?.notes == "Bring the numbers.\nSecond line.")
+            editor.form?.title = "Debug review"
+            await editor.save()
+            check("calendar: the editor changes the event", await wait(seconds: 3) { found("Debug review").count == 1 && found("Debug planning").isEmpty })
+            _ = await wait(seconds: 3) { window.attachedSheet == nil }
+            if let event = found("Debug review").first { open(event, day) }
+            _ = calendar.handleKey(delete, in: window)
+            check("calendar: ⌫ deletes", await wait(seconds: 3) { found("Debug review").isEmpty })
+        }
+
+        // A series.
+        editor.ask = realAsk
+        let count = found("Team standup").count
+        guard let standup = found("Team standup").first else { return check("calendar: standup", false) }
+        let deleting = Task { await editor.delete(standup) }
+        _ = await wait(seconds: 3) { window.attachedSheet != nil }
+        await settle()
+        snapshotWindows(named: "calendar-scope-question")
+        let pressed = await press("This Event")
+        await deleting.value
+        let fewer = await wait(seconds: 3) { found("Team standup").count == count - 1 }
+        check("calendar: deleting one occurrence", pressed && fewer, "\(count) → \(found("Team standup").count)")
+        await editor.undo()
+        check("calendar: undo returns the occurrence", await wait(seconds: 3) { found("Team standup").count == count }, "\(found("Team standup").count)")
+        let doubtful = Task { if let event = found("Team standup").first { await editor.delete(event) } }
+        let cancelled = await press("Cancel")
+        await doubtful.value
+        await settle()
+        check("calendar: Cancel in the question changes nothing", cancelled && found("Team standup").count == count)
+
+        editor.ask = { if case let .scope(_, _, scopes) = $0 { scopes.firstIndex(of: .all) } else { 1 } }
+        if let event = found("Team standup").first {
+            await editor.edit(event)
+            check("calendar: the rule of the series is recognized", editor.form?.repeats == .weekdays, editor.form?.repeats.rawValue ?? "-")
+            editor.form?.title = "Debug standup"
+            await editor.save()
+            let renamed = await wait(seconds: 3) { found("Debug standup").count == count && found("Team standup").isEmpty }
+            check("calendar: an edit of all events", renamed, "\(found("Debug standup").count) of \(count)")
+            await editor.undo()
+            _ = await wait(seconds: 3) { found("Team standup").count == count }
+        }
+
+        // A rule the editor cannot say stays as it is; a fixed day is explained.
+        if let event = found("1:1 with Jonas").first {
+            await editor.edit(event)
+            check("calendar: an unusual rule stays custom", editor.form?.repeats == .custom && editor.form?.patch.recurrence == nil)
+            editor.cancelForm()
+        }
+        editor.newEvent(on: day, minute: 18 * 60)
+        editor.form?.title = "Debug monthly"
+        editor.form?.repeats = .monthly
+        await editor.save()
+        _ = await wait(seconds: 3) { !found("Debug monthly").isEmpty }
+        if let event = found("Debug monthly").first {
+            editor.ask = { if case let .scope(_, _, scopes) = $0 { scopes.firstIndex(of: .following) } else { 1 } }
+            await editor.edit(event)
+            check("calendar: a new series is read back", editor.form?.repeats == .monthly)
+            editor.cancelForm()
+            await editor.delete(event)
+            check("calendar: deleting this and following", await wait(seconds: 3) { found("Debug monthly").isEmpty })
+        }
+
+        // Someone's fixed day of the month cannot be moved as a whole.
+        if let primary = calendar.calendars.first(where: \.isPrimary) {
+            editor.ask = { if case let .scope(_, _, scopes) = $0 { scopes.firstIndex(of: .all) } else { 1 } }
+            let number = calendar.calendar.component(.day, from: day)
+            await backend.put(RemoteEvent(id: .init("debug-fixed"), title: "Debug fixed", time: .timed(start: at(8, on: day), end: at(9, on: day), timeZone: calendar.zone.identifier),
+                                          recurrence: ["RRULE:FREQ=MONTHLY;BYMONTHDAY=\(number)"]), in: RemoteCalendarID(primary.name))
+            calendar.refresh()
+            _ = await wait(seconds: 5) { !found("Debug fixed").isEmpty }
+            if let event = found("Debug fixed").first {
+                editor.move(event, days: 1)
+                await editor.drop()
+                await settle()
+                check("calendar: a series on a fixed day explains itself", editor.notice?.contains("fixed day") == true && found("Debug fixed").first?.start == event.start)
+                snapshotWindows(named: "calendar-fixed-day")
+            } else { check("calendar: a series on a fixed day explains itself", false, "no event") }
+        }
+
+        // A calendar that cannot be edited.
+        if let holidays = calendar.calendars.first(where: { !$0.canEdit }) {
+            calendar.show(calendar.calendar.date(from: DateComponents(year: calendar.calendar.component(.year, from: Date()), month: 1, day: 1)) ?? Date())
+            _ = await wait(seconds: 5) { calendar.occurrences.contains { $0.calendar == holidays.id } }
+            if let event = calendar.occurrences.first(where: { $0.calendar == holidays.id }) {
+                let before = calendar.occurrences
+                editor.move(event, days: 1)
+                let refusesDrag = editor.drag == nil
+                await editor.edit(event)
+                await editor.delete(event)
+                await settle()
+                check("calendar: a read-only calendar refuses", !editor.canEdit(event) && refusesDrag && editor.form == nil && calendar.occurrences == before)
+            } else { check("calendar: a read-only calendar refuses", false, "no event") }
+            calendar.showToday()
+        }
+
+        // The server refuses an edit.
+        await backend.failWrites(with: BackendError.server(status: 403, message: "No."))
+        editor.newEvent(on: day, minute: 18 * 60)
+        editor.form?.title = "Debug refused"
+        await editor.save()
+        let failed = await wait(seconds: 5) { calendar.statuses.values.contains { $0.lastWriteFailure != nil } }
+        let gone = await wait(seconds: 5) { found("Debug refused").isEmpty }
+        await settle()
+        snapshotWindows(named: "calendar-refused")
+        await backend.failWrites(with: nil)
+        check("calendar: a refused edit is reported and taken back", failed && gone && !editor.canUndo)
+        for account in calendar.statuses.keys { calendar.dismissWriteFailure(of: account) }
+        check("calendar: the report can be dismissed", await wait(seconds: 3) { calendar.statuses.values.allSatisfy { $0.lastWriteFailure == nil } })
+        editor.ask = realAsk
+    }
+
+    /// The same with the mouse: real events sent to the window at places of the hour grid and the month.
+    private static func calendarMouse(calendar: CalendarModel) async {
+        let editor = calendar.editor
+        guard let window = mainWindow else { return check("calendar: mouse", false) }
+        let realAsk = editor.ask
+        editor.ask = { _ in 0 }
+        defer { editor.ask = realAsk }
+        // A window in the background does not take a drag.
+        NSApp.activate()
+        window.makeKeyAndOrderFront(nil)
+        guard await wait(seconds: 5, { window.isKeyWindow }) else {
+            return log("calendar: the mouse not checked, the window is not key")
+        }
+        calendar.showToday()
+        calendar.mode = .week
+        try? await Task.sleep(for: .milliseconds(800))
+        func scrollView(_ view: NSView?) -> NSScrollView? {
+            guard let view else { return nil }
+            if let scroll = view as? NSScrollView, let height = scroll.documentView?.frame.height, abs(height - (52 * 24 + 16)) < 2 { return scroll }
+            return view.subviews.lazy.compactMap { scrollView($0) }.first
+        }
+        guard let document = scrollView(window.contentView)?.documentView else { return check("calendar: mouse", false, "no grid") }
+        func point(_ column: Int, _ hour: Double, _ share: CGFloat = 0.5) -> NSPoint {
+            let width = (document.frame.width - 58) / 7
+            let y = 8 + CGFloat(hour) * 52
+            return document.convert(NSPoint(x: 58 + width * (CGFloat(column) + share), y: document.isFlipped ? y : document.frame.height - y), to: nil)
+        }
+        func send(_ type: NSEvent.EventType, _ point: NSPoint, _ count: Int = 1) async {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: count,
+                                                 pressure: type == .leftMouseUp ? 0 : 1) else { return }
+            NSApp.postEvent(event, atStart: false)
+            try? await Task.sleep(for: .milliseconds(40))
+        }
+        func drag(_ from: NSPoint, _ to: NSPoint, midway: () -> Void = {}) async {
+            await send(.leftMouseDown, from)
+            for step in 1...8 {
+                let share = CGFloat(step) / 8
+                await send(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share))
+            }
+            midway()
+            await send(.leftMouseUp, to)
+            try? await Task.sleep(for: .milliseconds(700))
+        }
+        func hour(_ date: Date?) -> Double {
+            guard let date else { return -1 }
+            let parts = calendar.calendar.dateComponents([.hour, .minute], from: date)
+            return Double(parts.hour ?? 0) + Double(parts.minute ?? 0) / 60
+        }
+        func column(_ date: Date?) -> Int { date.flatMap { date in calendar.days.lastIndex { $0 <= date } } ?? -1 }
+        func close() async {
+            editor.cancelForm()
+            _ = await wait(seconds: 3) { window.attachedSheet == nil }
+            try? await Task.sleep(for: .milliseconds(300))
+        }
+
+        for count in 1...2 { await send(.leftMouseDown, point(5, 12.1), count); await send(.leftMouseUp, point(5, 12.1), count) }
+        _ = await wait(seconds: 2) { editor.form != nil }
+        check("calendar: a double click makes an hour", column(editor.form?.start) == 5 && hour(editor.form?.start) == 12 && hour(editor.form?.end) == 13,
+              "\(column(editor.form?.start)) \(hour(editor.form?.start))")
+        await close()
+
+        await drag(point(5, 13.1), point(5, 14.9))
+        check("calendar: a drag draws an event", column(editor.form?.start) == 5 && hour(editor.form?.start) == 13 && hour(editor.form?.end) == 15,
+              "\(hour(editor.form?.start))–\(hour(editor.form?.end))")
+        editor.form?.title = "Mouse event"
+        try? await Task.sleep(for: .milliseconds(300))
+        await editor.save()
+        _ = await wait(seconds: 3) { window.attachedSheet == nil && calendar.occurrences.contains { $0.title == "Mouse event" } }
+        try? await Task.sleep(for: .milliseconds(400))
+        func event() -> EventOccurrence? { calendar.occurrences.first { $0.title == "Mouse event" } }
+
+        await drag(point(5, 13.5), point(6, 11.5)) { snapshotWindows(named: "calendar-mouse-drag") }
+        check("calendar: the mouse moves an event to another day", column(event()?.start) == 6 && hour(event()?.start) == 11 && hour(event()?.end) == 13,
+              "\(column(event()?.start)) \(hour(event()?.start))–\(hour(event()?.end))")
+        check("calendar: a drag does not open the card", calendar.selection == nil)
+        await drag(point(6, 12.94), point(6, 13.94))
+        check("calendar: the lower edge changes the length", hour(event()?.start) == 11 && hour(event()?.end) == 14, "\(hour(event()?.start))–\(hour(event()?.end))")
+        await send(.leftMouseDown, point(6, 12)); await send(.leftMouseUp, point(6, 12))
+        let opened = await wait(seconds: 2) { calendar.selectedOccurrence?.title == "Mouse event" }
+        check("calendar: a click still opens the card", opened)
+        // The card is a window of its own: the key goes to whichever window has the keyboard.
+        try? await Task.sleep(for: .milliseconds(600))
+        if let target = NSApp.keyWindow, let enter = key(36, "\r", in: target) { NSApp.postEvent(enter, atStart: false) }
+        let edits = await wait(seconds: 3) { editor.form?.title == "Mouse event" }
+        check("calendar: ⏎ works on a card opened with the mouse", edits, NSApp.keyWindow === window ? "" : "the card has the keyboard")
+        await close()
+        calendar.selection = nil
+        try? await Task.sleep(for: .milliseconds(500))
+
+        // The month: cells are a seventh of the width and a sixth of the height under the row of weekdays.
+        calendar.mode = .month
+        try? await Task.sleep(for: .milliseconds(800))
+        guard let content = window.contentView, let first = calendar.days.first, let start = event()?.start else { return }
+        let index = calendar.calendar.dateComponents([.day], from: first, to: calendar.calendar.startOfDay(for: start)).day ?? 0
+        let left = window.frame.width - document.frame.width, top: CGFloat = 52 + 1 + 26 + 1
+        let cell = CGSize(width: document.frame.width / 7, height: (content.frame.height - top) / 6)
+        func place(_ index: Int, _ depth: CGFloat) -> NSPoint {
+            NSPoint(x: left + cell.width * (CGFloat(index % 7) + 0.5), y: content.frame.height - top - cell.height * CGFloat(index / 7) - depth)
+        }
+        let line = calendar.occurrences(on: calendar.days[index]).firstIndex { $0.title == "Mouse event" } ?? 0
+        await drag(place(index, 28 + 10 + 19 * CGFloat(line)), place(index - 7, 60)) { snapshotWindows(named: "calendar-month-drag") }
+        let week = calendar.calendar.date(byAdding: .day, value: -7, to: start)
+        check("calendar: a drag in the month keeps the hour", event()?.start == week, "\(event().map { "\($0.start)" } ?? "-")")
+        for count in 1...2 { await send(.leftMouseDown, place(index, cell.height - 8), count); await send(.leftMouseUp, place(index, cell.height - 8), count) }
+        _ = await wait(seconds: 2) { editor.form != nil }
+        check("calendar: a double click in the month makes an all-day event",
+              editor.form?.isAllDay == true && editor.form?.time.firstDay == CalendarDay(calendar.days[index], in: calendar.zone))
+        try? await Task.sleep(for: .milliseconds(400))
+        snapshotWindows(named: "calendar-editor-all-day")
+        editor.form?.title = "Mouse day"
+        await editor.save()
+        _ = await wait(seconds: 3) { window.attachedSheet == nil }
+
+        // The strip of all-day events: its last row ends 5 above the grid.
+        calendar.show(calendar.days[index], mode: .week)
+        try? await Task.sleep(for: .milliseconds(800))
+        if let scroll = scrollView(window.contentView), let bar = calendar.occurrences.first(where: { $0.title == "Mouse day" }) {
+            let frame = scroll.convert(scroll.bounds, to: nil), width = (frame.width - 58) / 7
+            let from = column(bar.start), to = from == 0 ? 1 : from - 1
+            // The first row: under the header, its line and the day titles.
+            let depth = window.frame.height - (52 + 1 + 40 + 11)
+            await drag(NSPoint(x: frame.minX + 58 + width * (CGFloat(from) + 0.5), y: depth), NSPoint(x: frame.minX + 58 + width * (CGFloat(to) + 0.5), y: depth)) {
+                snapshotWindows(named: "calendar-all-day-drag")
+            }
+            let now = calendar.occurrences.first { $0.title == "Mouse day" }
+            check("calendar: an all-day bar moves between days", column(now?.start) == to && now?.isAllDay == true, "\(from) → \(column(now?.start))")
+        } else { check("calendar: an all-day bar moves between days", false, "no bar") }
+        calendar.showToday()
+    }
+
+    /// `wait` for a condition that has to be asked of an actor.
+    private static func waitFor(seconds: Double, _ condition: () async -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while ContinuousClock.now < deadline {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        return await condition()
     }
 
     private static func wait(seconds: Double, _ condition: () -> Bool) async -> Bool {

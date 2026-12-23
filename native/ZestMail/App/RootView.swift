@@ -85,6 +85,10 @@ struct MainView: View {
         .overlay(alignment: .bottomLeading) {
             // A message may have been sent from another mailbox's window: it can be taken back from here too.
             VStack(alignment: .leading, spacing: Theme.Space.s) {
+                if let toast = calendarToast {
+                    CalendarToast(toast: toast) { Task { await model.calendar?.editor.undo() } }
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
                 ForEach(outgoing) { sender in
                     if let toast = sender.toast {
                         OutgoingToast(state: toast, mailbox: sender === session ? nil : sender.name.text) { sender.undoSend($0) }
@@ -97,7 +101,10 @@ struct MainView: View {
             .padding(.bottom, 40)
         }
         .animation(.easeOut(duration: 0.18), value: outgoing.map(\.toast))
+        .animation(.easeOut(duration: 0.18), value: calendarToast)
     }
+
+    private var calendarToast: CalendarEditor.Toast? { model.section == .calendar ? model.calendar?.editor.toast : nil }
 
     private var outgoing: [MailSession] { model.sessions.filter { $0.toast != nil } }
 

@@ -12,7 +12,7 @@ struct CalendarView: View {
         VStack(spacing: 0) {
             CalendarHeader(calendar: calendar)
             Hairline()
-            ForEach(notices, id: \.account) { notice in
+            ForEach(notices) { notice in
                 AccessNotice(text: notice.text, action: notice.action)
                 Hairline()
             }
@@ -30,26 +30,49 @@ struct CalendarView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Theme.Palette.card)
+        // At the bottom: the top may be taken by the bars of `notices`.
+        .overlay(alignment: .bottom) {
+            if let notice = calendar.editor.notice {
+                NoticeBanner(text: notice)
+                    .frame(maxWidth: 460)
+                    .padding(.bottom, Theme.Space.l)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: calendar.editor.notice)
+        .sheet(item: Bindable(calendar.editor).form) { EventEditorView(calendar: calendar, form: $0) }
     }
 
-    private struct Notice {
-        var account: AccountID
+    private struct Notice: Identifiable {
+        var id: String
         var text: String
         var action: (title: String, run: () -> Void)?
     }
 
+    private var notices: [Notice] { failureNotices + accessNotices }
+
+    /// Edits the server has refused. They are already taken back on the grid.
+    private var failureNotices: [Notice] {
+        model.sessions.compactMap { session in
+            guard let failure = calendar.statuses[session.accountID]?.lastWriteFailure else { return nil }
+            let event = failure.eventTitle.isEmpty ? "the event" : "“\(failure.eventTitle)”"
+            return Notice(id: failure.id.uuidString, text: "Couldn’t \(failure.kind == .delete ? "delete" : "save") \(event): \(failure.message)",
+                          action: ("Dismiss", { calendar.dismissWriteFailure(of: session.accountID) }))
+        }
+    }
+
     /// Accounts whose calendars cannot be read, and what to do about it.
-    private var notices: [Notice] {
+    private var accessNotices: [Notice] {
         model.sessions.compactMap { session in
             switch calendar.problem(of: session.accountID) {
             case .accessNeeded:
-                Notice(account: session.accountID, text: "\(session.name.text) is signed in without access to its calendar.",
+                Notice(id: "access-\(session.accountID)", text: "\(session.name.text) is signed in without access to its calendar.",
                        action: ("Grant Access", { model.signInAgain(to: session) }))
             case .signInNeeded:
-                Notice(account: session.accountID, text: "Sign in to \(session.name.text) again to update its calendar.",
+                Notice(id: "access-\(session.accountID)", text: "Sign in to \(session.name.text) again to update its calendar.",
                        action: ("Sign In", { model.signInAgain(to: session) }))
             case let .unavailable(reason):
-                Notice(account: session.accountID, text: "The calendar of \(session.name.text) is unavailable. \(reason)")
+                Notice(id: "access-\(session.accountID)", text: "The calendar of \(session.name.text) is unavailable. \(reason)")
             case .offline, .failed, nil:
                 nil
             }
@@ -106,6 +129,13 @@ private struct CalendarHeader: View {
                 PlainIconButton(systemImage: "arrow.clockwise", help: ActionHint.text("Refresh", key: "⌘R")) { calendar.refresh() }
             }
             ModePicker(mode: $calendar.mode)
+            Button { calendar.editor.newEvent() } label: { Label("New Event", systemImage: "plus") }
+                .buttonStyle(ZestButtonStyle())
+                .fixedSize()
+                .disabled(!calendar.editor.canCreate)
+                .opacity(calendar.editor.canCreate ? 1 : 0.5)
+                .help(ActionHint.text("New Event", key: "⌘N"))
+                .padding(.leading, Theme.Space.xs)
         }
         .padding(.horizontal, Theme.Space.l)
         .frame(height: Theme.Layout.headerHeight)
@@ -240,8 +270,48 @@ struct EventBlock: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .opacity(calendar.editor.draggedID == occurrence.id && !isBar ? 0.4 : 1)
         .onHover { isHovered = $0 }
         .popover(isPresented: isOpen, arrowEdge: .trailing) { EventCard(calendar: calendar, occurrence: occurrence) }
         .accessibilityLabel("\(EventText.title(occurrence)), \(occurrence.isAllDay ? "all day" : EventText.span(occurrence))")
+        .accessibilityActions {
+            if calendar.editor.canEdit(occurrence) {
+                Button("Edit") { Task { await calendar.editor.edit(occurrence) } }
+                Button("Delete") { Task { await calendar.editor.delete(occurrence) } }
+            }
+        }
+    }
+}
+
+/// An event in the place it is being dragged to, or a new one while its editor is open.
+struct EventGhost: View {
+    let calendar: CalendarModel
+    let preview: CalendarEditor.Preview
+    /// Enough height for a second line.
+    var showsTime = true
+
+    var body: some View {
+        let color = preview.calendar.map(calendar.color(of:)) ?? Theme.Palette.accent
+        let time = "\(EventText.time(preview.start)) – \(EventText.time(preview.end))"
+        VStack(alignment: .leading, spacing: 0) {
+            Text(showsTime || preview.isAllDay ? preview.title : "\(EventText.time(preview.start)) \(preview.title)")
+                .font(Theme.Font.smallMedium)
+                .foregroundStyle(Theme.Palette.textPrimary)
+            if showsTime, !preview.isAllDay {
+                Text(time).font(Theme.Font.caption).monospacedDigit().foregroundStyle(Theme.Palette.textSecondary)
+            }
+        }
+        .lineLimit(1)
+        .padding(.leading, 10)
+        .padding(.trailing, 3)
+        .padding(.top, 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(color.opacity(0.32)))
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(Theme.Palette.card))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.small).strokeBorder(color, lineWidth: 1.5))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
+        .shadow(color: Theme.Palette.shadow, radius: 5, y: 2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 }

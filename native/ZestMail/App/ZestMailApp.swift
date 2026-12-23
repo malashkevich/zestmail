@@ -16,9 +16,7 @@ struct ZestMailApp: App {
         .defaultSize(width: 1240, height: 780)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Message") { model.session?.compose() }
-                    .keyboardShortcut("n", modifiers: .command)
-                    .disabled(model.session == nil)
+                NewItemCommand(model: model)
             }
             CommandMenu("Message") {
                 Button("Reply") { model.session?.reply(.reply) }
@@ -30,19 +28,7 @@ struct ZestMailApp: App {
                     // ⇧H works in the window without the menu, see MailSession.handleKey.
                     Button("Show or Hide HubSpot") { hubspot.toggle() }
                 }
-                Button("Refresh") {
-                    model.session?.refresh()
-                    model.calendar?.refresh()
-                }
-                .keyboardShortcut("r", modifiers: .command)
-                .disabled(model.session == nil)
-                Divider()
-                Button("Mail") { model.section = .mail }
-                    .keyboardShortcut("1", modifiers: .command)
-                    .disabled(model.session == nil)
-                Button("Calendar") { model.section = .calendar }
-                    .keyboardShortcut("2", modifiers: .command)
-                    .disabled(model.session == nil)
+                SectionCommands(model: model)
                 Divider()
             }
             CommandMenu("Account") {
@@ -52,6 +38,48 @@ struct ZestMailApp: App {
         Settings {
             SettingsView(loginItem: model.loginItem)
         }
+    }
+}
+
+// Views of their own: a menu item written right in `commands` does not notice when the model changes, and stays as it
+// was at launch, before there was a mailbox.
+
+/// One key for both sections: a new thing of the one on the screen.
+private struct NewItemCommand: View {
+    let model: AppModel
+
+    var body: some View {
+        Button(model.section == .calendar ? "New Event" : "New Message") {
+            if model.section == .calendar, let editor = model.calendar?.editor {
+                model.showMainWindow()
+                editor.newEvent()
+            } else {
+                model.session?.compose()
+            }
+        }
+        .keyboardShortcut("n", modifiers: .command)
+        .disabled(model.session == nil)
+    }
+}
+
+/// Refreshing, and the switch between the mail and the calendar.
+private struct SectionCommands: View {
+    let model: AppModel
+
+    var body: some View {
+        Button("Refresh") {
+            model.session?.refresh()
+            model.calendar?.refresh()
+        }
+        .keyboardShortcut("r", modifiers: .command)
+        .disabled(model.session == nil)
+        Divider()
+        Button("Mail") { model.section = .mail }
+            .keyboardShortcut("1", modifiers: .command)
+            .disabled(model.session == nil)
+        Button("Calendar") { model.section = .calendar }
+            .keyboardShortcut("2", modifiers: .command)
+            .disabled(model.session == nil)
     }
 }
 

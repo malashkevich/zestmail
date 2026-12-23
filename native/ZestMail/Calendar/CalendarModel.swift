@@ -28,6 +28,7 @@ final class CalendarModel {
         didSet {
             guard mode != oldValue else { return }
             settings.set(mode.rawValue, forKey: Self.modeKey)
+            editor.resetDrag()
             watchOccurrences()
         }
     }
@@ -39,6 +40,9 @@ final class CalendarModel {
     private(set) var statuses: [AccountID: CalendarStatus] = [:]
     /// The event whose card is open.
     var selection: EventOccurrence.ID?
+
+    /// Creating, changing and deleting events.
+    @ObservationIgnored private(set) lazy var editor = CalendarEditor(calendar: self)
 
     private let settings: UserDefaults
     @ObservationIgnored private var engines: [AccountID: CalendarEngine] = [:]
@@ -79,7 +83,9 @@ final class CalendarModel {
         statusTasks[account] = Task { [weak self] in
             for await status in engine.statuses() {
                 guard let self, !Task.isCancelled else { return }
+                let known = self.statuses[account]?.lastWriteFailure?.id
                 self.statuses[account] = status
+                if let failure = status.lastWriteFailure, failure.id != known { self.editor.forgetEdits(of: account) }
             }
         }
         Task { await engine.start() }
@@ -88,11 +94,20 @@ final class CalendarModel {
     func detach(_ account: AccountID) {
         statusTasks.removeValue(forKey: account)?.cancel()
         statuses[account] = nil
+        editor.forgetEdits(of: account)
         if let engine = engines.removeValue(forKey: account) { Task { await engine.stop() } }
     }
 
     func refresh() {
         for engine in engines.values { Task { await engine.refresh() } }
+    }
+
+    func engine(of account: AccountID) -> CalendarEngine? { engines[account] }
+
+    /// The user has read why an edit was not saved.
+    func dismissWriteFailure(of account: AccountID) {
+        guard let engine = engines[account] else { return }
+        Task { await engine.clearWriteFailure() }
     }
 
     var hasAccounts: Bool { !engines.isEmpty }
@@ -153,6 +168,7 @@ final class CalendarModel {
         anchor = calendar.startOfDay(for: date)
         if let mode { self.mode = mode }
         selection = nil
+        editor.resetDrag()
         watchOccurrences()
     }
 
@@ -186,6 +202,7 @@ final class CalendarModel {
                 for try await found in store.occurrences(in: window, zone: zone).values {
                     guard let self, !Task.isCancelled else { return }
                     self.occurrences = found
+                    self.editor.occurrencesChanged(found)
                 }
             } catch {}
         }
@@ -223,11 +240,29 @@ final class CalendarModel {
 
     // MARK: - Keys
 
+    /// The event whose card is open. `selection` also says where on the grid it was opened.
+    var selectedOccurrence: EventOccurrence? {
+        guard let selection else { return nil }
+        return occurrences.first { selection.hasPrefix($0.id + "@") }
+    }
+
     /// A key press while the calendar is on the screen. true means it has been handled.
     func handleKey(_ event: NSEvent) -> Bool {
-        guard let window = event.window, window.isKeyWindow, window.isMailWindow, window.attachedSheet == nil,
+        guard let window = event.window, window.isKeyWindow else { return false }
+        return handleKey(event, in: window)
+    }
+
+    func handleKey(_ event: NSEvent, in window: NSWindow) -> Bool {
+        // An open card is a window of its own and may take the keys; they mean the same there.
+        let isCard = selection != nil && window.sheetParent == nil && window.parent?.isMailWindow == true
+        guard window.isMailWindow || isCard, window.attachedSheet == nil, window.parent?.attachedSheet == nil,
               !(window.firstResponder is NSText) else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        if editor.isDragging {
+            // Nothing else may happen under the mouse.
+            if event.keyCode == 53 { _ = editor.cancelDrag() }
+            return modifiers.isEmpty
+        }
         switch (event.keyCode, modifiers) {
         case (17, []): showToday()                // T
         case (2, []): mode = .day                 // D
@@ -236,6 +271,15 @@ final class CalendarModel {
         case (123, []), (40, []): step(.previous) // ←, K
         case (124, []), (38, []): step(.next)     // →, J
         case (53, []) where selection != nil: selection = nil   // Esc
+        // The menu has it too, for when another window has the keyboard.
+        case (45, .command) where !event.isARepeat && editor.canCreate: editor.newEvent()   // ⌘N
+        case (6, .command) where !event.isARepeat && editor.canUndo: Task { await editor.undo() }   // ⌘Z
+        case (36, []) where !event.isARepeat, (76, []) where !event.isARepeat:   // ⏎
+            guard let selectedOccurrence, editor.canEdit(selectedOccurrence) else { return false }
+            Task { await editor.edit(selectedOccurrence) }
+        case (51, []) where !event.isARepeat, (117, []) where !event.isARepeat:  // ⌫, ⌦
+            guard let selectedOccurrence, editor.canEdit(selectedOccurrence) else { return false }
+            Task { await editor.delete(selectedOccurrence) }
         default: return false
         }
         return true

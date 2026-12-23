@@ -10,6 +10,8 @@ struct MonthGridView: View {
         static let numberHeight: CGFloat = 28
     }
 
+    private static let space = "calendar.month"
+
     var body: some View {
         let days = calendar.days
         VStack(spacing: 0) {
@@ -27,12 +29,13 @@ struct MonthGridView: View {
             GeometryReader { geometry in
                 let rows = days.count / 7
                 let cellHeight = geometry.size.height / CGFloat(max(rows, 1))
+                let cellSize = CGSize(width: max(geometry.size.width / 7, 1), height: max(cellHeight, 1))
                 let lines = max(1, Int((cellHeight - Metrics.numberHeight - 4) / Metrics.lineHeight))
                 VStack(spacing: 0) {
                     ForEach(0..<rows, id: \.self) { row in
                         HStack(spacing: 0) {
                             ForEach(days[(row * 7)..<(row * 7 + 7)], id: \.self) { day in
-                                cell(day, lines: lines)
+                                cell(day, lines: lines, size: cellSize)
                                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                                     .overlay(alignment: .leading) { Hairline(vertical: true) }
                             }
@@ -41,13 +44,27 @@ struct MonthGridView: View {
                         .overlay(alignment: .bottom) { Hairline() }
                     }
                 }
+                .coordinateSpace(.named(Self.space))
             }
         }
     }
 
-    private func cell(_ day: Date, lines: Int) -> some View {
+    /// The index of the day at this place of the grid.
+    private static func index(at point: CGPoint, _ size: CGSize) -> Int {
+        let column = min(max(Int((point.x / size.width).rounded(.down)), 0), 6)
+        return min(max(Int((point.y / size.height).rounded(.down)), 0), 5) * 7 + column
+    }
+
+    private func isTarget(_ day: Date) -> Bool {
+        guard let preview = calendar.editor.preview else { return false }
+        let end = calendar.calendar.date(byAdding: .day, value: 1, to: day) ?? day
+        return preview.start < end && (preview.end > day || preview.start >= day)
+    }
+
+    private func cell(_ day: Date, lines: Int, size: CGSize) -> some View {
         let items = calendar.occurrences(on: day).sorted { ($0.isAllDay ? 0 : 1, $0.start, $0.id) < ($1.isAllDay ? 0 : 1, $1.start, $1.id) }
         let shown = items.count > lines ? Array(items.prefix(max(lines - 1, 0))) : items
+        let editor = calendar.editor, isTarget = isTarget(day)
         let isToday = calendar.isToday(day), isInMonth = calendar.isInShownMonth(day)
         return VStack(alignment: .leading, spacing: 1) {
             Button { calendar.show(day, mode: .day) } label: {
@@ -66,6 +83,11 @@ struct MonthGridView: View {
             ForEach(shown) { item in
                 MonthLine(calendar: calendar, occurrence: item, place: "\(day.timeIntervalSince1970)")
                     .frame(height: Metrics.lineHeight - 1)
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 4, coordinateSpace: .named(Self.space))
+                            .onChanged { editor.move(item, days: Self.index(at: $0.location, size) - Self.index(at: $0.startLocation, size)) }
+                            .onEnded { _ in Task { await editor.drop() } },
+                        including: editor.canEdit(item) ? .all : .subviews)
             }
             if shown.count < items.count {
                 Button { calendar.show(day, mode: .day) } label: {
@@ -82,7 +104,14 @@ struct MonthGridView: View {
         .padding(.horizontal, 2)
         .opacity(isInMonth ? 1 : 0.7)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(isToday ? Theme.Palette.accentSoft.opacity(0.18) : .clear)
+        .background {
+            // Behind the events: a double click on one of them is not a new event.
+            Rectangle()
+                .fill(isTarget ? Theme.Palette.accentSoft : isToday ? Theme.Palette.accentSoft.opacity(0.18) : .clear)
+                .overlay { if isTarget { Rectangle().strokeBorder(Theme.Palette.accent, lineWidth: 1.5) } }
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { editor.newAllDayEvent(on: day) }
+        }
     }
 }
 
@@ -124,8 +153,15 @@ private struct MonthLine: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .opacity(calendar.editor.draggedID == occurrence.id ? 0.4 : 1)
         .onHover { isHovered = $0 }
         .popover(isPresented: isOpen, arrowEdge: .trailing) { EventCard(calendar: calendar, occurrence: occurrence) }
         .accessibilityLabel("\(EventText.title(occurrence)), \(occurrence.isAllDay ? "all day" : EventText.time(occurrence.start))")
+        .accessibilityActions {
+            if calendar.editor.canEdit(occurrence) {
+                Button("Edit") { Task { await calendar.editor.edit(occurrence) } }
+                Button("Delete") { Task { await calendar.editor.delete(occurrence) } }
+            }
+        }
     }
 }

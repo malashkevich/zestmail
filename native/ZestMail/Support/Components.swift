@@ -249,6 +249,21 @@ struct NoticeBanner: View {
     }
 }
 
+extension View {
+    /// The look of a banner at the bottom of the window: dark in both themes, so lime is readable as text on it.
+    func toastFrame() -> some View {
+        self
+            .font(Theme.Font.bodyMedium)
+            .foregroundStyle(Theme.Palette.sidebarTextStrong)
+            .padding(.horizontal, Theme.Space.l)
+            .frame(height: 36)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sidebarSelected))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+                .strokeBorder(Theme.Palette.sidebarHairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+    }
+}
+
 /// HubSpot's own mark (the sprocket), tinted by the foreground style. It stands in for the word "HubSpot"
 /// on buttons, so the labels stay short.
 struct HubspotMark: View {

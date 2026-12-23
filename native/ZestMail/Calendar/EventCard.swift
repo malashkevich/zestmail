@@ -45,7 +45,7 @@ struct EventCard: View {
         .font(Theme.Font.small)
         .foregroundStyle(Theme.Palette.textPrimary)
         .padding(Theme.Space.l)
-        .frame(width: 320, alignment: .leading)
+        .frame(width: 360, alignment: .leading)
         .task(id: occurrence.event) {
             // The card follows the event while it is open: an answer of a guest arrives with the next check.
             do {
@@ -75,6 +75,17 @@ struct EventCard: View {
                     Text(answer.text)
                         .font(Theme.Font.caption)
                         .foregroundStyle(answer.isWaiting ? Theme.Palette.flag : Theme.Palette.textTertiary)
+                }
+            }
+            if calendar.editor.canEdit(occurrence) {
+                Spacer(minLength: 0)
+                HStack(spacing: 0) {
+                    PlainIconButton(systemImage: "pencil", help: ActionHint.text("Edit", key: "⏎")) {
+                        Task { await calendar.editor.edit(occurrence) }
+                    }
+                    PlainIconButton(systemImage: "trash", help: ActionHint.text("Delete", key: "⌫")) {
+                        Task { await calendar.editor.delete(occurrence) }
+                    }
                 }
             }
         }
