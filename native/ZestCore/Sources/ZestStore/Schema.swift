@@ -9,6 +9,7 @@ enum Schema {
         migrator.registerMigration("v3-smart-inbox") { db in try db.execute(sql: v3) }
         migrator.registerMigration("v4-crm") { db in try db.execute(sql: v4) }
         migrator.registerMigration("v5-calendar") { db in try db.execute(sql: v5) }
+        migrator.registerMigration("v6-calendar-writes") { db in try db.execute(sql: v6) }
         return migrator
     }
 
@@ -379,5 +380,39 @@ enum Schema {
     );
     CREATE INDEX calendar_event_time ON calendar_event(calendar_id, start_at);
     CREATE INDEX calendar_event_master ON calendar_event(calendar_id, master_remote_id);
+    """
+
+    private static let v6 = """
+    -- Changes the server has not confirmed yet, sent in the order of id.
+    CREATE TABLE calendar_write (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        calendar_id INTEGER NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
+        -- The single event or the master of the series the write belongs to.
+        root_remote_id TEXT NOT NULL,
+        -- One edit of the user can take several writes.
+        group_id TEXT NOT NULL,
+        -- create, update, delete, undo: what the user did, for the message about a failure.
+        kind TEXT NOT NULL,
+        write_json TEXT NOT NULL,
+        -- What to send if the server refuses this write after it has accepted the earlier ones of the group.
+        fallback_json TEXT NOT NULL DEFAULT '[]',
+        -- The request may have reached the server.
+        may_have_run INTEGER NOT NULL DEFAULT 0,
+        -- Server failures so far. No network does not count.
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX calendar_write_root ON calendar_write(calendar_id, root_remote_id);
+    CREATE INDEX calendar_write_group ON calendar_write(group_id);
+
+    -- The event or series as the server has it, kept while it has unconfirmed writes: calendar_event shows this
+    -- plus the writes. An empty array: the server does not have it.
+    CREATE TABLE calendar_server_state (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        calendar_id INTEGER NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
+        root_remote_id TEXT NOT NULL,
+        events_json TEXT NOT NULL,
+        UNIQUE (calendar_id, root_remote_id)
+    );
     """
 }

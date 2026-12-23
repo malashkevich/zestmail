@@ -150,7 +150,7 @@ public struct RemoteCalendar: Hashable, Sendable, Identifiable {
 }
 
 /// An event as the server has it: a single event, the master of a series, or an exception of a series.
-public struct RemoteEvent: Hashable, Sendable, Identifiable {
+public struct RemoteEvent: Hashable, Sendable, Codable, Identifiable {
     public var id: RemoteEventID
     public var title: String
     public var location: String?
@@ -218,6 +218,12 @@ public protocol CalendarBackend: Sendable {
     /// - Otherwise: what changed since the cursor, without regard to `start`.
     /// - The backend reads all pages itself: a calendar is small next to a mailbox.
     func changes(in calendar: RemoteCalendarID, since cursor: SyncCursor?, from start: Date) async throws -> CalendarChanges
+
+    /// Performs one write and returns the event as the server has it afterwards; nil after a deletion.
+    ///
+    /// Has to be safe to repeat: after a lost response the engine sends the same write again. Deleting what is
+    /// already gone is a success; inserting an id that exists returns the existing event.
+    func apply(_ write: CalendarWrite, in calendar: RemoteCalendarID) async throws -> RemoteEvent?
 }
 
 /// Refusals that only a calendar has. Everything else comes as `BackendError`.

@@ -74,10 +74,80 @@ public final class GoogleCalendarBackend: CalendarBackend {
         return changes
     }
 
+    // MARK: - Writing
+
+    public func apply(_ write: CalendarWrite, in calendar: RemoteCalendarID) async throws -> RemoteEvent? {
+        let events = "calendars/\(URLEncoding.escape(calendar.rawValue))/events"
+        // Without version 1 the server ignores everything about the video call.
+        let query = [("conferenceDataVersion", "1"), ("sendUpdates", write.notify.rawValue)]
+        switch write.action {
+        case let .insert(event, addsConference):
+            let body = try GoogleCalendarBody.insert(event, conferenceRequest: addsConference ? write.requestID : nil)
+            do {
+                return Self.event(try decode(try await send(events, query: query, method: "POST", body: body)))
+            } catch BackendError.server(status: 409, _) {
+                // An earlier attempt got through, only its response was lost.
+                return Self.event(try await get("\(events)/\(URLEncoding.escape(event.id.rawValue))"))
+            }
+        case let .patch(target, patch):
+            let id = try await self.id(of: target, in: events)
+            let body = try GoogleCalendarBody.patch(patch, conferenceRequest: write.requestID)
+            do {
+                return Self.event(try decode(try await send("\(events)/\(URLEncoding.escape(id))", query: query, method: "PATCH", body: body)))
+            } catch BackendError.server(status: 410, _) {
+                throw BackendError.notFound
+            }
+        case let .delete(target):
+            do {
+                let id = try await self.id(of: target, in: events)
+                _ = try await send("\(events)/\(URLEncoding.escape(id))", query: [("sendUpdates", write.notify.rawValue)], method: "DELETE")
+            } catch BackendError.notFound {
+                // Already gone.
+            } catch BackendError.server(status: 410, _) {}
+            return nil
+        }
+    }
+
+    private static func event(_ item: GoogleEvent) -> RemoteEvent? {
+        if case let .event(event) = GoogleCalendarMapper.event(item) { event } else { nil }
+    }
+
+    /// The id to address an event by. The server names an occurrence of a series itself, so that one is looked up.
+    private func id(of target: CalendarWrite.Target, in events: String) async throws -> String {
+        guard case let .occurrence(master, key) = target else {
+            if case let .event(id) = target { return id.rawValue }
+            throw BackendError.notFound
+        }
+        let path = "\(events)/\(URLEncoding.escape(master.rawValue))/instances"
+        let (start, day): (String, Date) = switch key {
+        case let .day(day): (day.iso, day.start(in: .gmt))
+        case let .instant(date): (date.formatted(.iso8601), date)
+        }
+        // The documentation does not give the format of `originalStart`, so if the filter finds nothing, look
+        // through the days around the occurrence. Cancelled ones are needed too, to be restored.
+        let around = [("timeMin", day.addingTimeInterval(-86_400).formatted(.iso8601)),
+                      ("timeMax", day.addingTimeInterval(2 * 86_400).formatted(.iso8601))]
+        for filter in [[("originalStart", start)], around] {
+            let list: GoogleEventList
+            do {
+                list = try await get(path, query: filter + [("showDeleted", "true")])
+            } catch BackendError.server(status: 400, _) where filter.count == 1 {
+                continue
+            }
+            if let found = (list.items ?? []).first(where: { $0.originalStartTime.flatMap(GoogleCalendarMapper.key) == key }) {
+                return found.id
+            }
+        }
+        throw BackendError.notFound
+    }
+
     // MARK: - HTTP
 
     func get<T: Decodable>(_ path: String, query: [(String, String)] = []) async throws -> T {
-        let data = try await send(path, query: query)
+        try decode(try await send(path, query: query))
+    }
+
+    private func decode<T: Decodable>(_ data: Data) throws -> T {
         do {
             return try JSONDecoder().decode(T.self, from: data)
         } catch {
@@ -87,8 +157,9 @@ public final class GoogleCalendarBackend: CalendarBackend {
         }
     }
 
-    /// An authorized GET: 401 → one token refresh and a retry; rate limits and 5xx → a retry with backoff.
-    private func send(_ path: String, query: [(String, String)]) async throws -> Data {
+    /// An authorized request: 401 → one token refresh and a retry; rate limits and 5xx → a retry with backoff.
+    /// Writes are repeated too: an insert carries its id, and patches and deletions change nothing the second time.
+    private func send(_ path: String, query: [(String, String)], method: String = "GET", body: Data? = nil) async throws -> Data {
         let url = URLEncoding.url(GoogleEndpoints.calendar + path, query: query)
         var token = try await tokens.accessToken()
         var refreshed = false
@@ -98,6 +169,11 @@ public final class GoogleCalendarBackend: CalendarBackend {
             var request = URLRequest(url: url)
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
+            request.httpMethod = method
+            if let body {
+                request.httpBody = body
+                request.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
+            }
             let data: Data
             let response: HTTPURLResponse
             do {
@@ -140,6 +216,74 @@ public final class GoogleCalendarBackend: CalendarBackend {
 }
 
 // MARK: - Wire format
+
+/// Bodies of writes. Built by hand because a patch tells "leave as it is" (no key) from "clear" (null).
+enum GoogleCalendarBody {
+    static func insert(_ event: RemoteEvent, conferenceRequest: String?) throws -> Data {
+        var body: [String: Any] = ["id": event.id.rawValue, "summary": event.title,
+                                   "start": moment(event.time, isEnd: false), "end": moment(event.time, isEnd: true),
+                                   "transparency": transparency(event.isTransparent)]
+        body["location"] = event.location
+        body["description"] = event.notes
+        if !event.recurrence.isEmpty { body["recurrence"] = event.recurrence }
+        if !event.attendees.isEmpty { body["attendees"] = event.attendees.map(attendee) }
+        if let conferenceRequest { body["conferenceData"] = meet(conferenceRequest) }
+        return try encode(body)
+    }
+
+    static func patch(_ patch: EventPatch, conferenceRequest: String) throws -> Data {
+        var body: [String: Any] = [:]
+        body["summary"] = patch.title
+        body["location"] = patch.location
+        body["description"] = patch.notes
+        if let time = patch.time {
+            // An all-day event that gets a time has to lose its date, and the other way round.
+            for (name, isEnd) in [("start", false), ("end", true)] {
+                body[name] = ["date": NSNull(), "dateTime": NSNull(), "timeZone": NSNull()].merging(moment(time, isEnd: isEnd)) { $1 }
+            }
+        }
+        body["recurrence"] = patch.recurrence
+        body["attendees"] = patch.attendees?.map(attendee)
+        body["transparency"] = patch.isTransparent.map(transparency)
+        switch patch.conference {
+        case .add: body["conferenceData"] = meet(conferenceRequest)
+        case .remove: body["conferenceData"] = NSNull()
+        case nil: break
+        }
+        if patch.restores { body["status"] = "confirmed" }
+        return try encode(body)
+    }
+
+    private static func encode(_ body: [String: Any]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
+    }
+
+    private static func moment(_ time: EventTime, isEnd: Bool) -> [String: Any] {
+        switch time {
+        case let .allDay(start, end):
+            return ["date": (isEnd ? end : start).iso]
+        case let .timed(start, end, zone):
+            var value: [String: Any] = ["dateTime": (isEnd ? end : start).formatted(.iso8601)]
+            value["timeZone"] = zone
+            return value
+        }
+    }
+
+    /// With the answer: the array replaces the server's whole, and a guest without one would be asked again.
+    private static func attendee(_ guest: EventAttendee) -> [String: Any] {
+        var value: [String: Any] = ["email": guest.email, "responseStatus": guest.response.rawValue]
+        value["displayName"] = guest.name
+        if guest.isOptional { value["optional"] = true }
+        if guest.isResource { value["resource"] = true }
+        return value
+    }
+
+    private static func transparency(_ isTransparent: Bool) -> String { isTransparent ? "transparent" : "opaque" }
+
+    private static func meet(_ requestID: String) -> [String: Any] {
+        ["createRequest": ["requestId": requestID, "conferenceSolutionKey": ["type": "hangoutsMeet"]] as [String: Any]]
+    }
+}
 
 struct GoogleCalendarList: Decodable, Sendable {
     var items: [GoogleCalendarEntry]?

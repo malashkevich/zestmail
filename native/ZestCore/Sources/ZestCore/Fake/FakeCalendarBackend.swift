@@ -14,9 +14,12 @@ public actor FakeCalendarBackend: CalendarBackend {
     /// Cursors issued before this change number are stale.
     private var oldestCursor = 0
     private var failure: (any Error)?
+    private var writeFailure: (any Error)?
     private let delay: Duration
     /// How many times `changes` was called.
     public private(set) var changeRequests = 0
+    /// The writes that were performed, in order.
+    public private(set) var writes: [CalendarWrite] = []
 
     public init(calendars: [RemoteCalendar] = [], events: [RemoteCalendarID: [RemoteEvent]] = [:], delay: Duration = .zero) {
         self.calendars = calendars
@@ -49,6 +52,14 @@ public actor FakeCalendarBackend: CalendarBackend {
     /// Every request fails with this error until nil is set.
     public func fail(with error: (any Error)?) { failure = error }
 
+    /// The same for writes only: reading goes on working.
+    public func failWrites(with error: (any Error)?) { writeFailure = error }
+
+    /// What the server has now, by id.
+    public func events(in calendar: RemoteCalendarID) -> [RemoteEvent] {
+        (events[calendar] ?? [:]).values.compactMap(\.event).sorted { $0.id.rawValue < $1.id.rawValue }
+    }
+
     // MARK: - CalendarBackend
 
     public func listCalendars() async throws -> [RemoteCalendar] {
@@ -75,6 +86,61 @@ public actor FakeCalendarBackend: CalendarBackend {
         return CalendarChanges(upserts: changed.values.compactMap(\.event).sorted { $0.id.rawValue < $1.id.rawValue },
                                removals: changed.filter { $0.value.event == nil }.keys.sorted { $0.rawValue < $1.rawValue },
                                nextCursor: next)
+    }
+
+    public func apply(_ write: CalendarWrite, in calendar: RemoteCalendarID) async throws -> RemoteEvent? {
+        try await pause()
+        if let writeFailure { throw writeFailure }
+        guard let info = calendars.first(where: { $0.id == calendar }) else { throw BackendError.notFound }
+        guard info.canEdit else { throw BackendError.server(status: 403, message: "You need to have writer access to this calendar.") }
+
+        let entries = events[calendar] ?? [:]
+        let root = switch write.action {
+        case let .patch(.event(id), _), let .delete(.event(id)): entries[id]?.event?.masterID ?? id
+        default: write.action.root
+        }
+        let before = entries.values.compactMap(\.event).filter { $0.id == root || $0.masterID == root }
+        var series = EventSeries(before)
+        switch write.action {
+        case let .insert(event, _):
+            if entries[event.id] != nil {
+                guard let existing = entries[event.id]?.event else { throw BackendError.notFound }
+                return existing
+            }
+        case let .patch(.event(id), _):
+            guard before.contains(where: { $0.id == id }) else { throw BackendError.notFound }
+        case let .patch(.occurrence(_, key), _):
+            guard series.occurrence(at: key) != nil else { throw BackendError.notFound }
+        case .delete:
+            break
+        }
+        series.apply(write.action)
+        for index in series.events.indices {
+            // The server names exceptions itself.
+            let event = series.events[index]
+            if EventSeries.isProvisional(event.id) {
+                version += 1
+                series.events[index].id = RemoteEventID("\(root.rawValue)_\(version)")
+            }
+        }
+        let addsConference = switch write.action {
+        case let .insert(_, adds): adds
+        case let .patch(_, patch): patch.conference == .add
+        case .delete: false
+        }
+        let written: RemoteEventID? = switch write.action {
+        case let .insert(event, _): event.id
+        case let .patch(.event(id), _): id
+        case let .patch(.occurrence(_, key), _): series.exception(at: key)?.id
+        case .delete: nil
+        }
+        if addsConference, let index = series.events.firstIndex(where: { $0.id == written }) {
+            series.events[index].conferenceURL = "https://meet.example/\(write.requestID.prefix(8).lowercased())"
+        }
+        for event in series.events where !before.contains(event) { put(event, in: calendar) }
+        for event in before where !series.events.contains(where: { $0.id == event.id }) { remove(event.id, from: calendar) }
+        writes.append(write)
+        return series.events.first { $0.id == written }
     }
 
     private func pause() async throws {

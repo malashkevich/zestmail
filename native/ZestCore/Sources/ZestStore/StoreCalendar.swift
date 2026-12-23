@@ -54,6 +54,7 @@ public struct EventDetails: Hashable, Sendable, Identifiable {
     public var attendees: [EventAttendee]
     public var conferenceURL: String?
     public var webURL: String?
+    public var isTransparent: Bool
 }
 
 /// A calendar the engine has to read.
@@ -143,7 +144,7 @@ extension Store {
                 time: Self.time(row), recurrence: lines,
                 organizer: try (row["organizer_json"] as String?).map { try DatabaseJSON.decode(EmailAddress.self, from: $0) },
                 attendees: try DatabaseJSON.decode([EventAttendee].self, from: row["attendees_json"]),
-                conferenceURL: row["conference_url"], webURL: row["web_url"])
+                conferenceURL: row["conference_url"], webURL: row["web_url"], isTransparent: row["is_transparent"])
         }
     }
 
@@ -157,14 +158,14 @@ extension Store {
                      canEdit: row["can_edit"], isVisible: row["is_visible"])
     }
 
-    private static func time(_ row: Row) -> EventTime {
+    static func time(_ row: Row) -> EventTime {
         let start = Date(databaseMillis: row["start_at"]), end = Date(databaseMillis: row["end_at"])
         if row["is_all_day"] as Bool { return .allDay(start: CalendarDay(start, in: .gmt), end: CalendarDay(end, in: .gmt)) }
         return .timed(start: start, end: end, timeZone: row["time_zone"])
     }
 
     /// The form of `original_start`.
-    fileprivate static func millis(_ key: OccurrenceKey) -> Int64 {
+    static func millis(_ key: OccurrenceKey) -> Int64 {
         switch key {
         case let .day(day): day.start(in: .gmt).databaseMillis
         case let .instant(date): date.databaseMillis
@@ -224,45 +225,80 @@ extension Store {
         }
     }
 
-    /// Writes a batch of changes and its cursor.
+    /// Writes a batch of changes and its cursor. Events with unconfirmed writes keep showing them: for those the
+    /// batch only updates what is known about the server.
     /// - Parameter replacing: the batch is the whole calendar (a first load or a reload): what is not in it goes.
     package func apply(_ changes: CalendarChanges, to calendar: CalendarID, replacing: Bool) async throws {
         try await write { db in
-            if replacing { try db.execute(sql: "DELETE FROM calendar_event WHERE calendar_id = ?", arguments: [calendar]) }
+            let states = try Self.serverStates(in: calendar, db)
+            var pending = states
+            if replacing {
+                // Row by row: an event that stays keeps its local id.
+                let kept = Set(changes.upserts.map(\.id.rawValue))
+                for row in try Row.fetchAll(db, sql: "SELECT id, remote_id, master_remote_id FROM calendar_event WHERE calendar_id = ?",
+                                            arguments: [calendar]) {
+                    let id: String = row["remote_id"]
+                    let root = (row["master_remote_id"] as String?) ?? id
+                    guard !kept.contains(id), states[RemoteEventID(root)] == nil else { continue }
+                    try db.execute(sql: "DELETE FROM calendar_event WHERE id = ?", arguments: [row["id"] as Int64])
+                }
+                pending = pending.mapValues { _ in EventSeries() }
+            }
             for id in changes.removals {
-                // A deleted series takes its exceptions with it.
-                try db.execute(sql: "DELETE FROM calendar_event WHERE calendar_id = ? AND (remote_id = ? OR master_remote_id = ?)",
-                               arguments: [calendar, id.rawValue, id.rawValue])
+                if let root = pending.first(where: { $0.key == id || $0.value.events.contains { $0.id == id } })?.key {
+                    pending[root]?.remove(id)
+                } else {
+                    // A deleted series takes its exceptions with it.
+                    try db.execute(sql: "DELETE FROM calendar_event WHERE calendar_id = ? AND (remote_id = ? OR master_remote_id = ?)",
+                                   arguments: [calendar, id.rawValue, id.rawValue])
+                }
             }
             for event in changes.upserts {
-                let isAllDay = event.time.isAllDay
-                let span = event.time.interval(in: .gmt)
-                let zone: String? = if case let .timed(_, _, zone) = event.time { zone } else { nil }
-                try db.execute(sql: """
-                    INSERT INTO calendar_event (calendar_id, remote_id, title, location, notes, is_all_day, start_at, end_at,
-                        time_zone, recurrence_json, master_remote_id, original_start, status, my_response, organizer_json,
-                        attendees_json, conference_url, web_url, is_transparent, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT (calendar_id, remote_id) DO UPDATE SET
-                        title = excluded.title, location = excluded.location, notes = excluded.notes,
-                        is_all_day = excluded.is_all_day, start_at = excluded.start_at, end_at = excluded.end_at,
-                        time_zone = excluded.time_zone, recurrence_json = excluded.recurrence_json,
-                        master_remote_id = excluded.master_remote_id, original_start = excluded.original_start,
-                        status = excluded.status, my_response = excluded.my_response, organizer_json = excluded.organizer_json,
-                        attendees_json = excluded.attendees_json, conference_url = excluded.conference_url,
-                        web_url = excluded.web_url, is_transparent = excluded.is_transparent, updated_at = excluded.updated_at
-                    """, arguments: [
-                        calendar, event.id.rawValue, event.title, event.location, event.notes, isAllDay,
-                        span.start.databaseMillis, span.end.databaseMillis, zone,
-                        event.recurrence.isEmpty ? nil : try DatabaseJSON.encode(event.recurrence),
-                        event.masterID?.rawValue, event.originalStart.map(Self.millis), event.status.rawValue,
-                        event.myResponse?.rawValue, try event.organizer.map(DatabaseJSON.encode),
-                        try DatabaseJSON.encode(event.attendees), event.conferenceURL, event.webURL, event.isTransparent,
-                        event.updatedAt?.databaseMillis,
-                    ])
+                let root = event.masterID ?? event.id
+                if pending[root] != nil { pending[root]?.upsert(event) } else { try Self.save(event, in: calendar, db) }
+            }
+            for (root, series) in pending where series != states[root] {
+                try Self.saveServerState(series, root: root, in: calendar, db)
+                try Self.recompute(root, in: calendar, db)
             }
             try db.execute(sql: "UPDATE calendar SET cursor = ? WHERE id = ?", arguments: [changes.nextCursor.rawValue, calendar])
         }
+    }
+
+    static func save(_ event: RemoteEvent, in calendar: CalendarID, _ db: Database) throws {
+        if let master = event.masterID, let original = event.originalStart,
+           let row = try Row.fetchOne(db, sql: """
+               SELECT id, remote_id FROM calendar_event WHERE calendar_id = ? AND master_remote_id = ? AND original_start = ? AND remote_id != ?
+               """, arguments: [calendar, master.rawValue, Self.millis(original), event.id.rawValue]) {
+            // The server has named an exception made here: the row stays, only its remote id changes.
+            try db.execute(sql: "DELETE FROM calendar_event WHERE calendar_id = ? AND remote_id = ?", arguments: [calendar, event.id.rawValue])
+            try db.execute(sql: "UPDATE calendar_event SET remote_id = ? WHERE id = ?", arguments: [event.id.rawValue, row["id"] as Int64])
+        }
+        let isAllDay = event.time.isAllDay
+        let span = event.time.interval(in: .gmt)
+        let zone: String? = if case let .timed(_, _, zone) = event.time { zone } else { nil }
+        try db.execute(sql: """
+            INSERT INTO calendar_event (calendar_id, remote_id, title, location, notes, is_all_day, start_at, end_at,
+                time_zone, recurrence_json, master_remote_id, original_start, status, my_response, organizer_json,
+                attendees_json, conference_url, web_url, is_transparent, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (calendar_id, remote_id) DO UPDATE SET
+                title = excluded.title, location = excluded.location, notes = excluded.notes,
+                is_all_day = excluded.is_all_day, start_at = excluded.start_at, end_at = excluded.end_at,
+                time_zone = excluded.time_zone, recurrence_json = excluded.recurrence_json,
+                master_remote_id = excluded.master_remote_id, original_start = excluded.original_start,
+                status = excluded.status, my_response = excluded.my_response, organizer_json = excluded.organizer_json,
+                attendees_json = excluded.attendees_json, conference_url = excluded.conference_url,
+                web_url = excluded.web_url, is_transparent = excluded.is_transparent, updated_at = excluded.updated_at
+            """, arguments: [
+                calendar, event.id.rawValue, event.title, event.location, event.notes, isAllDay,
+                span.start.databaseMillis, span.end.databaseMillis, zone,
+                event.recurrence.isEmpty ? nil : try DatabaseJSON.encode(event.recurrence),
+                event.masterID?.rawValue, event.originalStart.map(Self.millis), event.status.rawValue,
+                event.myResponse?.rawValue, try event.organizer.map(DatabaseJSON.encode),
+                try DatabaseJSON.encode(event.attendees), event.conferenceURL, event.webURL, event.isTransparent,
+                event.updatedAt?.databaseMillis,
+            ])
     }
 
     /// Forgets the cursors of the account's calendars: the next synchronization reads them from scratch.

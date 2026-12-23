@@ -43,7 +43,8 @@ struct HTTPLogEntry: Sendable, Equatable {
     var isFailure: Bool
 
     /// Parameters whose values are never message content.
-    private static let safeParameters: Set<String> = ["format", "labelIds", "maxResults", "startHistoryId", "includeSpamTrash"]
+    private static let safeParameters: Set<String> = ["format", "labelIds", "maxResults", "startHistoryId", "includeSpamTrash",
+                                                       "conferenceDataVersion", "sendUpdates", "showDeleted"]
     /// Long and always the same, so not logged at all.
     private static let noise: Set<String> = ["metadataHeaders", "historyTypes"]
 
@@ -51,11 +52,12 @@ struct HTTPLogEntry: Sendable, Equatable {
         guard let url = request.url, let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return "?" }
         var path = components.path
         if let range = path.range(of: "/gmail/v1/users/me/") { path = String(path[range.upperBound...]) }
-        // The id of a calendar is usually an address.
-        if let range = path.range(of: "/calendar/v3/") {
-            let parts = path[range.upperBound...].split(separator: "/")
-            path = "calendar/" + (parts.first == "calendars" && parts.count > 1
-                ? (["calendars", "…"] + parts.dropFirst(2)).joined(separator: "/") : parts.joined(separator: "/"))
+        // The id of a calendar is usually an address, and the id of an imported event can hold one in encoded form.
+        // Split before decoding: a slash inside an id must not let the rest of it through.
+        if let range = components.percentEncodedPath.range(of: "/calendar/v3/") {
+            var parts = components.percentEncodedPath[range.upperBound...].split(separator: "/").map(String.init)
+            if parts.first == "calendars" { for index in [1, 3] where index < parts.count { parts[index] = "…" } }
+            path = "calendar/" + parts.joined(separator: "/")
         }
         let query = (components.queryItems ?? []).filter { !noise.contains($0.name) }
             .map { "\($0.name)=\(safeParameters.contains($0.name) ? $0.value ?? "" : "…")" }

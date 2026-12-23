@@ -29,11 +29,28 @@ public struct CalendarStatus: Sendable, Equatable {
     /// The outcome of the last synchronization; nil after a success.
     public var problem: Problem?
     public var lastSyncedAt: Date?
+    /// The latest edit the server refused; the edit has been taken back. Stays until `clearWriteFailure()`.
+    public var lastWriteFailure: CalendarWriteFailure?
     public init() {}
 }
 
-/// Keeps the calendars of one account in the database up to date. Reading only: the interface learns about events
-/// from `Store`, and about trouble from `statuses()`.
+/// An edit that could not be saved.
+public struct CalendarWriteFailure: Sendable, Equatable, Identifiable {
+    /// Tells two failures with the same text apart.
+    public let id: UUID
+    public let kind: CalendarEditKind
+    /// Empty if the event has no title. For display only, never for a log.
+    public let eventTitle: String
+    /// The reason, a text for display.
+    public let message: String
+}
+
+/// Keeps the calendars of one account in the database up to date and sends the user's edits. The interface learns
+/// about events from `Store`, and about trouble from `statuses()`.
+///
+/// An edit (`create`, `update`, `delete`, `undo`) is in the database when the method returns; sending goes on in the
+/// background and survives a restart. Without a network it waits for the next synchronization. If the server refuses
+/// it, the edit is taken back and the reason appears in `CalendarStatus.lastWriteFailure`.
 ///
 /// Life cycle: `init` → `start()` → … → `stop()`.
 public actor CalendarEngine {
@@ -47,7 +64,18 @@ public actor CalendarEngine {
     private nonisolated let broadcaster = Broadcaster(CalendarStatus())
 
     private var loop: Task<Void, Never>?
+    /// The pass in progress. Sending and reading never overlap: a response assembled before a write must not be
+    /// applied after it.
     private var running: Task<Void, Never>?
+    private var isReading = false
+    private var sender: Task<Void, Never>?
+    /// Changes on every stop: whoever waited for a pass does not start another one after it.
+    private var epoch = 0
+    /// Edits that cannot be undone: already undone, or refused by the server.
+    private var spent: Set<String> = []
+
+    /// After how many server failures in a row an edit is given up.
+    private static let maxAttempts = 5
 
     /// - Parameter pollInterval: the calendar has no push for a desktop app, so it is asked for changes this often.
     public init(store: Store, account: AccountID, backend: any CalendarBackend, pollInterval: Duration = .seconds(300),
@@ -77,27 +105,106 @@ public actor CalendarEngine {
         }
     }
 
-    /// Stops and waits for the work in progress to finish.
+    /// Stops and waits for the work in progress to finish. Unsent edits stay in the database.
     public func stop() async {
+        epoch += 1
         loop?.cancel(); loop = nil
+        sender?.cancel(); sender = nil
         running?.cancel()
         await running?.value
         broadcaster.update { $0.isSyncing = false }
     }
 
-    /// Synchronizes now: the list of calendars, then the events of each. Simultaneous calls share one pass. Errors
-    /// are in `status`.
-    public func refresh() async {
-        if let running { return await running.value }
-        let task = Task { await self.synchronize() }
-        running = task
-        await task.value
-        running = nil
+    /// Synchronizes now: sends the unsent edits, then reads the list of calendars and the events of each.
+    /// Simultaneous calls share one pass. Errors are in `status`.
+    public func refresh() async { await pass(reading: true) }
+
+    // MARK: - Editing
+
+    /// Creates an event.
+    /// - Throws: `CalendarEditError`; then nothing has changed. The same goes for the other edits.
+    @discardableResult
+    public func create(_ draft: EventDraft, in calendar: CalendarID, notify: GuestNotification = .none) async throws -> CalendarUndo {
+        let undo = try await store.createEvent(draft, in: calendar, notify: notify, account: account)
+        sendSoon()
+        return undo
     }
 
-    private func synchronize() async {
-        broadcaster.update { $0.isSyncing = true }
+    /// Changes an event. To move or resize it, pass a patch with only `time`.
+    /// - Parameters:
+    ///   - occurrence: what the user is looking at, as `Store.occurrences(in:zone:)` gave it.
+    ///   - scope: for a series. With `.all` and `.following`, `patch.time` is still the new time of this very
+    ///     occurrence: the others move by as many days and to the same time of day.
+    @discardableResult
+    public func update(_ occurrence: EventOccurrence, _ patch: EventPatch, scope: RecurrenceScope = .this,
+                       notify: GuestNotification = .none) async throws -> CalendarUndo {
+        let undo = try await store.updateEvent(occurrence, patch, scope: scope, notify: notify, account: account)
+        sendSoon()
+        return undo
+    }
+
+    @discardableResult
+    public func delete(_ occurrence: EventOccurrence, scope: RecurrenceScope = .this,
+                       notify: GuestNotification = .none) async throws -> CalendarUndo {
+        let undo = try await store.deleteEvent(occurrence, scope: scope, notify: notify, account: account)
+        sendSoon()
+        return undo
+    }
+
+    /// Reverts an edit made by this engine. Guests are notified the way they were about the edit itself. Does
+    /// nothing if the edit is already undone or the server refused it.
+    public func undo(_ edit: CalendarUndo) async throws {
+        guard spent.insert(edit.group).inserted else { return }
         do {
+            try await store.undoCalendarEdit(edit, account: account)
+        } catch {
+            spent.remove(edit.group)
+            throw error
+        }
+        sendSoon()
+    }
+
+    /// The user has seen the message.
+    public func clearWriteFailure() {
+        broadcaster.update { $0.lastWriteFailure = nil }
+    }
+
+    // MARK: - Passes
+
+    private func sendSoon() {
+        guard loop != nil, status.problem?.isBlocking != true else { return }
+        // A pass that is already waiting to send will take this edit too.
+        guard sender == nil else { return }
+        sender = Task { await self.pass(reading: false) }
+    }
+
+    private func pass(reading: Bool) async {
+        let epoch = epoch
+        while let running {
+            let isEnough = reading && isReading
+            await running.value
+            if isEnough || self.epoch != epoch { return }
+        }
+        if !reading { sender = nil }
+        isReading = reading
+        let task = Task {
+            await self.synchronize(reading: reading)
+            // Here and not in the caller: whoever else waits must see that the pass is over.
+            self.running = nil
+        }
+        running = task
+        await task.value
+    }
+
+    private func synchronize(reading: Bool) async {
+        if reading { broadcaster.update { $0.isSyncing = true } }
+        do {
+            let sent = try await sendWrites()
+            guard reading || sent.needsReading else {
+                if sent.count > 0 { broadcaster.update { $0.problem = nil } }
+                return
+            }
+            broadcaster.update { $0.isSyncing = true }
             try await store.saveCalendars(try await backend.listCalendars(), account: account)
             for target in try await store.calendarsToSync(of: account) {
                 try Task.checkCancellation()
@@ -115,6 +222,61 @@ public actor CalendarEngine {
             broadcaster.update { $0.isSyncing = false; if let problem { $0.problem = problem } }
         }
     }
+
+    // MARK: - Sending
+
+    /// Sends the queue in order. Throws if there is no point in going on with the pass; the queue is intact then.
+    private func sendWrites() async throws -> (count: Int, needsReading: Bool) {
+        var count = 0
+        var needsReading = false
+        while let outgoing = try await store.takeCalendarWrite(account: account) {
+            do {
+                try Task.checkCancellation()
+                let event = try await backend.apply(outgoing.write, in: outgoing.calendar)
+                if try await store.confirmCalendarWrite(outgoing.id, event: event) { needsReading = true }
+                count += 1
+                continue
+            } catch let error as CalendarError {
+                try await store.calendarWriteWasNotSent(outgoing.id)
+                throw error
+            } catch {
+                switch Failure(error) {
+                case .offline, .cancelled:
+                    throw error
+                case .rateLimited, .authentication:
+                    try await store.calendarWriteWasNotSent(outgoing.id)
+                    throw error
+                case .transient:
+                    guard outgoing.attempts + 1 >= Self.maxAttempts else {
+                        try await store.countCalendarWriteFailure(outgoing.id)
+                        // The order matters, so the rest waits as well. Reading may still work.
+                        return (count, needsReading)
+                    }
+                case .permanent:
+                    break
+                }
+                let title = try await store.failCalendarWrite(outgoing.id)
+                spent.insert(outgoing.group)
+                needsReading = true
+                let failure = CalendarWriteFailure(id: UUID(), kind: outgoing.kind, eventTitle: title ?? "", message: Self.reason(error))
+                broadcaster.update { $0.lastWriteFailure = failure }
+            }
+        }
+        return (count, needsReading)
+    }
+
+    private static func reason(_ error: any Error) -> String {
+        switch error {
+        case BackendError.notFound: "The event no longer exists on the server."
+        case BackendError.server(status: 403, _): "You don’t have permission to change this event."
+        case let BackendError.server(status, message) where (400..<500).contains(status) && !message.isEmpty:
+            "The calendar service refused the change: \(message)"
+        case let BackendError.server(status, _) where (400..<500).contains(status): "The calendar service refused the change."
+        default: "The calendar service kept failing to save the change. Try again later."
+        }
+    }
+
+    // MARK: - Reading
 
     private func synchronize(_ target: CalendarSyncTarget) async throws {
         let start = now().addingTimeInterval(-history)

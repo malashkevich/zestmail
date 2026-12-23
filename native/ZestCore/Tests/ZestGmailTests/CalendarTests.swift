@@ -185,6 +185,12 @@ struct CalendarTests {
         var request = URLRequest(url: URL(string: calendarURL + "calendars/owner%40example.com/events?maxResults=2500&syncToken=secret")!)
         request.httpMethod = "GET"
         #expect(HTTPLogEntry.target(request) == "GET calendar/calendars/…/events?maxResults=2500&syncToken=…")
+        // Neither does the id of an event, which can hold one, or what follows a slash inside an id.
+        request = URLRequest(url: URL(string: calendarURL + "calendars/a%2Fb%40example.com/events/_6gq3/instances?originalStart=x&showDeleted=true")!)
+        #expect(HTTPLogEntry.target(request) == "GET calendar/calendars/…/events/…/instances?originalStart=…&showDeleted=true")
+        request = URLRequest(url: URL(string: calendarURL + "calendars/a%40example.com/events/e1?sendUpdates=all")!)
+        request.httpMethod = "PATCH"
+        #expect(HTTPLogEntry.target(request) == "PATCH calendar/calendars/…/events/…?sendUpdates=all")
         #expect(HTTPLogEntry.target(URLRequest(url: URL(string: calendarURL + "users/me/calendarList")!)) == "GET calendar/users/me/calendarList")
     }
 }
