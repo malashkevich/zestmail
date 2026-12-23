@@ -30,8 +30,18 @@ struct ZestMailApp: App {
                     // ⇧H works in the window without the menu, see MailSession.handleKey.
                     Button("Show or Hide HubSpot") { hubspot.toggle() }
                 }
-                Button("Refresh") { model.session?.refresh() }
-                    .keyboardShortcut("r", modifiers: .command)
+                Button("Refresh") {
+                    model.session?.refresh()
+                    model.calendar?.refresh()
+                }
+                .keyboardShortcut("r", modifiers: .command)
+                .disabled(model.session == nil)
+                Divider()
+                Button("Mail") { model.section = .mail }
+                    .keyboardShortcut("1", modifiers: .command)
+                    .disabled(model.session == nil)
+                Button("Calendar") { model.section = .calendar }
+                    .keyboardShortcut("2", modifiers: .command)
                     .disabled(model.session == nil)
                 Divider()
             }

@@ -48,7 +48,8 @@ struct RootView: View {
     }
 }
 
-/// Three columns: the container sidebar, the message list, the reader. The column borders can be dragged.
+/// Three columns: the container sidebar, the message list, the reader. The column borders can be dragged. In the
+/// calendar section the grid takes the place of the list and the reader.
 struct MainView: View {
     let model: AppModel
     let session: MailSession
@@ -62,11 +63,16 @@ struct MainView: View {
                 .frame(width: clamp(sidebarWidth, Theme.Layout.sidebarWidth))
             ColumnResizer(width: $sidebarWidth, range: Theme.Layout.sidebarWidth,
                           color: Theme.Palette.sidebarBackground)
-            MessageListView(model: model, session: session)
-                .frame(width: clamp(listWidth, Theme.Layout.listWidth))
-            ColumnResizer(width: $listWidth, range: Theme.Layout.listWidth)
-            ReaderView(session: session)
-                .frame(minWidth: Theme.Layout.readerMinWidth, maxWidth: .infinity)
+            if model.section == .calendar, let calendar = model.calendar {
+                CalendarView(model: model, calendar: calendar)
+                    .frame(minWidth: Theme.Layout.readerMinWidth, maxWidth: .infinity)
+            } else {
+                MessageListView(model: model, session: session)
+                    .frame(width: clamp(listWidth, Theme.Layout.listWidth))
+                ColumnResizer(width: $listWidth, range: Theme.Layout.listWidth)
+                ReaderView(session: session)
+                    .frame(minWidth: Theme.Layout.readerMinWidth, maxWidth: .infinity)
+            }
         }
         .overlay(alignment: .top) {
             if let notice = session.notice {

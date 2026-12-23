@@ -2,8 +2,9 @@ import ZestCore
 import ZestStore
 import SwiftUI
 
-/// The sidebar: dark in both themes. The account at the top, then the Inbox of every mailbox (they switch between
-/// mailboxes), then the other containers of the mailbox on the screen.
+/// The sidebar: dark in both themes. The account at the top and the switch between mail and the calendar. For mail,
+/// the Inbox of every mailbox (they switch between mailboxes), then the other containers of the mailbox on the screen;
+/// for the calendar, see `CalendarSidebar`.
 struct SidebarView: View {
     let model: AppModel
     @Bindable var session: MailSession
@@ -18,47 +19,58 @@ struct SidebarView: View {
             AccountBlock(model: model, session: session)
                 .padding(.horizontal, Theme.Space.s)
                 .padding(.top, Theme.Space.xxs)
-                .padding(.bottom, Theme.Space.s + Theme.Space.xxs)
+                .padding(.bottom, Theme.Space.s)
+            SectionSwitch(model: model)
+                .padding(.horizontal, Theme.Space.s + Theme.Space.xxs)
+                .padding(.bottom, Theme.Space.s)
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 1) {
-                    // With one mailbox there is nothing to switch: its Inbox is an ordinary row.
-                    let hasSwitcher = model.sessions.count > 1
-                    let roleNodes = sidebar.roleNodes.filter { !hasSwitcher || $0.role != .inbox }
-                    if hasSwitcher {
-                        InboxSection(model: model)
-                            .padding(.top, Theme.Space.xs)
-                    }
-                    if !roleNodes.isEmpty {
-                        // One account: the mailboxes need no title, they are the whole top of the sidebar.
-                        if hasSwitcher {
-                            SectionLabel(title: "Mailboxes")
-                                .padding(.top, Theme.Space.xs)
-                        }
-                        ForEach(roleNodes) { node in
-                            row(node, depth: 0)
-                        }
-                    }
-                    if !sidebar.userNodes.isEmpty {
-                        // The section title depends only on the backend's capabilities, not on the provider.
-                        SectionLabel(title: session.capabilities.containerKind == .labels ? "Labels" : "Folders")
-                            .padding(.top, Theme.Space.s)
-                        ForEach(visibleUserRows, id: \.node.id) { item in
-                            row(item.node, depth: item.depth)
-                        }
-                    }
-                }
-                .padding(.horizontal, Theme.Space.s)
-                .padding(.bottom, Theme.Space.l)
+            if model.section == .calendar, let calendar = model.calendar {
+                CalendarSidebar(model: model, calendar: calendar)
+                CalendarStatusLine(calendar: calendar)
+            } else {
+                mailboxes(sidebar)
+                SyncStatusLine(session: session)
             }
-            .scrollIndicators(.never)
-            .overlay { overlay(sidebar) }
-
-            SyncStatusLine(session: session)
         }
         .environment(\.colorScheme, .dark)
         // Outside the forced dark scheme: the graphite has its own value in each theme of the app.
         .background(Theme.Palette.sidebarBackground)
+    }
+
+    private func mailboxes(_ sidebar: SidebarModel) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 1) {
+                // With one mailbox there is nothing to switch: its Inbox is an ordinary row.
+                let hasSwitcher = model.sessions.count > 1
+                let roleNodes = sidebar.roleNodes.filter { !hasSwitcher || $0.role != .inbox }
+                if hasSwitcher {
+                    InboxSection(model: model)
+                        .padding(.top, Theme.Space.xs)
+                }
+                if !roleNodes.isEmpty {
+                    // One account: the mailboxes need no title, they are the whole top of the sidebar.
+                    if hasSwitcher {
+                        SectionLabel(title: "Mailboxes")
+                            .padding(.top, Theme.Space.xs)
+                    }
+                    ForEach(roleNodes) { node in
+                        row(node, depth: 0)
+                    }
+                }
+                if !sidebar.userNodes.isEmpty {
+                    // The section title depends only on the backend's capabilities, not on the provider.
+                    SectionLabel(title: session.capabilities.containerKind == .labels ? "Labels" : "Folders")
+                        .padding(.top, Theme.Space.s)
+                    ForEach(visibleUserRows, id: \.node.id) { item in
+                        row(item.node, depth: item.depth)
+                    }
+                }
+            }
+            .padding(.horizontal, Theme.Space.s)
+            .padding(.bottom, Theme.Space.l)
+        }
+        .scrollIndicators(.never)
+        .overlay { overlay(sidebar) }
     }
 
     /// The custom container tree flattened into a list of visible rows.
@@ -301,19 +313,18 @@ private struct UnreadCount: View {
     }
 }
 
-/// The account on the screen: avatar, address, the number of unread messages in Inbox. The menu adds an account and
-/// holds the actions of this one.
+/// The account on the screen: avatar, address, the number of unread messages in Inbox. A click opens a menu of our
+/// own drawing (`AccountPopover`): it adds an account and holds the actions of this one.
 private struct AccountBlock: View {
     let model: AppModel
     let session: MailSession
 
     @State private var isHovered = false
+    @State private var isOpen = false
 
     var body: some View {
         let email = session.email, unread = model.unread(in: session)
-        Menu {
-            AccountMenuItems(model: model)
-        } label: {
+        Button { isOpen.toggle() } label: {
             HStack(spacing: 9) {
                 // Lime as text is fine here: the rail is dark in both themes.
                 Text(email.first.map { String($0).uppercased() } ?? "?")
@@ -347,14 +358,13 @@ private struct AccountBlock: View {
             .padding(.horizontal, Theme.Space.s)
             .padding(.vertical, 6)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .fill(isHovered ? Theme.Palette.sidebarHover : .clear))
+                .fill(isHovered || isOpen ? Theme.Palette.sidebarHover : .clear))
             .contentShape(Rectangle())
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .onHover { isHovered = $0 }
         .help("Account")
+        .popover(isPresented: $isOpen, arrowEdge: .bottom) { AccountPopover(model: model, isOpen: $isOpen) }
     }
 }
 

@@ -25,6 +25,17 @@ final class AppModel {
         case failed(String)
     }
 
+    /// What the main window shows.
+    enum Section: String {
+        case mail, calendar
+    }
+
+    var section: Section {
+        didSet { environment.settings.set(section.rawValue, forKey: Self.sectionKey) }
+    }
+    /// The calendars of every account. nil until the database is open.
+    private(set) var calendar: CalendarModel?
+
     /// All mailboxes, in the order they were added.
     private(set) var sessions: [MailSession] = [] { didSet { updateNames() } }
     private var activeID: AccountID?
@@ -61,20 +72,28 @@ final class AppModel {
 
     private static let activeMailboxKey = "app.activeMailbox"
     private static let inboxCollapsedKey = "sidebar.inboxCollapsed"
+    private static let sectionKey = "app.section"
 
     init(environment: AppEnvironment) {
         self.environment = environment
         isInboxSectionCollapsed = environment.settings.bool(forKey: Self.inboxCollapsedKey)
+        section = environment.settings.string(forKey: Self.sectionKey).flatMap(Section.init) ?? .mail
         signIn = AccountSignIn(providers: environment.providers)
         loginItem = LoginItem(service: environment.loginItem)
         (environment.notifications as? SystemNotifications)?.onResponse = { [weak self] in self?.respond(to: $0) }
         signIn.accept = { [weak self] in try await self?.signedIn(to: $0) }
         signIn.discard = { [weak self] in await self?.discard($0) }
-        systemEvents.onKey = { [weak self] in self?.session?.handleKey($0) ?? false }
+        systemEvents.onKey = { [weak self] event in
+            guard let self else { return false }
+            // The message keys would act on a mailbox that is not on the screen.
+            if section == .calendar { return calendar?.handleKey(event) ?? false }
+            return session?.handleKey(event) ?? false
+        }
         systemEvents.onConnection = { [weak self] in self?.sessions.forEach { $0.networkBecameAvailable() } }
         systemEvents.onActivation = { [weak self] in
             self?.session?.wasLookedAt()
             self?.sessions.forEach { $0.refresh() }
+            self?.calendar?.refresh()
         }
     }
 
@@ -95,6 +114,8 @@ final class AppModel {
         do {
             let store = try environment.openStore()
             self.store = store
+            let calendar = CalendarModel(store: store, settings: environment.settings)
+            self.calendar = calendar
             // Restoring does not touch the network: credentials are in Keychain, messages in the database.
             var restored: [ConnectedAccount] = []
             for provider in environment.providers { restored += await provider.connector.restore() }
@@ -108,6 +129,7 @@ final class AppModel {
                 guard let backend = connected?.backend ?? signedOutBackend(kind: account.kind) else { continue }
                 do {
                     sessions.append(try await makeSession(account, backend: backend, isSignedOut: connected == nil))
+                    calendar.attach(account.id, backend: connected?.calendar)
                 } catch {
                     problems.append("Couldn’t open \(account.email). \(ErrorText.describe(error))")
                 }
@@ -117,6 +139,7 @@ final class AppModel {
                 do {
                     let account = try await register(connected)
                     sessions.append(try await makeSession(account, backend: connected.backend))
+                    calendar.attach(account.id, backend: connected.calendar)
                 } catch {
                     problems.append("Couldn’t open \(connected.email). \(ErrorText.describe(error))")
                 }
@@ -255,6 +278,8 @@ final class AppModel {
             show(session)
             session.start()
         }
+        // Always anew: calendar access may be what this sign-in was for, and only the new backend has it.
+        calendar?.attach(account.id, backend: connected.calendar)
         updateSystemEvents()
         isAddingAccount = false
         // The user is in the browser now.
@@ -289,6 +314,7 @@ final class AppModel {
         // Signing in again meanwhile has put a new session in its place.
         guard let index = sessions.firstIndex(where: { $0 === session }) else { return }
         sessions.remove(at: index)
+        calendar?.detach(session.accountID)
         if activeID == session.accountID {
             activeID = nil
             if !sessions.isEmpty { show(sessions[min(index, sessions.count - 1)]) }

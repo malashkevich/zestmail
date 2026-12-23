@@ -1,0 +1,247 @@
+import SwiftUI
+import ZestCore
+import ZestEngine
+import ZestStore
+
+/// The calendar section: everything to the right of the sidebar.
+struct CalendarView: View {
+    let model: AppModel
+    let calendar: CalendarModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            CalendarHeader(calendar: calendar)
+            Hairline()
+            ForEach(notices, id: \.account) { notice in
+                AccessNotice(text: notice.text, action: notice.action)
+                Hairline()
+            }
+            Group {
+                if !calendar.hasAccounts {
+                    StateMessage(systemImage: "calendar", title: "No Calendars",
+                                 message: "Calendars come with a Google account. Add one from the account menu.")
+                } else {
+                    switch calendar.mode {
+                    case .day, .week: TimeGridView(calendar: calendar)
+                    case .month: MonthGridView(calendar: calendar)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .background(Theme.Palette.card)
+    }
+
+    private struct Notice {
+        var account: AccountID
+        var text: String
+        var action: (title: String, run: () -> Void)?
+    }
+
+    /// Accounts whose calendars cannot be read, and what to do about it.
+    private var notices: [Notice] {
+        model.sessions.compactMap { session in
+            switch calendar.problem(of: session.accountID) {
+            case .accessNeeded:
+                Notice(account: session.accountID, text: "\(session.name.text) is signed in without access to its calendar.",
+                       action: ("Grant Access", { model.signInAgain(to: session) }))
+            case .signInNeeded:
+                Notice(account: session.accountID, text: "Sign in to \(session.name.text) again to update its calendar.",
+                       action: ("Sign In", { model.signInAgain(to: session) }))
+            case let .unavailable(reason):
+                Notice(account: session.accountID, text: "The calendar of \(session.name.text) is unavailable. \(reason)")
+            case .offline, .failed, nil:
+                nil
+            }
+        }
+    }
+}
+
+private struct AccessNotice: View {
+    let text: String
+    let action: (title: String, run: () -> Void)?
+
+    var body: some View {
+        HStack(spacing: Theme.Space.m) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(Theme.Font.icon)
+                .foregroundStyle(Theme.Palette.flag)
+            Text(text)
+                .font(Theme.Font.small)
+                .foregroundStyle(Theme.Palette.textSecondary)
+                .lineLimit(2)
+            Spacer(minLength: Theme.Space.s)
+            if let action {
+                Button(action.title, action: action.run).buttonStyle(SubtleButtonStyle())
+            }
+        }
+        .padding(.horizontal, Theme.Space.l)
+        .padding(.vertical, Theme.Space.s)
+        .background(Theme.Palette.sectionBar)
+    }
+}
+
+/// The bar above the grid: where we are, how to move, which view.
+private struct CalendarHeader: View {
+    @Bindable var calendar: CalendarModel
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s) {
+            Button("Today") { calendar.showToday() }
+                .buttonStyle(SubtleButtonStyle())
+                .help(ActionHint.text("Today", key: "T"))
+            HStack(spacing: 0) {
+                PlainIconButton(systemImage: "chevron.left", help: ActionHint.text("Previous", key: "←")) { calendar.step(.previous) }
+                PlainIconButton(systemImage: "chevron.right", help: ActionHint.text("Next", key: "→")) { calendar.step(.next) }
+            }
+            Text(calendar.title)
+                .font(Theme.Font.conversationTitle)
+                .foregroundStyle(Theme.Palette.textPrimary)
+                .lineLimit(1)
+                .padding(.leading, Theme.Space.xs)
+            Spacer(minLength: Theme.Space.m)
+            if calendar.isSyncing {
+                ProgressView().controlSize(.mini).frame(width: 24, height: 24)
+            } else {
+                PlainIconButton(systemImage: "arrow.clockwise", help: ActionHint.text("Refresh", key: "⌘R")) { calendar.refresh() }
+            }
+            ModePicker(mode: $calendar.mode)
+        }
+        .padding(.horizontal, Theme.Space.l)
+        .frame(height: Theme.Layout.headerHeight)
+        .background(WindowDragArea())
+    }
+}
+
+private struct ModePicker: View {
+    @Binding var mode: CalendarModel.Mode
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(CalendarModel.Mode.allCases) { item in
+                Button { mode = item } label: {
+                    Text(item.title)
+                        .font(Theme.Font.smallMedium)
+                        .foregroundStyle(mode == item ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 22)
+                        .background(RoundedRectangle(cornerRadius: Theme.Radius.small)
+                            .fill(mode == item ? Theme.Palette.control : .clear)
+                            .shadow(color: mode == item ? Theme.Palette.shadow : .clear, radius: 1, y: 0.5))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(ActionHint.text(item.title, key: String(item.title.prefix(1))))
+                .accessibilityAddTraits(mode == item ? .isSelected : [])
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.field))
+    }
+}
+
+// MARK: - An event on the grid
+
+/// How an event looks wherever it is drawn: its calendar's colour, and how the owner answered.
+struct EventLook {
+    var color: Color
+    var response: AttendeeResponse?
+    var isPast: Bool
+
+    /// An invitation that is still waiting for an answer is an outline; an accepted event is filled.
+    var isOutlined: Bool { response == .needsAction }
+    var isDeclined: Bool { response == .declined }
+    var fill: Color { color.opacity(isOutlined ? 0 : response == .tentative ? 0.12 : 0.2) }
+    var opacity: Double { isDeclined ? 0.45 : isPast ? 0.62 : 1 }
+}
+
+extension CalendarModel {
+    func look(of occurrence: EventOccurrence, now: Date = Date()) -> EventLook {
+        EventLook(color: color(of: occurrence.calendar), response: occurrence.myResponse, isPast: occurrence.end <= now)
+    }
+
+    /// The card of this event is open at this place. An event can be drawn in several places (a few days, a few
+    /// weeks of the month): `place` tells them apart so that only one card opens.
+    func cardBinding(_ occurrence: EventOccurrence, place: String) -> Binding<Bool> {
+        let key = occurrence.id + "@" + place
+        return Binding(get: { self.selection == key }, set: { isOpen in
+            if isOpen { self.selection = key } else if self.selection == key { self.selection = nil }
+        })
+    }
+}
+
+enum EventText {
+    static func title(_ occurrence: EventOccurrence) -> String { occurrence.title.isEmpty ? "(No title)" : occurrence.title }
+
+    static func time(_ date: Date) -> String { date.formatted(.dateTime.hour().minute()) }
+
+    static func span(_ occurrence: EventOccurrence) -> String { "\(time(occurrence.start)) – \(time(occurrence.end))" }
+}
+
+/// A block in a day column or a bar in the all-day strip.
+struct EventBlock: View {
+    let calendar: CalendarModel
+    let occurrence: EventOccurrence
+    let place: String
+    /// Enough height for a second line.
+    var showsTime = true
+    var isBar = false
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let look = calendar.look(of: occurrence)
+        let isOpen = calendar.cardBinding(occurrence, place: place)
+        Button { isOpen.wrappedValue = true } label: {
+            HStack(alignment: .top, spacing: 0) {
+                RoundedRectangle(cornerRadius: 1.5).fill(look.color).frame(width: 3)
+                    .padding(.vertical, isBar ? 3 : 2)
+                    .padding(.leading, 2)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(EventText.title(occurrence))
+                        .font(Theme.Font.smallMedium)
+                        .strikethrough(look.isDeclined)
+                        .foregroundStyle(Theme.Palette.textPrimary)
+                        .lineLimit(showsTime || isBar ? 1 : 2)
+                    if showsTime, !isBar {
+                        Text(EventText.span(occurrence) + (occurrence.location.map { " · \($0)" } ?? ""))
+                            .font(Theme.Font.caption)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.Palette.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.leading, 5)
+                .padding(.trailing, 3)
+                .padding(.top, isBar ? 2 : 2)
+                Spacer(minLength: 0)
+                if occurrence.conferenceURL != nil, !isBar {
+                    Image(systemName: "video.fill")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(look.color)
+                        .padding(.top, 5)
+                        .padding(.trailing, 5)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            // The opaque layer underneath keeps grid lines and neighbours from showing through the tint.
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(look.fill))
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(Theme.Palette.card))
+            .overlay {
+                if look.isOutlined {
+                    RoundedRectangle(cornerRadius: Theme.Radius.small)
+                        .strokeBorder(look.color, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                } else if isHovered || isOpen.wrappedValue {
+                    RoundedRectangle(cornerRadius: Theme.Radius.small).strokeBorder(look.color.opacity(0.7), lineWidth: 1)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.small))
+            .opacity(look.opacity)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .popover(isPresented: isOpen, arrowEdge: .trailing) { EventCard(calendar: calendar, occurrence: occurrence) }
+        .accessibilityLabel("\(EventText.title(occurrence)), \(occurrence.isAllDay ? "all day" : EventText.span(occurrence))")
+    }
+}

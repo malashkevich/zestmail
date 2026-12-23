@@ -31,6 +31,7 @@ enum DebugSupport {
         hasRun = true
         if arguments.contains("-debug-keychain-selftest") { keychainSelfTest() }
         if arguments.contains("-debug-live-send") { Task { await liveSend(model: model) } }
+        if arguments.contains("-debug-calendar") { Task { await calendarSnapshots(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
     }
@@ -297,7 +298,7 @@ enum DebugSupport {
               && personal.messageList.rows.allSatisfy { homeSubjects.contains($0.subject) && !workSubjects.contains($0.subject) })
         check("accounts: unread counts and badge", await badge(), "\(model.sessions.map { model.unread(in: $0) }) badge=\(NSApp.dockTile.badgeLabel ?? "-")")
         logAccountMenu()
-        await openAccountMenu(of: model.sessions.map(\.email))
+        await openAccountMenu(of: model.sessions.map(\.email), model: model)
         await inboxRows(model: model, first: work, second: personal)
 
         // What is open in a mailbox survives switching.
@@ -860,34 +861,27 @@ enum DebugSupport {
         model.isInboxSectionCollapsed = false
     }
 
-    /// Clicks the account at the top of the sidebar and takes a snapshot of its menu. The menu holds the main thread
-    /// while it is open, so the snapshot is taken by a timer.
-    private static func openAccountMenu(of emails: [String]) async {
+    /// Clicks the account at the top of the sidebar and takes a snapshot of its menu: a popover of the app's own.
+    private static func openAccountMenu(of emails: [String], model: AppModel) async {
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.isMailWindow }) else { return }
         let point = NSPoint(x: 90, y: window.frame.height - 60)
-        func click(_ type: NSEvent.EventType) -> NSEvent? {
-            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                                                 pressure: type == .leftMouseDown ? 1 : 0) else { return }
+            NSApp.postEvent(event, atStart: false)
+            try? await Task.sleep(for: .milliseconds(60))
         }
-        @MainActor final class Opened { var menu: NSMenu?; var titles: [String] = [] }
-        let opened = Opened()
-        let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
-            nonisolated(unsafe) let menu = note.object as? NSMenu
-            MainActor.assumeIsolated { opened.menu = menu }
-        }
-        let timer = Timer(timeInterval: 1.5, repeats: false) { _ in
-            MainActor.assumeIsolated {
-                opened.titles = opened.menu?.items.map(\.title) ?? []
-                snapshotWindows(named: "accounts-menu")
-                opened.menu?.cancelTrackingWithoutAnimation()
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
-        if let up = click(.leftMouseUp) { NSApp.postEvent(up, atStart: false) }
-        if let down = click(.leftMouseDown) { window.sendEvent(down) }
-        try? await Task.sleep(for: .seconds(2))
-        NotificationCenter.default.removeObserver(observer)
-        check("accounts: the account menu has actions, not mailboxes", opened.titles.contains("Add Account…") && !opened.titles.contains { emails.contains($0) }, opened.titles.joined(separator: " | "))
+        func popover() -> NSWindow? { NSApp.windows.first { $0.isVisible && $0.className.contains("Popover") } }
+        let isOpen = await wait(seconds: 3) { popover() != nil }
+        try? await Task.sleep(for: .milliseconds(500))
+        snapshotWindows(named: "accounts-menu")
+        // Escape closes it.
+        popover()?.cancelOperation(nil)
+        let isClosed = await wait(seconds: 3) { popover() == nil }
+        let titles = AccountPopover.groups(model: model).joined().map(\.title)
+        check("accounts: the account menu opens and closes", isOpen && isClosed, "open=\(isOpen) closed=\(isClosed)")
+        check("accounts: the account menu has actions, not mailboxes", titles.contains("Add Account…") && !titles.contains { emails.contains($0) }, titles.joined(separator: " | "))
     }
 
     /// What the "Account" menu holds: it cannot be seen in a window snapshot.
@@ -1587,6 +1581,61 @@ enum DebugSupport {
             return [arguments[index + 1]]
         }
         return fake ? ["report", "встреча", "priya q4"] : []
+    }
+
+    /// `-debug-calendar`: the calendar section in every view and both themes, with checks of what is on it. Meant
+    /// for the demo mailbox, whose calendar is known.
+    private static func calendarSnapshots(model: AppModel) async {
+        try? FileManager.default.removeItem(at: outputFolder)
+        guard await wait(seconds: 10, { model.session != nil && model.calendar != nil }), let calendar = model.calendar else {
+            return check("calendar: opens", false)
+        }
+        model.section = .calendar
+        calendar.mode = .week
+        calendar.showToday()
+        let loaded = await wait(seconds: 10) { !calendar.occurrences.isEmpty && !calendar.isSyncing }
+        check("calendar: the week has events", loaded, "\(calendar.occurrences.count) events in \(calendar.calendars.count) calendars")
+        let standups = calendar.occurrences.filter { $0.title == "Team standup" }
+        check("calendar: a series skips its cancelled day", standups.count == 4, "\(standups.count)")
+        for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua)] {
+            NSApp.appearance = NSAppearance(named: appearance)
+            calendar.mode = .week
+            try? await Task.sleep(for: .milliseconds(700))
+            snapshotWindows(named: "calendar-week-\(name)")
+            // The sleep ends only once the main thread is free again: what it takes beyond its own length went
+            // into drawing the month.
+            let started = ContinuousClock.now
+            calendar.mode = .month
+            try? await Task.sleep(for: .milliseconds(50))
+            let drawing = ContinuousClock.now - started - .milliseconds(50)
+            check("calendar: the month is drawn quickly (\(name))", drawing < .milliseconds(250), "\(drawing)")
+            try? await Task.sleep(for: .milliseconds(650))
+            snapshotWindows(named: "calendar-month-\(name)")
+        }
+        NSApp.appearance = NSAppearance(named: .aqua)
+        calendar.mode = .day
+        if let review = calendar.occurrences.first(where: { $0.title.hasPrefix("Design review") }) ?? calendar.occurrences.first {
+            calendar.show(review.start, mode: .day)
+            _ = await wait(seconds: 5) { calendar.occurrences.contains { $0.id == review.id } }
+            calendar.selection = review.id + "@\(calendar.anchor.timeIntervalSince1970)"
+        }
+        try? await Task.sleep(for: .milliseconds(1200))
+        snapshotWindows(named: "calendar-day-card")
+        calendar.selection = nil
+        if let team = calendar.calendars.first(where: { $0.name == "Product team" }) {
+            calendar.show(Date(), mode: .week)
+            _ = await wait(seconds: 5) { calendar.occurrences.contains { $0.calendar == team.id } }
+            let before = calendar.occurrences.count
+            calendar.setVisible(team, false)
+            let hidden = await wait(seconds: 5) { calendar.occurrences.count < before && !calendar.occurrences.contains { $0.calendar == team.id } }
+            check("calendar: a hidden calendar leaves the grid", hidden, "\(before) → \(calendar.occurrences.count)")
+            calendar.setVisible(team, true)
+        }
+        model.section = .mail
+        try? await Task.sleep(for: .milliseconds(500))
+        snapshotWindows(named: "calendar-back-to-mail")
+        NSApp.appearance = nil
+        log("DONE")
     }
 
     private static func wait(seconds: Double, _ condition: () -> Bool) async -> Bool {

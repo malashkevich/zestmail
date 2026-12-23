@@ -63,3 +63,80 @@ struct AccountActions: View {
         Button("Sign Out of \(session.name.text)") { Task { await model.signOut(of: session) } }
     }
 }
+
+/// The menu of the account at the top of the sidebar, drawn by the app: the system menu is translucent, and over
+/// the dark rail its items are hard to read.
+struct AccountPopover: View {
+    let model: AppModel
+    @Binding var isOpen: Bool
+
+    struct Entry: Identifiable {
+        let title: String
+        var isDisabled = false
+        let action: () -> Void
+        var id: String { title }
+    }
+
+    /// The same actions as `AccountMenuItems` offers in the sidebar, in groups; a hairline goes between the groups.
+    static func groups(model: AppModel) -> [[Entry]] {
+        var actions = [Entry(title: "Add Account…", isDisabled: model.sessions.isEmpty || model.isAddingAccount) { model.addAccount() }]
+        guard let session = model.session else { return [actions] }
+        if session.needsSignIn {
+            actions.append(Entry(title: "Sign In Again…", isDisabled: model.isAddingAccount) { model.signInAgain(to: session) })
+        }
+        if let hubspot = session.hubspot, hubspot.canConnect {
+            actions.append(Entry(title: "Connect HubSpot…") { hubspot.connectFromMenu() })
+        }
+        return [actions, [Entry(title: "Sign Out of \(session.name.text)") { Task { await model.signOut(of: session) } }]]
+    }
+
+    var body: some View {
+        let groups = Self.groups(model: model)
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(groups.enumerated()), id: \.offset) { index, group in
+                if index > 0 {
+                    Rectangle()
+                        .fill(Theme.Palette.hairline)
+                        .frame(height: 1)
+                        .padding(.horizontal, Theme.Space.s)
+                        .padding(.vertical, Theme.Space.xs)
+                }
+                ForEach(group) { entry in
+                    AccountPopoverRow(entry: entry) {
+                        isOpen = false
+                        entry.action()
+                    }
+                }
+            }
+        }
+        .padding(5)
+        .frame(minWidth: 220)
+        .fixedSize()
+        // The fill is larger than the content so that the arrow is opaque too.
+        .background(Theme.Palette.control.padding(-80))
+    }
+}
+
+private struct AccountPopoverRow: View {
+    let entry: AccountPopover.Entry
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(entry.title)
+                .font(Theme.Font.body)
+                .foregroundStyle(entry.isDisabled ? Theme.Palette.textTertiary : Theme.Palette.textPrimary)
+                .lineLimit(1)
+                .padding(.horizontal, Theme.Space.s)
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.small)
+                    .fill(isHovered && !entry.isDisabled ? Theme.Palette.hover : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(entry.isDisabled)
+        .onHover { isHovered = $0 }
+    }
+}
