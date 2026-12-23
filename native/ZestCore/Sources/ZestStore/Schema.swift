@@ -8,6 +8,7 @@ enum Schema {
         migrator.registerMigration("v2-drafts") { db in try db.execute(sql: v2) }
         migrator.registerMigration("v3-smart-inbox") { db in try db.execute(sql: v3) }
         migrator.registerMigration("v4-crm") { db in try db.execute(sql: v4) }
+        migrator.registerMigration("v5-calendar") { db in try db.execute(sql: v5) }
         return migrator
     }
 
@@ -324,5 +325,59 @@ enum Schema {
         record_id TEXT NOT NULL,
         UNIQUE (account_id, message_key)
     );
+    """
+
+    // Calendars and their events, see StoreCalendar. An event row is a single event, the master of a series
+    // (recurrence_json is set) or an exception of a series (master_remote_id is set).
+    private static let v5 = """
+    CREATE TABLE calendar (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        remote_id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        -- The server's color and the one the user picked here; the second wins.
+        color TEXT,
+        custom_color TEXT,
+        is_primary INTEGER NOT NULL DEFAULT 0,
+        can_edit INTEGER NOT NULL DEFAULT 0,
+        -- Local: whether its events are on the grid.
+        is_visible INTEGER NOT NULL DEFAULT 1,
+        time_zone TEXT,
+        position INTEGER NOT NULL DEFAULT 0,
+        -- NULL: the events have not been loaded yet, or have to be loaded again.
+        cursor BLOB,
+        UNIQUE (account_id, remote_id)
+    );
+
+    -- Times are in milliseconds. An all-day event keeps the UTC midnights of its first day and of the day after
+    -- its last one, and has no time zone.
+    CREATE TABLE calendar_event (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        calendar_id INTEGER NOT NULL REFERENCES calendar(id) ON DELETE CASCADE,
+        remote_id TEXT NOT NULL,
+        title TEXT NOT NULL DEFAULT '',
+        location TEXT,
+        notes TEXT,
+        is_all_day INTEGER NOT NULL,
+        start_at INTEGER NOT NULL,
+        end_at INTEGER NOT NULL,
+        time_zone TEXT,
+        recurrence_json TEXT,
+        master_remote_id TEXT,
+        -- For an exception: the start of the occurrence it replaces, in the same form as start_at.
+        original_start INTEGER,
+        -- confirmed, tentative, cancelled. Only an exception can be cancelled: the series skips that occurrence.
+        status TEXT NOT NULL DEFAULT 'confirmed',
+        my_response TEXT,
+        organizer_json TEXT,
+        attendees_json TEXT NOT NULL DEFAULT '[]',
+        conference_url TEXT,
+        web_url TEXT,
+        is_transparent INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER,
+        UNIQUE (calendar_id, remote_id)
+    );
+    CREATE INDEX calendar_event_time ON calendar_event(calendar_id, start_at);
+    CREATE INDEX calendar_event_master ON calendar_event(calendar_id, master_remote_id);
     """
 }

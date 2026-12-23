@@ -219,8 +219,10 @@ public struct ConnectedAccount: Sendable {
     public var kind: String
     public var email: String
     public var backend: any MailBackend
-    public init(kind: String, email: String, backend: any MailBackend) {
-        self.kind = kind; self.email = email; self.backend = backend
+    /// The calendars of the same account. nil: this kind of account has none.
+    public var calendar: (any CalendarBackend)?
+    public init(kind: String, email: String, backend: any MailBackend, calendar: (any CalendarBackend)? = nil) {
+        self.kind = kind; self.email = email; self.backend = backend; self.calendar = calendar
     }
 }
 

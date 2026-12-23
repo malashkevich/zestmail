@@ -64,7 +64,15 @@ enum GoogleEndpoints {
     /// gmail.modify: reading, labels, sending, Trash (without permanent deletion). openid email: so that the
     /// mailbox address comes in id_token together with the tokens.
     static let mailScope = "https://www.googleapis.com/auth/gmail.modify"
-    static let scopes = ["openid", "email", mailScope]
+    static let calendar = "https://www.googleapis.com/calendar/v3/"
+    /// The narrowest set for the calendar: reading and changing events, the list of calendars, who is busy when.
+    /// The user can untick them: mail works without the calendar.
+    static let calendarScopes = [
+        "https://www.googleapis.com/auth/calendar.events",
+        "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+        "https://www.googleapis.com/auth/calendar.freebusy",
+    ]
+    static let scopes = ["openid", "email", mailScope] + calendarScopes
 }
 
 /// Token endpoint response: https://developers.google.com/identity/protocols/oauth2/native-app

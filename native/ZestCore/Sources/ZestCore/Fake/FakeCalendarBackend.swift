@@ -1,0 +1,155 @@
+import Foundation
+
+/// A calendar "server" in memory: for tests and the demo mailbox. Tests change it as the outside world would.
+public actor FakeCalendarBackend: CalendarBackend {
+    private struct Entry {
+        var event: RemoteEvent?
+        /// The server's change number at which the event was last written or deleted.
+        var version: Int
+    }
+
+    private var calendars: [RemoteCalendar]
+    private var events: [RemoteCalendarID: [RemoteEventID: Entry]] = [:]
+    private var version = 0
+    /// Cursors issued before this change number are stale.
+    private var oldestCursor = 0
+    private var failure: (any Error)?
+    private let delay: Duration
+    /// How many times `changes` was called.
+    public private(set) var changeRequests = 0
+
+    public init(calendars: [RemoteCalendar] = [], events: [RemoteCalendarID: [RemoteEvent]] = [:], delay: Duration = .zero) {
+        self.calendars = calendars
+        self.delay = delay
+        for (calendar, list) in events {
+            self.events[calendar] = Dictionary(list.map { ($0.id, Entry(event: $0, version: 0)) }, uniquingKeysWith: { $1 })
+        }
+    }
+
+    // MARK: - The outside world
+
+    public func setCalendars(_ calendars: [RemoteCalendar]) { self.calendars = calendars }
+
+    public func put(_ event: RemoteEvent, in calendar: RemoteCalendarID) {
+        version += 1
+        events[calendar, default: [:]][event.id] = Entry(event: event, version: version)
+    }
+
+    public func remove(_ id: RemoteEventID, from calendar: RemoteCalendarID) {
+        version += 1
+        events[calendar, default: [:]][id] = Entry(event: nil, version: version)
+    }
+
+    /// Every cursor issued so far stops working.
+    public func expireCursors() {
+        version += 1
+        oldestCursor = version
+    }
+
+    /// Every request fails with this error until nil is set.
+    public func fail(with error: (any Error)?) { failure = error }
+
+    // MARK: - CalendarBackend
+
+    public func listCalendars() async throws -> [RemoteCalendar] {
+        try await pause()
+        return calendars
+    }
+
+    public func changes(in calendar: RemoteCalendarID, since cursor: SyncCursor?, from start: Date) async throws -> CalendarChanges {
+        changeRequests += 1
+        try await pause()
+        guard calendars.contains(where: { $0.id == calendar }) else { throw BackendError.notFound }
+        let next = SyncCursor(rawValue: Data(String(version).utf8))
+        let entries = events[calendar] ?? [:]
+        guard let cursor else {
+            let current = entries.values.compactMap(\.event).filter { event in
+                !event.recurrence.isEmpty || event.time.interval(in: .gmt).end > start
+            }
+            return CalendarChanges(upserts: current.sorted { $0.id.rawValue < $1.id.rawValue }, nextCursor: next)
+        }
+        guard let since = Int(String(decoding: cursor.rawValue, as: UTF8.self)), since >= oldestCursor else {
+            return CalendarChanges(nextCursor: next, resetRequired: true)
+        }
+        let changed = entries.filter { $0.value.version > since }
+        return CalendarChanges(upserts: changed.values.compactMap(\.event).sorted { $0.id.rawValue < $1.id.rawValue },
+                               removals: changed.filter { $0.value.event == nil }.keys.sorted { $0.rawValue < $1.rawValue },
+                               nextCursor: next)
+    }
+
+    private func pause() async throws {
+        if delay > .zero { try await Task.sleep(for: delay) }
+        if let failure { throw failure }
+    }
+}
+
+extension FakeCalendarBackend {
+    /// A believable working week around `now` for the demo mailbox: a personal and a team calendar, a daily series
+    /// with a moved and a cancelled occurrence, an invitation waiting for an answer, an all-day event.
+    public static func demo(owner: EmailAddress, now: Date = Date(), zone: TimeZone = .current, delay: Duration = .zero) -> FakeCalendarBackend {
+        let calendar = CalendarDay.calendar(zone)
+        let today = CalendarDay(now, in: zone)
+        // Monday of this week.
+        let monday = today.adding(days: -((calendar.component(.weekday, from: now) + 5) % 7))
+        func at(_ offset: Int, _ hour: Int, _ minute: Int = 0, minutes: Int) -> EventTime {
+            let start = monday.adding(days: offset).start(in: zone).addingTimeInterval(TimeInterval(hour * 3600 + minute * 60))
+            return .timed(start: start, end: start.addingTimeInterval(TimeInterval(minutes * 60)), timeZone: zone.identifier)
+        }
+        func guests(_ people: [(String, String, AttendeeResponse)], mine: AttendeeResponse) -> [EventAttendee] {
+            [EventAttendee(email: owner.email, name: owner.name, response: mine, isSelf: true)]
+                + people.map { EventAttendee(email: $0.1, name: $0.0, response: $0.2) }
+        }
+        let personal = RemoteCalendarID(owner.email)
+        let team = RemoteCalendarID("team@group.calendar.example")
+        let holidays = RemoteCalendarID("holidays@group.calendar.example")
+        let standup = RemoteEventID("standup")
+        let maya = EmailAddress(name: "Maya Chen", email: "maya@northwind.example")
+
+        guard case let .timed(wednesday, _, _) = at(2, 9, 30, minutes: 15),
+              case let .timed(friday, _, _) = at(4, 9, 30, minutes: 15) else { preconditionFailure() }
+        let personalEvents = [
+            RemoteEvent(id: standup, title: "Team standup", time: at(0, 9, 30, minutes: 15),
+                        recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR"], organizer: owner,
+                        conferenceURL: "https://meet.example/abc-defg-hij"),
+            // Wednesday's standup starts an hour later; Friday's is cancelled.
+            RemoteEvent(id: .init("standup-wed"), title: "Team standup", time: at(2, 10, 30, minutes: 15),
+                        masterID: standup, originalStart: .instant(wednesday), organizer: owner,
+                        conferenceURL: "https://meet.example/abc-defg-hij"),
+            RemoteEvent(id: .init("standup-fri"), time: at(4, 9, 30, minutes: 15), masterID: standup,
+                        originalStart: .instant(friday), status: .cancelled),
+            RemoteEvent(id: .init("review"), title: "Design review: onboarding", location: "Room Lisbon",
+                        notes: "Walk through the new first-run flow and agree on what ships in January.",
+                        time: at(1, 11, minutes: 60), organizer: maya,
+                        attendees: guests([("Maya Chen", maya.email, .accepted), ("Jonas Weber", "jonas@northwind.example", .tentative),
+                                           ("Priya Nair", "priya@northwind.example", .needsAction)], mine: .accepted)),
+            RemoteEvent(id: .init("lunch"), title: "Lunch with Sam", location: "Café Lumen", time: at(1, 13, minutes: 60)),
+            RemoteEvent(id: .init("pricing"), title: "Pricing sync", time: at(2, 14, minutes: 45), organizer: maya,
+                        attendees: guests([("Maya Chen", maya.email, .accepted)], mine: .needsAction),
+                        conferenceURL: "https://meet.example/pri-cing-syn"),
+            RemoteEvent(id: .init("focus"), title: "Focus: quarterly plan", time: at(3, 10, minutes: 120), isTransparent: true),
+            RemoteEvent(id: .init("one-on-one"), title: "1:1 with Jonas", time: at(3, 15, minutes: 30),
+                        recurrence: ["RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TH"], organizer: owner,
+                        attendees: guests([("Jonas Weber", "jonas@northwind.example", .accepted)], mine: .accepted)),
+            RemoteEvent(id: .init("dentist"), title: "Dentist", location: "Praça da Alegria 12", time: at(4, 16, 30, minutes: 45)),
+            RemoteEvent(id: .init("trip"), title: "Offsite in Porto",
+                        time: .allDay(start: monday.adding(days: 7), end: monday.adding(days: 9))),
+        ]
+        let teamEvents = [
+            RemoteEvent(id: .init("demo"), title: "Sprint demo", time: at(4, 11, minutes: 60), organizer: maya,
+                        conferenceURL: "https://meet.example/spr-intd-emo"),
+            RemoteEvent(id: .init("release"), title: "Release 4.2", time: .allDay(start: monday.adding(days: 3), end: monday.adding(days: 4))),
+            RemoteEvent(id: .init("planning"), title: "Sprint planning", time: at(0, 14, minutes: 90),
+                        recurrence: ["RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=MO"], organizer: maya),
+        ]
+        let holidayEvents = [
+            RemoteEvent(id: .init("new-year"), title: "New Year’s Day",
+                        time: .allDay(start: CalendarDay(year: today.year, month: 1, day: 1), end: CalendarDay(year: today.year, month: 1, day: 2)),
+                        recurrence: ["RRULE:FREQ=YEARLY"]),
+        ]
+        return FakeCalendarBackend(calendars: [
+            RemoteCalendar(id: personal, name: owner.email, colorHex: "#4f7df0", isPrimary: true, canEdit: true, timeZone: zone.identifier),
+            RemoteCalendar(id: team, name: "Product team", colorHex: "#e8833a", canEdit: true, timeZone: zone.identifier),
+            RemoteCalendar(id: holidays, name: "Holidays", colorHex: "#3d9a6a", canEdit: false, timeZone: zone.identifier),
+        ], events: [personal: personalEvents, team: teamEvents, holidays: holidayEvents], delay: delay)
+    }
+}

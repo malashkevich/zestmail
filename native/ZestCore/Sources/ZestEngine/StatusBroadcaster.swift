@@ -2,23 +2,25 @@ import Foundation
 import Synchronization
 
 /// The latest status and its subscribers. A new subscriber gets the current value at once.
-final class StatusBroadcaster: Sendable {
+final class Broadcaster<Status: Sendable & Equatable>: Sendable {
     private struct State {
-        var status = EngineStatus()
-        var listeners: [UUID: AsyncStream<EngineStatus>.Continuation] = [:]
+        var status: Status
+        var listeners: [UUID: AsyncStream<Status>.Continuation] = [:]
     }
-    private let state = Mutex(State())
+    private let state: Mutex<State>
+
+    init(_ initial: Status) { state = Mutex(State(status: initial)) }
 
     deinit {
         for listener in state.withLock({ Array($0.listeners.values) }) { listener.finish() }
     }
 
-    var current: EngineStatus { state.withLock { $0.status } }
+    var current: Status { state.withLock { $0.status } }
 
     /// Called only from the engine actor, so the order of notifications matches the order of changes even
     /// though yield runs outside the lock (inside it could call onTermination and take the lock again).
-    func update(_ change: (inout EngineStatus) -> Void) {
-        let (status, listeners) = state.withLock { state -> (EngineStatus, [AsyncStream<EngineStatus>.Continuation]) in
+    func update(_ change: (inout Status) -> Void) {
+        let (status, listeners) = state.withLock { state -> (Status, [AsyncStream<Status>.Continuation]) in
             let old = state.status
             change(&state.status)
             return (state.status, state.status == old ? [] : Array(state.listeners.values))
@@ -26,8 +28,8 @@ final class StatusBroadcaster: Sendable {
         for listener in listeners { listener.yield(status) }
     }
 
-    func subscribe() -> AsyncStream<EngineStatus> {
-        let (stream, continuation) = AsyncStream.makeStream(of: EngineStatus.self, bufferingPolicy: .bufferingNewest(1))
+    func subscribe() -> AsyncStream<Status> {
+        let (stream, continuation) = AsyncStream.makeStream(of: Status.self, bufferingPolicy: .bufferingNewest(1))
         let id = UUID()
         continuation.onTermination = { [weak self] _ in
             self?.state.withLock { _ = $0.listeners.removeValue(forKey: id) }
@@ -40,4 +42,11 @@ final class StatusBroadcaster: Sendable {
         }
         return stream
     }
+}
+
+/// The mail engine's status.
+typealias StatusBroadcaster = Broadcaster<EngineStatus>
+
+extension Broadcaster where Status == EngineStatus {
+    convenience init() { self.init(EngineStatus()) }
 }

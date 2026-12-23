@@ -34,7 +34,8 @@ import Testing
             "client_id": "123-abc.apps.googleusercontent.com",
             "redirect_uri": "http://127.0.0.1:53111",
             "response_type": "code",
-            "scope": "openid email https://www.googleapis.com/auth/gmail.modify",
+            "scope": "openid email https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events "
+                + "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.freebusy",
             "state": "st-1",
             "code_challenge": "ch+/=",
             "code_challenge_method": "S256",

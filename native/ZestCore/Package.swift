@@ -2,10 +2,12 @@
 import PackageDescription
 
 // Separate modules, so that the compiler checks the boundaries between them:
-// ZestCore: models, the MailBackend protocol, FakeBackend. No dependencies.
+// ZestCore: models, the MailBackend and CalendarBackend protocols, recurrence of events, the fake backends. No
+//   dependencies.
 // ZestMime: RFC 822 parsing and preparing HTML for display. Shared by all backends.
 // ZestAuth: what signing in to any service needs: the redirect listener, HTTP, Keychain. Package-internal.
-// ZestGmail: Google sign-in and GmailBackend. Imported only by the app's composition root.
+// ZestGmail: Google sign-in, GmailBackend and GoogleCalendarBackend (they share the account's tokens). Imported only
+//   by the app's composition root.
 // ZestImap: ImapBackend (IMAP for reading, SMTP for sending) and signing in to such a mailbox. Only the app's
 //   composition root creates the connector. The password sign-in form and the error texts also import the module, for
 //   the types of server settings and sign-in errors; nothing else in the app does.

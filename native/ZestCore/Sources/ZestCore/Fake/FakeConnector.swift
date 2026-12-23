@@ -7,6 +7,7 @@ public actor FakeConnector: BrowserSignInConnector {
     public struct Mailbox: Sendable {
         public let email: String
         public let backend: FakeBackend
+        public let calendar: FakeCalendarBackend
     }
 
     public nonisolated let kind: String
@@ -28,7 +29,8 @@ public actor FakeConnector: BrowserSignInConnector {
         precondition(Set(datasets.map { $0.owner.email.lowercased() }).count == datasets.count, "Mailbox addresses must differ")
         kind = mode == .labels ? "fake-labels" : "fake-folders"
         mailboxes = datasets.map {
-            Mailbox(email: $0.owner.email, backend: FakeBackend(mode: mode, dataset: $0, delay: backendDelay))
+            Mailbox(email: $0.owner.email, backend: FakeBackend(mode: mode, dataset: $0, delay: backendDelay),
+                    calendar: .demo(owner: $0.owner, delay: backendDelay))
         }
         self.connected = Set(datasets.prefix(max(0, connected)).map { $0.owner.email.lowercased() })
         self.signInDelay = signInDelay
@@ -80,6 +82,6 @@ public actor FakeConnector: BrowserSignInConnector {
     private func isConnected(_ mailbox: Mailbox) -> Bool { connected.contains(mailbox.email.lowercased()) }
 
     private func account(for mailbox: Mailbox) -> ConnectedAccount {
-        ConnectedAccount(kind: kind, email: mailbox.email, backend: mailbox.backend)
+        ConnectedAccount(kind: kind, email: mailbox.email, backend: mailbox.backend, calendar: mailbox.calendar)
     }
 }

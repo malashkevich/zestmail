@@ -1,0 +1,281 @@
+import ZestAuth
+import ZestCore
+import Foundation
+
+/// `CalendarBackend` on top of the Google Calendar API v3. Shares the account's tokens with `GmailBackend`.
+///
+/// Series are read as they are stored (a master with its rule, plus exceptions), not expanded by the server: the
+/// app expands them itself, so the calendar works offline and far into the future.
+public final class GoogleCalendarBackend: CalendarBackend {
+    /// Retries on 429, 403 rate limits and 5xx.
+    static let maxRetries = 3
+    /// The largest page the API gives.
+    static let pageSize = 2500
+
+    let tokens: TokenProvider
+    let transport: any HTTPTransport
+    let sleep: @Sendable (TimeInterval) async throws -> Void
+
+    init(tokens: TokenProvider, transport: any HTTPTransport,
+         sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
+        self.tokens = tokens
+        self.transport = transport
+        self.sleep = sleep
+    }
+
+    public func listCalendars() async throws -> [RemoteCalendar] {
+        var found: [RemoteCalendar] = []
+        var page: String?
+        repeat {
+            var query = [("maxResults", "250")]
+            if let page { query.append(("pageToken", page)) }
+            let list: GoogleCalendarList = try await get("users/me/calendarList", query: query)
+            found += (list.items ?? []).compactMap(GoogleCalendarMapper.calendar)
+            page = list.nextPageToken
+        } while page != nil
+        return found
+    }
+
+    public func changes(in calendar: RemoteCalendarID, since cursor: SyncCursor?, from start: Date) async throws -> CalendarChanges {
+        let path = "calendars/\(URLEncoding.escape(calendar.rawValue))/events"
+        var base = [("maxResults", String(Self.pageSize))]
+        if let cursor {
+            base.append(("syncToken", String(decoding: cursor.rawValue, as: UTF8.self)))
+        } else {
+            // Cancelled occurrences of a series come without `showDeleted` too; deleted events are not needed in
+            // a first load.
+            base.append(("timeMin", start.formatted(.iso8601)))
+        }
+        var changes = CalendarChanges(nextCursor: cursor ?? SyncCursor(rawValue: Data()))
+        var page: String?
+        var token: String?
+        repeat {
+            let list: GoogleEventList
+            do {
+                list = try await get(path, query: base + (page.map { [("pageToken", $0)] } ?? []))
+            } catch BackendError.server(status: 410, _) where cursor != nil {
+                // The sync token is too old: start over.
+                return CalendarChanges(nextCursor: cursor ?? SyncCursor(rawValue: Data()), resetRequired: true)
+            }
+            for item in list.items ?? [] {
+                switch GoogleCalendarMapper.event(item) {
+                case let .event(event): changes.upserts.append(event)
+                case let .removed(id): changes.removals.append(id)
+                case nil: continue
+                }
+            }
+            page = list.nextPageToken
+            token = list.nextSyncToken ?? token
+        } while page != nil
+        guard let token else {
+            throw BackendError.server(status: 200, message: "Google Calendar returned no sync token")
+        }
+        changes.nextCursor = SyncCursor(rawValue: Data(token.utf8))
+        return changes
+    }
+
+    // MARK: - HTTP
+
+    func get<T: Decodable>(_ path: String, query: [(String, String)] = []) async throws -> T {
+        let data = try await send(path, query: query)
+        do {
+            return try JSONDecoder().decode(T.self, from: data)
+        } catch {
+            let detail = (error as? DecodingError).map(GmailLog.describe) ?? GmailLog.name(error)
+            GmailLog.failure("can't read \(T.self): \(detail)")
+            throw BackendError.server(status: 200, message: "Unexpected response from Google Calendar")
+        }
+    }
+
+    /// An authorized GET: 401 → one token refresh and a retry; rate limits and 5xx → a retry with backoff.
+    private func send(_ path: String, query: [(String, String)]) async throws -> Data {
+        let url = URLEncoding.url(GoogleEndpoints.calendar + path, query: query)
+        var token = try await tokens.accessToken()
+        var refreshed = false
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            var request = URLRequest(url: url)
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+            let data: Data
+            let response: HTTPURLResponse
+            do {
+                (data, response) = try await transport.send(request)
+            } catch {
+                throw mapTransportError(error)
+            }
+            let status = response.statusCode
+            if (200..<300).contains(status) { return data }
+            let envelope = try? JSONDecoder().decode(GmailErrorEnvelope.self, from: data)
+            let message = envelope?.error?.message ?? HTTPURLResponse.localizedString(forStatusCode: status)
+            let reasons = Set(((envelope?.error?.errors ?? []).map(\.reason) + (envelope?.error?.details ?? []).map(\.reason)).compactMap { $0 })
+            let isRateLimit = status == 429 || (status == 403 && (envelope?.isRateLimit == true || reasons.contains("quotaExceeded")))
+
+            switch status {
+            case 401:
+                if refreshed { throw BackendError.authenticationRequired }
+                refreshed = true
+                token = try await tokens.tokenRejected(token)
+            case 403 where !reasons.isDisjoint(with: ["insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"]):
+                throw CalendarError.accessNotGranted
+            case 403 where !reasons.isDisjoint(with: ["accessNotConfigured", "SERVICE_DISABLED"]):
+                throw CalendarError.serviceUnavailable(message)
+            case 404:
+                throw BackendError.notFound
+            case _ where isRateLimit || [500, 502, 503, 504].contains(status):
+                let retryAfter = response.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+                guard attempt < Self.maxRetries, (retryAfter ?? 0) <= GmailBackend.maxRetryWait else {
+                    if status >= 500 { throw BackendError.server(status: status, message: message) }
+                    throw BackendError.rateLimited(retryAfter: retryAfter)
+                }
+                let pause = retryAfter ?? min(32, pow(2, Double(attempt))) + Double.random(in: 0..<1)
+                attempt += 1
+                try await sleep(pause)
+            default:
+                throw BackendError.server(status: status, message: message)
+            }
+        }
+    }
+}
+
+// MARK: - Wire format
+
+struct GoogleCalendarList: Decodable, Sendable {
+    var items: [GoogleCalendarEntry]?
+    var nextPageToken: String?
+}
+
+struct GoogleCalendarEntry: Decodable, Sendable {
+    var id: String
+    var summary: String?
+    /// The name the user gave the calendar in their own list.
+    var summaryOverride: String?
+    var backgroundColor: String?
+    var accessRole: String?
+    var primary: Bool?
+    var selected: Bool?
+    var hidden: Bool?
+    var deleted: Bool?
+    var timeZone: String?
+}
+
+struct GoogleEventList: Decodable, Sendable {
+    var items: [GoogleEvent]?
+    var nextPageToken: String?
+    var nextSyncToken: String?
+}
+
+struct GoogleEvent: Decodable, Sendable {
+    struct Moment: Decodable, Sendable {
+        var date: String?
+        var dateTime: String?
+        var timeZone: String?
+    }
+    struct Person: Decodable, Sendable {
+        var email: String?
+        var displayName: String?
+    }
+    struct Attendee: Decodable, Sendable {
+        var email: String?
+        var displayName: String?
+        var responseStatus: String?
+        var organizer: Bool?
+        var `self`: Bool?
+        var optional: Bool?
+        var resource: Bool?
+    }
+    struct Conference: Decodable, Sendable {
+        struct EntryPoint: Decodable, Sendable { var entryPointType: String?; var uri: String? }
+        var entryPoints: [EntryPoint]?
+    }
+
+    var id: String
+    var status: String?
+    var summary: String?
+    var location: String?
+    var description: String?
+    var start: Moment?
+    var end: Moment?
+    var recurrence: [String]?
+    var recurringEventId: String?
+    var originalStartTime: Moment?
+    var organizer: Person?
+    var attendees: [Attendee]?
+    var hangoutLink: String?
+    var conferenceData: Conference?
+    var htmlLink: String?
+    var transparency: String?
+    var eventType: String?
+    var updated: String?
+}
+
+enum GoogleCalendarMapper {
+    enum Mapped: Equatable {
+        case event(RemoteEvent)
+        case removed(RemoteEventID)
+    }
+
+    static func calendar(_ entry: GoogleCalendarEntry) -> RemoteCalendar? {
+        guard entry.deleted != true, entry.hidden != true else { return nil }
+        let name = [entry.summaryOverride, entry.summary].compactMap { $0 }.first { !$0.isEmpty } ?? entry.id
+        return RemoteCalendar(id: .init(entry.id), name: name, colorHex: entry.backgroundColor,
+                              isPrimary: entry.primary == true,
+                              canEdit: entry.accessRole == "owner" || entry.accessRole == "writer",
+                              isSelected: entry.selected == true, timeZone: entry.timeZone)
+    }
+
+    /// nil: nothing to show and nothing to remove (a working-location marker, an event without a time).
+    static func event(_ item: GoogleEvent) -> Mapped? {
+        let id = RemoteEventID(item.id)
+        if item.status == "cancelled" {
+            // A cancelled occurrence of a series has to be kept: it says the series skips that day.
+            guard let master = item.recurringEventId, let original = item.originalStartTime.flatMap(key) else { return .removed(id) }
+            let time: EventTime = switch original {
+            case let .day(day): .allDay(start: day, end: day.adding(days: 1))
+            case let .instant(date): .timed(start: date, end: date, timeZone: item.originalStartTime?.timeZone)
+            }
+            return .event(RemoteEvent(id: id, time: time, masterID: .init(master), originalStart: original, status: .cancelled))
+        }
+        // "Working from home" and the like are not events.
+        guard item.eventType != "workingLocation", let time = time(start: item.start, end: item.end) else { return nil }
+        let attendees = (item.attendees ?? []).compactMap { guest -> EventAttendee? in
+            guard let email = guest.email, !email.isEmpty else { return nil }
+            return EventAttendee(email: email, name: guest.displayName,
+                                 response: guest.responseStatus.flatMap(AttendeeResponse.init) ?? .needsAction,
+                                 isSelf: guest.`self` == true, isOrganizer: guest.organizer == true,
+                                 isOptional: guest.optional == true, isResource: guest.resource == true)
+        }
+        let video = item.conferenceData?.entryPoints?.first { $0.entryPointType == "video" }?.uri
+        return .event(RemoteEvent(
+            id: id, title: item.summary ?? "", location: item.location.flatMap { $0.isEmpty ? nil : $0 },
+            notes: item.description.flatMap { $0.isEmpty ? nil : $0 }, time: time,
+            recurrence: item.recurrence ?? [], masterID: item.recurringEventId.map { .init($0) },
+            originalStart: item.originalStartTime.flatMap(key),
+            status: item.status == "tentative" ? .tentative : .confirmed,
+            organizer: item.organizer?.email.map { EmailAddress(name: item.organizer?.displayName, email: $0) },
+            attendees: attendees, conferenceURL: item.hangoutLink ?? video, webURL: item.htmlLink,
+            isTransparent: item.transparency == "transparent", updatedAt: item.updated.flatMap(instant)))
+    }
+
+    static func time(start: GoogleEvent.Moment?, end: GoogleEvent.Moment?) -> EventTime? {
+        guard let start else { return nil }
+        if let day = start.date.flatMap(CalendarDay.init(iso:)) {
+            let last = end?.date.flatMap(CalendarDay.init(iso:)) ?? day.adding(days: 1)
+            return .allDay(start: day, end: max(last, day.adding(days: 1)))
+        }
+        guard let from = start.dateTime.flatMap(instant) else { return nil }
+        let to = end?.dateTime.flatMap(instant) ?? from
+        return .timed(start: from, end: max(from, to), timeZone: start.timeZone)
+    }
+
+    static func key(_ moment: GoogleEvent.Moment) -> OccurrenceKey? {
+        if let day = moment.date.flatMap(CalendarDay.init(iso:)) { return .day(day) }
+        return moment.dateTime.flatMap(instant).map { .instant($0) }
+    }
+
+    /// RFC 3339, with or without fractions of a second.
+    static func instant(_ text: String) -> Date? {
+        (try? Date(text, strategy: .iso8601)) ?? (try? Date(text, strategy: Date.ISO8601FormatStyle(includingFractionalSeconds: true)))
+    }
+}

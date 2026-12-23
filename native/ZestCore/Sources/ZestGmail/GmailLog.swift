@@ -51,6 +51,12 @@ struct HTTPLogEntry: Sendable, Equatable {
         guard let url = request.url, let components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return "?" }
         var path = components.path
         if let range = path.range(of: "/gmail/v1/users/me/") { path = String(path[range.upperBound...]) }
+        // The id of a calendar is usually an address.
+        if let range = path.range(of: "/calendar/v3/") {
+            let parts = path[range.upperBound...].split(separator: "/")
+            path = "calendar/" + (parts.first == "calendars" && parts.count > 1
+                ? (["calendars", "…"] + parts.dropFirst(2)).joined(separator: "/") : parts.joined(separator: "/"))
+        }
         let query = (components.queryItems ?? []).filter { !noise.contains($0.name) }
             .map { "\($0.name)=\(safeParameters.contains($0.name) ? $0.value ?? "" : "…")" }
         return "\(request.httpMethod ?? "GET") \(path)" + (query.isEmpty ? "" : "?" + query.joined(separator: "&"))
