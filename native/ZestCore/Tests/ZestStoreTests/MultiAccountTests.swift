@@ -15,7 +15,8 @@ private struct Dump: Equatable {
     private static let ownedBy: [String: String] = {
         var tables = ["account": "id = ?1"]
         for table in ["mailbox", "thread", "thread_reference", "message", "retired_remote_id", "sync_state", "pending_action", "outbox",
-                      "draft", "inbox_vip", "inbox_mark", "written_to", "crm_logged"] { tables[table] = "account_id = ?1" }
+                      "draft", "inbox_vip", "inbox_mark", "written_to", "crm_logged", "calendar"] { tables[table] = "account_id = ?1" }
+        tables["calendar_event"] = "calendar_id IN (SELECT id FROM calendar WHERE account_id = ?1)"
         for table in ["message_mailbox", "server_state", "body", "attachment"] {
             tables[table] = "message_id IN (SELECT id FROM message WHERE account_id = ?1)"
         }
@@ -83,6 +84,11 @@ private func fill(_ box: Box, word: String) async throws -> Filled {
     try await store.setImportance(true, of: ids[0])
     try await store.setCrmRecord("record \(word)", for: "m1@x", account: account)
     try await store.write { db in try Store.rememberWrittenTo([bob], account: account, in: db) }
+    try await store.saveCalendars([RemoteCalendar(id: .init("main"), name: "Main", isPrimary: true)], account: account)
+    let start = Date(timeIntervalSince1970: 1000)
+    try await store.apply(CalendarChanges(upserts: [RemoteEvent(id: .init("e1"), title: word, time: .timed(start: start, end: start, timeZone: nil))],
+                                          nextCursor: SyncCursor(rawValue: Data("c".utf8))),
+                          to: try await store.calendarsToSync(of: account)[0].id, replacing: true)
     return Filled(box: box, first: ids[0], second: ids[1], trashed: ids[2], outgoing: drafts[0], draft: drafts[1])
 }
 
