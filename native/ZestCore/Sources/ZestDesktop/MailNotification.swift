@@ -1,0 +1,99 @@
+import Foundation
+import ZestCore
+import ZestStore
+
+/// What a notification leads to. The identifier outlives the app: the user may click a notification of the
+/// previous launch.
+public enum NotificationTarget: Hashable, Sendable {
+    case message(AccountID, MessageID)
+    /// Several new messages at once.
+    case inbox(AccountID)
+
+    public var account: AccountID {
+        switch self {
+        case let .message(account, _), let .inbox(account): account
+        }
+    }
+
+    public var identifier: String {
+        switch self {
+        case let .message(account, message): "message-\(account.rawValue)-\(message.rawValue)"
+        case let .inbox(account): "inbox-\(account.rawValue)"
+        }
+    }
+
+    public init?(identifier: String) {
+        let parts = identifier.split(separator: "-", omittingEmptySubsequences: false)
+        let numbers = parts.dropFirst().compactMap { Int64($0) }
+        guard numbers.count == parts.count - 1 else { return nil }
+        switch (parts.first, numbers.count) {
+        case ("message", 2): self = .message(AccountID(rawValue: numbers[0]), MessageID(rawValue: numbers[1]))
+        case ("inbox", 1): self = .inbox(AccountID(rawValue: numbers[0]))
+        default: return nil
+        }
+    }
+}
+
+/// The buttons of a message notification, in order.
+public enum NotificationAction: String, CaseIterable, Sendable {
+    case archive, markRead, reply
+
+    public var title: String {
+        switch self {
+        case .archive: "Archive"
+        case .markRead: "Mark as Read"
+        case .reply: "Reply"
+        }
+    }
+
+    /// The action continues in the app's window.
+    public var opensApp: Bool { self == .reply }
+}
+
+public struct MailNotification: Hashable, Sendable {
+    public var target: NotificationTarget
+    public var title: String
+    public var subtitle: String
+    public var body: String
+    /// Notifications of one conversation are stacked together.
+    public var group: String
+
+    /// The summary of several messages has no buttons: it is unclear what they would apply to.
+    public var hasActions: Bool { if case .message = target { true } else { false } }
+
+    /// More messages than this at once (the Mac was asleep) come as one notification.
+    static let individualLimit = 5
+
+    /// - Parameter rows: new messages, oldest first.
+    public static func make(for rows: [MessageRow], account: AccountID) -> [MailNotification] {
+        guard rows.count > individualLimit else { return rows.map { MailNotification($0, account: account) } }
+        // The latest senders first.
+        var senders: [String] = []
+        for row in rows.reversed() {
+            let name = sender(row)
+            if !senders.contains(name) { senders.append(name) }
+        }
+        let shown = senders.prefix(3), rest = senders.count - shown.count
+        let names = shown.joined(separator: ", ") + (rest > 0 ? " and \(rest) more" : "")
+        return [MailNotification(target: .inbox(account), title: "\(rows.count) New Messages", subtitle: "", body: names,
+                                 group: "inbox-\(account.rawValue)")]
+    }
+
+    private init(_ row: MessageRow, account: AccountID) {
+        self.init(target: .message(account, row.id), title: Self.sender(row),
+                  subtitle: row.subject.isEmpty ? "(No Subject)" : row.subject, body: row.preview,
+                  group: row.threadID.map { "thread-\(account.rawValue)-\($0.rawValue)" } ?? "inbox-\(account.rawValue)")
+    }
+
+    init(target: NotificationTarget, title: String, subtitle: String, body: String, group: String) {
+        self.target = target; self.title = title; self.subtitle = subtitle; self.body = body; self.group = group
+    }
+
+    private static func sender(_ row: MessageRow) -> String { row.from.first?.displayName ?? "(No Sender)" }
+}
+
+/// The number on the app's icon.
+public enum DockBadge {
+    /// nil means no badge.
+    public static func text(unread: Int) -> String? { unread > 0 ? "\(unread)" : nil }
+}

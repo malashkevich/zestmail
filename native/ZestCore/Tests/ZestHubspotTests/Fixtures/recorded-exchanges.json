@@ -1,0 +1,3028 @@
+{
+ "mailbox": "alex@alder.example",
+ "user": "alex.m@alder.example",
+ "message": {
+  "messageId": "<New-1@Engines.example>",
+  "subject": "Engine «plans» / v1",
+  "html": "<p>Hi <b>Alex</b></p>",
+  "text": "Hi Alex",
+  "date": "2026-12-18T09:30:00.000Z",
+  "sent": false,
+  "from": {
+   "name": "Ada \"Countess\" King Lovelace",
+   "address": "ada@engines.example"
+  },
+  "to": [
+   {
+    "name": "Alex",
+    "address": "alex@alder.example"
+   },
+   {
+    "address": "bob@engines.example"
+   }
+  ],
+  "cc": [
+   {
+    "name": "Kate",
+    "address": "kate@alder.example"
+   }
+  ]
+ },
+ "old": {
+  "messageId": "old@engines.example",
+  "subject": "Re: Fwd: NDA  draft",
+  "html": "<p>Hi <b>Alex</b></p>",
+  "text": "Hi Alex",
+  "date": "2026-12-17T10:00:00.000Z",
+  "sent": false,
+  "from": {
+   "name": "Ada \"Countess\" King Lovelace",
+   "address": "ada@engines.example"
+  },
+  "to": [
+   {
+    "name": "Alex",
+    "address": "alex@alder.example"
+   },
+   {
+    "address": "bob@engines.example"
+   }
+  ],
+  "cc": [
+   {
+    "name": "Kate",
+    "address": "kate@alder.example"
+   }
+  ]
+ },
+ "scenarios": {
+  "person": {
+   "result": {
+    "email": "ada@engines.example",
+    "contact": {
+     "id": "501",
+     "name": "Ada Lovelace",
+     "email": "ada@engines.example",
+     "jobTitle": "CTO",
+     "phone": "+44 20 1234",
+     "lifecycleStage": "Sales qualified lead",
+     "leadStatus": "Attempted to contact",
+     "owner": "Grace Hopper",
+     "lastContacted": "2026-12-01T10:00:00.000Z",
+     "url": "https://app.hubspot.com/contacts/1111111/record/0-1/501"
+    },
+    "companies": [
+     {
+      "id": "303",
+      "name": "Company",
+      "url": "https://app.hubspot.com/contacts/1111111/record/0-2/303"
+     },
+     {
+      "id": "301",
+      "name": "Engines Ltd",
+      "domain": "engines.example",
+      "url": "https://app.hubspot.com/contacts/1111111/record/0-2/301"
+     },
+     {
+      "id": "302",
+      "name": "www.alder.example",
+      "domain": "www.alder.example",
+      "url": "https://app.hubspot.com/contacts/1111111/record/0-2/302"
+     }
+    ],
+    "deals": [
+     {
+      "id": "403",
+      "name": "New open",
+      "stage": "Custom stage",
+      "closed": false,
+      "won": false,
+      "amount": 0,
+      "closeDate": "2026-11-01T00:00:00.000Z",
+      "url": "https://app.hubspot.com/contacts/1111111/record/0-3/403"
+     },
+     {
+      "id": "401",
+      "name": "Old open",
+      "stage": "Paperwork out",
+      "closed": false,
+      "won": false,
+      "amount": 1200.5,
+      "currency": "EUR",
+      "closeDate": "2026-01-01T00:00:00.000Z",
+      "url": "https://app.hubspot.com/contacts/1111111/record/0-3/401"
+     },
+     {
+      "id": "404",
+      "name": "Deal",
+      "closed": false,
+      "won": false,
+      "url": "https://app.hubspot.com/contacts/1111111/record/0-3/404"
+     },
+     {
+      "id": "402",
+      "name": "Won",
+      "stage": "Closed won",
+      "closed": true,
+      "won": true,
+      "closeDate": "2026-12-01T00:00:00.000Z",
+      "url": "https://app.hubspot.com/contacts/1111111/record/0-3/402"
+     }
+    ]
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "email",
+          "operator": "EQ",
+          "value": "ada@engines.example"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "limit": 1
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "501",
+        "properties": {
+         "firstname": "Ada",
+         "lastname": "Lovelace",
+         "email": "ada@engines.example",
+         "jobtitle": " CTO ",
+         "company": null,
+         "phone": "",
+         "mobilephone": "+44 20 1234",
+         "lifecyclestage": "salesqualifiedlead",
+         "hs_lead_status": "ATTEMPTED_TO_CONTACT",
+         "hubspot_owner_id": "72",
+         "notes_last_contacted": "2026-12-01T10:00:00.000Z"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/owners/72",
+     "query": {},
+     "body": null,
+     "status": 200,
+     "response": {
+      "id": "72",
+      "firstName": "Grace",
+      "lastName": "Hopper"
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/501/associations/companies",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "toObjectId": 302
+       },
+       {
+        "toObjectId": 301
+       },
+       {
+        "toObjectId": 303
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/501/associations/deals",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "toObjectId": 404
+       },
+       {
+        "toObjectId": 401
+       },
+       {
+        "toObjectId": 402
+       },
+       {
+        "toObjectId": 403
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "inputs": [
+       {
+        "id": "302"
+       },
+       {
+        "id": "301"
+       },
+       {
+        "id": "303"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "303",
+        "properties": {
+         "name": null,
+         "domain": null
+        }
+       },
+       {
+        "id": "301",
+        "properties": {
+         "name": "Engines Ltd",
+         "domain": "engines.example"
+        }
+       },
+       {
+        "id": "302",
+        "properties": {
+         "name": null,
+         "domain": "www.alder.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/deals/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "dealname",
+       "dealstage",
+       "pipeline",
+       "amount",
+       "deal_currency_code",
+       "closedate",
+       "hs_is_closed",
+       "hs_is_closed_won"
+      ],
+      "inputs": [
+       {
+        "id": "404"
+       },
+       {
+        "id": "401"
+       },
+       {
+        "id": "402"
+       },
+       {
+        "id": "403"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "403",
+        "properties": {
+         "dealname": "New open",
+         "dealstage": "custom_stage",
+         "pipeline": "default",
+         "amount": "0",
+         "closedate": "2026-11-01T00:00:00.000Z",
+         "hs_is_closed": "false",
+         "hs_is_closed_won": "false"
+        }
+       },
+       {
+        "id": "402",
+        "properties": {
+         "dealname": "Won",
+         "dealstage": "closedwon",
+         "pipeline": "gone",
+         "amount": "lots",
+         "closedate": "2026-12-01T00:00:00.000Z",
+         "hs_is_closed": "true",
+         "hs_is_closed_won": "true"
+        }
+       },
+       {
+        "id": "401",
+        "properties": {
+         "dealname": "Old open",
+         "dealstage": "contractsent",
+         "pipeline": "other",
+         "amount": "1200.5",
+         "deal_currency_code": "EUR",
+         "closedate": "2026-01-01T00:00:00.000Z",
+         "hs_is_closed": "false",
+         "hs_is_closed_won": "false"
+        }
+       },
+       {
+        "id": "404",
+        "properties": {
+         "dealname": " ",
+         "dealstage": null,
+         "pipeline": null,
+         "amount": null,
+         "closedate": null,
+         "hs_is_closed": null,
+         "hs_is_closed_won": null
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/pipelines/deals",
+     "query": {},
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "default",
+        "stages": [
+         {
+          "id": "contractsent",
+          "label": "Contract sent"
+         },
+         {
+          "id": "closedwon",
+          "label": "Closed won"
+         }
+        ]
+       },
+       {
+        "id": "other",
+        "stages": [
+         {
+          "id": "contractsent",
+          "label": "Paperwork out"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "personWithoutName": {
+   "result": {
+    "email": "bob@engines.example",
+    "contact": {
+     "id": "502",
+     "name": "bob@engines.example",
+     "email": "bob@engines.example",
+     "url": "https://app.hubspot.com/contacts/1111111/record/0-1/502"
+    },
+    "companies": [
+     {
+      "id": "301",
+      "name": "Engines Ltd",
+      "domain": "engines.example",
+      "url": "https://app.hubspot.com/contacts/1111111/record/0-2/301"
+     }
+    ],
+    "deals": []
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "email",
+          "operator": "EQ",
+          "value": "bob@engines.example"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "limit": 1
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "502",
+        "properties": {
+         "firstname": null,
+         "lastname": null,
+         "email": "bob@engines.example",
+         "lifecyclestage": "1234567"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/502/associations/companies",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "toObjectId": 301
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/502/associations/deals",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "inputs": [
+       {
+        "id": "301"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "301",
+        "properties": {
+         "name": "Engines Ltd",
+         "domain": "engines.example"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "unknownPerson": {
+   "result": {
+    "email": "nobody@engines.example",
+    "companies": [],
+    "deals": []
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "email",
+          "operator": "EQ",
+          "value": "nobody@engines.example"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "limit": 1
+     },
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    }
+   ]
+  },
+  "createContact": {
+   "result": {
+    "email": "new@engines.example",
+    "contact": {
+     "id": "9001",
+     "name": "Mary Ann Mae Evans",
+     "email": "new@engines.example",
+     "url": "https://app.hubspot.com/contacts/1111111/record/0-1/9001"
+    },
+    "companies": [],
+    "deals": []
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "email",
+          "operator": "EQ",
+          "value": "new@engines.example"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "limit": 1
+     },
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts",
+     "query": {},
+     "body": {
+      "properties": {
+       "email": "new@engines.example",
+       "firstname": "Mary Ann Mae",
+       "lastname": "Evans"
+      }
+     },
+     "status": 201,
+     "response": {
+      "id": "9001",
+      "properties": {
+       "email": "new@engines.example",
+       "firstname": "Mary Ann Mae",
+       "lastname": "Evans"
+      }
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/objects/contacts/new%40engines.example",
+     "query": {
+      "idProperty": "email",
+      "properties": "firstname,lastname,email,jobtitle,company,phone,mobilephone,lifecyclestage,hs_lead_status,hubspot_owner_id,notes_last_contacted"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "id": "9001",
+      "properties": {
+       "email": "new@engines.example",
+       "firstname": "Mary Ann Mae",
+       "lastname": "Evans"
+      }
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/9001/associations/companies",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/9001/associations/deals",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    }
+   ]
+  },
+  "createExistingContact": {
+   "result": {
+    "email": "bob@engines.example",
+    "contact": {
+     "id": "502",
+     "name": "bob@engines.example",
+     "email": "bob@engines.example",
+     "url": "https://app.hubspot.com/contacts/1111111/record/0-1/502"
+    },
+    "companies": [
+     {
+      "id": "301",
+      "name": "Engines Ltd",
+      "domain": "engines.example",
+      "url": "https://app.hubspot.com/contacts/1111111/record/0-2/301"
+     }
+    ],
+    "deals": []
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "email",
+          "operator": "EQ",
+          "value": "bob@engines.example"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "limit": 1
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "502",
+        "properties": {
+         "firstname": null,
+         "lastname": null,
+         "email": "bob@engines.example",
+         "lifecyclestage": "1234567"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/502/associations/companies",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "toObjectId": 301
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/502/associations/deals",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "inputs": [
+       {
+        "id": "301"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "301",
+        "properties": {
+         "name": "Engines Ltd",
+         "domain": "engines.example"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "search": {
+   "result": [
+    {
+     "type": "contacts",
+     "id": "501",
+     "label": "Ada Lovelace",
+     "description": "ada@engines.example"
+    },
+    {
+     "type": "contacts",
+     "id": "502",
+     "label": "bob@engines.example"
+    },
+    {
+     "type": "companies",
+     "id": "301",
+     "label": "Engines Ltd",
+     "description": "engines.example"
+    }
+   ],
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/search",
+     "query": {},
+     "body": {
+      "query": "engines",
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "limit": 6
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "501",
+        "properties": {
+         "firstname": "Ada",
+         "lastname": "Lovelace",
+         "email": "ada@engines.example",
+         "jobtitle": " CTO ",
+         "company": null,
+         "phone": "",
+         "mobilephone": "+44 20 1234",
+         "lifecyclestage": "salesqualifiedlead",
+         "hs_lead_status": "ATTEMPTED_TO_CONTACT",
+         "hubspot_owner_id": "72",
+         "notes_last_contacted": "2026-12-01T10:00:00.000Z"
+        }
+       },
+       {
+        "id": "502",
+        "properties": {
+         "firstname": null,
+         "lastname": null,
+         "email": "bob@engines.example",
+         "lifecyclestage": "1234567"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/search",
+     "query": {},
+     "body": {
+      "query": "engines",
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "limit": 6
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "301",
+        "properties": {
+         "name": "Engines Ltd",
+         "domain": "engines.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/deals/search",
+     "query": {},
+     "body": {
+      "query": "engines",
+      "properties": [
+       "dealname",
+       "dealstage",
+       "pipeline",
+       "amount",
+       "deal_currency_code",
+       "closedate",
+       "hs_is_closed",
+       "hs_is_closed_won"
+      ],
+      "limit": 6
+     },
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    }
+   ]
+  },
+  "statusNotLogged": {
+   "result": {
+    "logged": null,
+    "suggestions": [
+     {
+      "type": "contacts",
+      "id": "501",
+      "label": "Ada Lovelace",
+      "description": "ada@engines.example"
+     },
+     {
+      "type": "companies",
+      "id": "303",
+      "label": "Company"
+     },
+     {
+      "type": "companies",
+      "id": "301",
+      "label": "Engines Ltd",
+      "description": "engines.example"
+     },
+     {
+      "type": "deals",
+      "id": "403",
+      "label": "New open",
+      "description": "Custom stage"
+     },
+     {
+      "type": "deals",
+      "id": "401",
+      "label": "Old open",
+      "description": "Paperwork out"
+     },
+     {
+      "type": "deals",
+      "id": "404",
+      "label": "Deal"
+     },
+     {
+      "type": "contacts",
+      "id": "502",
+      "label": "bob@engines.example",
+      "description": "bob@engines.example"
+     }
+    ]
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "email",
+          "operator": "EQ",
+          "value": "ada@engines.example"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "limit": 1
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "501",
+        "properties": {
+         "firstname": "Ada",
+         "lastname": "Lovelace",
+         "email": "ada@engines.example",
+         "jobtitle": " CTO ",
+         "company": null,
+         "phone": "",
+         "mobilephone": "+44 20 1234",
+         "lifecyclestage": "salesqualifiedlead",
+         "hs_lead_status": "ATTEMPTED_TO_CONTACT",
+         "hubspot_owner_id": "72",
+         "notes_last_contacted": "2026-12-01T10:00:00.000Z"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "email",
+          "operator": "EQ",
+          "value": "bob@engines.example"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "limit": 1
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "502",
+        "properties": {
+         "firstname": null,
+         "lastname": null,
+         "email": "bob@engines.example",
+         "lifecyclestage": "1234567"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/emails/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "hs_timestamp",
+          "operator": "BETWEEN",
+          "value": "1797585600000",
+          "highValue": "1797586800000"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "hs_email_subject",
+       "hs_timestamp",
+       "hs_email_headers"
+      ],
+      "limit": 100
+     },
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/owners/72",
+     "query": {},
+     "body": null,
+     "status": 200,
+     "response": {
+      "id": "72",
+      "firstName": "Grace",
+      "lastName": "Hopper"
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/501/associations/companies",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "toObjectId": 302
+       },
+       {
+        "toObjectId": 301
+       },
+       {
+        "toObjectId": 303
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/501/associations/deals",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "toObjectId": 404
+       },
+       {
+        "toObjectId": 401
+       },
+       {
+        "toObjectId": 402
+       },
+       {
+        "toObjectId": 403
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/502/associations/companies",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "toObjectId": 301
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/502/associations/deals",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "inputs": [
+       {
+        "id": "301"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "301",
+        "properties": {
+         "name": "Engines Ltd",
+         "domain": "engines.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "inputs": [
+       {
+        "id": "302"
+       },
+       {
+        "id": "301"
+       },
+       {
+        "id": "303"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "303",
+        "properties": {
+         "name": null,
+         "domain": null
+        }
+       },
+       {
+        "id": "301",
+        "properties": {
+         "name": "Engines Ltd",
+         "domain": "engines.example"
+        }
+       },
+       {
+        "id": "302",
+        "properties": {
+         "name": null,
+         "domain": "www.alder.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/deals/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "dealname",
+       "dealstage",
+       "pipeline",
+       "amount",
+       "deal_currency_code",
+       "closedate",
+       "hs_is_closed",
+       "hs_is_closed_won"
+      ],
+      "inputs": [
+       {
+        "id": "404"
+       },
+       {
+        "id": "401"
+       },
+       {
+        "id": "402"
+       },
+       {
+        "id": "403"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "403",
+        "properties": {
+         "dealname": "New open",
+         "dealstage": "custom_stage",
+         "pipeline": "default",
+         "amount": "0",
+         "closedate": "2026-11-01T00:00:00.000Z",
+         "hs_is_closed": "false",
+         "hs_is_closed_won": "false"
+        }
+       },
+       {
+        "id": "402",
+        "properties": {
+         "dealname": "Won",
+         "dealstage": "closedwon",
+         "pipeline": "gone",
+         "amount": "lots",
+         "closedate": "2026-12-01T00:00:00.000Z",
+         "hs_is_closed": "true",
+         "hs_is_closed_won": "true"
+        }
+       },
+       {
+        "id": "401",
+        "properties": {
+         "dealname": "Old open",
+         "dealstage": "contractsent",
+         "pipeline": "other",
+         "amount": "1200.5",
+         "deal_currency_code": "EUR",
+         "closedate": "2026-01-01T00:00:00.000Z",
+         "hs_is_closed": "false",
+         "hs_is_closed_won": "false"
+        }
+       },
+       {
+        "id": "404",
+        "properties": {
+         "dealname": " ",
+         "dealstage": null,
+         "pipeline": null,
+         "amount": null,
+         "closedate": null,
+         "hs_is_closed": null,
+         "hs_is_closed_won": null
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/pipelines/deals",
+     "query": {},
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "default",
+        "stages": [
+         {
+          "id": "contractsent",
+          "label": "Contract sent"
+         },
+         {
+          "id": "closedwon",
+          "label": "Closed won"
+         }
+        ]
+       },
+       {
+        "id": "other",
+        "stages": [
+         {
+          "id": "contractsent",
+          "label": "Paperwork out"
+         }
+        ]
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "statusFound": {
+   "result": {
+    "logged": {
+     "emailId": "801",
+     "records": [
+      {
+       "type": "contacts",
+       "id": "501",
+       "label": "Ada Lovelace",
+       "description": "ada@engines.example"
+      },
+      {
+       "type": "companies",
+       "id": "301",
+       "label": "Engines Ltd",
+       "description": "engines.example"
+      },
+      {
+       "type": "deals",
+       "id": "401",
+       "label": "Old open"
+      },
+      {
+       "type": "contacts",
+       "id": "503",
+       "label": "Kate",
+       "description": "kate@alder.example"
+      },
+      {
+       "type": "companies",
+       "id": "302",
+       "label": "www.alder.example",
+       "description": "www.alder.example"
+      }
+     ],
+     "url": "https://app.hubspot.com/contacts/1111111/record/0-1/501"
+    },
+    "suggestions": []
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "email",
+          "operator": "EQ",
+          "value": "ada@engines.example"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "limit": 1
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "501",
+        "properties": {
+         "firstname": "Ada",
+         "lastname": "Lovelace",
+         "email": "ada@engines.example",
+         "jobtitle": " CTO ",
+         "company": null,
+         "phone": "",
+         "mobilephone": "+44 20 1234",
+         "lifecyclestage": "salesqualifiedlead",
+         "hs_lead_status": "ATTEMPTED_TO_CONTACT",
+         "hubspot_owner_id": "72",
+         "notes_last_contacted": "2026-12-01T10:00:00.000Z"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "email",
+          "operator": "EQ",
+          "value": "bob@engines.example"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "limit": 1
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "502",
+        "properties": {
+         "firstname": null,
+         "lastname": null,
+         "email": "bob@engines.example",
+         "lifecyclestage": "1234567"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/emails/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "hs_timestamp",
+          "operator": "BETWEEN",
+          "value": "1797501000000",
+          "highValue": "1797502200000"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "hs_email_subject",
+       "hs_timestamp",
+       "hs_email_headers"
+      ],
+      "limit": 100
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "801",
+        "properties": {
+         "hs_email_subject": "NDA draft",
+         "hs_timestamp": "2026-12-17T10:04:00.000Z",
+         "hs_email_headers": "{\"from\":{\"email\":\"Ada@Engines.example\"}}"
+        }
+       },
+       {
+        "id": "802",
+        "properties": {
+         "hs_email_subject": "NDA draft",
+         "hs_timestamp": "2026-12-17T10:00:10.000Z",
+         "hs_email_headers": "{\"from\":{\"email\":\"other@x.example\"}}"
+        }
+       },
+       {
+        "id": "803",
+        "properties": {
+         "hs_email_subject": "NDA draft v2",
+         "hs_timestamp": "2026-12-17T10:00:00.000Z",
+         "hs_email_headers": null
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/owners/72",
+     "query": {},
+     "body": null,
+     "status": 200,
+     "response": {
+      "id": "72",
+      "firstName": "Grace",
+      "lastName": "Hopper"
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/501/associations/companies",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "toObjectId": 302
+       },
+       {
+        "toObjectId": 301
+       },
+       {
+        "toObjectId": 303
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/501/associations/deals",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "toObjectId": 404
+       },
+       {
+        "toObjectId": 401
+       },
+       {
+        "toObjectId": 402
+       },
+       {
+        "toObjectId": 403
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/502/associations/companies",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "toObjectId": 301
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v4/objects/contacts/502/associations/deals",
+     "query": {
+      "limit": "20"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/objects/emails/801",
+     "query": {
+      "associations": "contacts,companies,deals"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "id": "801",
+      "properties": {},
+      "associations": {
+       "contacts": {
+        "results": [
+         {
+          "id": "503",
+          "type": "x"
+         },
+         {
+          "id": "501",
+          "type": "x"
+         },
+         {
+          "id": "501",
+          "type": "x"
+         }
+        ]
+       },
+       "companies": {
+        "results": [
+         {
+          "id": "302",
+          "type": "x"
+         },
+         {
+          "id": "301",
+          "type": "x"
+         }
+        ]
+       },
+       "deals": {
+        "results": [
+         {
+          "id": "401",
+          "type": "x"
+         },
+         {
+          "id": "999",
+          "type": "x"
+         }
+        ]
+       }
+      }
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "inputs": [
+       {
+        "id": "301"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "301",
+        "properties": {
+         "name": "Engines Ltd",
+         "domain": "engines.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "inputs": [
+       {
+        "id": "302"
+       },
+       {
+        "id": "301"
+       },
+       {
+        "id": "303"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "303",
+        "properties": {
+         "name": null,
+         "domain": null
+        }
+       },
+       {
+        "id": "301",
+        "properties": {
+         "name": "Engines Ltd",
+         "domain": "engines.example"
+        }
+       },
+       {
+        "id": "302",
+        "properties": {
+         "name": null,
+         "domain": "www.alder.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/deals/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "dealname",
+       "dealstage",
+       "pipeline",
+       "amount",
+       "deal_currency_code",
+       "closedate",
+       "hs_is_closed",
+       "hs_is_closed_won"
+      ],
+      "inputs": [
+       {
+        "id": "404"
+       },
+       {
+        "id": "401"
+       },
+       {
+        "id": "402"
+       },
+       {
+        "id": "403"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "403",
+        "properties": {
+         "dealname": "New open",
+         "dealstage": "custom_stage",
+         "pipeline": "default",
+         "amount": "0",
+         "closedate": "2026-11-01T00:00:00.000Z",
+         "hs_is_closed": "false",
+         "hs_is_closed_won": "false"
+        }
+       },
+       {
+        "id": "402",
+        "properties": {
+         "dealname": "Won",
+         "dealstage": "closedwon",
+         "pipeline": "gone",
+         "amount": "lots",
+         "closedate": "2026-12-01T00:00:00.000Z",
+         "hs_is_closed": "true",
+         "hs_is_closed_won": "true"
+        }
+       },
+       {
+        "id": "401",
+        "properties": {
+         "dealname": "Old open",
+         "dealstage": "contractsent",
+         "pipeline": "other",
+         "amount": "1200.5",
+         "deal_currency_code": "EUR",
+         "closedate": "2026-01-01T00:00:00.000Z",
+         "hs_is_closed": "false",
+         "hs_is_closed_won": "false"
+        }
+       },
+       {
+        "id": "404",
+        "properties": {
+         "dealname": " ",
+         "dealstage": null,
+         "pipeline": null,
+         "amount": null,
+         "closedate": null,
+         "hs_is_closed": null,
+         "hs_is_closed_won": null
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/pipelines/deals",
+     "query": {},
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "default",
+        "stages": [
+         {
+          "id": "contractsent",
+          "label": "Contract sent"
+         },
+         {
+          "id": "closedwon",
+          "label": "Closed won"
+         }
+        ]
+       },
+       {
+        "id": "other",
+        "stages": [
+         {
+          "id": "contractsent",
+          "label": "Paperwork out"
+         }
+        ]
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "inputs": [
+       {
+        "id": "503"
+       },
+       {
+        "id": "501"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "501",
+        "properties": {
+         "firstname": "Ada",
+         "lastname": "Lovelace",
+         "email": "ada@engines.example",
+         "jobtitle": " CTO ",
+         "company": null,
+         "phone": "",
+         "mobilephone": "+44 20 1234",
+         "lifecyclestage": "salesqualifiedlead",
+         "hs_lead_status": "ATTEMPTED_TO_CONTACT",
+         "hubspot_owner_id": "72",
+         "notes_last_contacted": "2026-12-01T10:00:00.000Z"
+        }
+       },
+       {
+        "id": "503",
+        "properties": {
+         "firstname": "Kate",
+         "lastname": "",
+         "email": "kate@alder.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "inputs": [
+       {
+        "id": "302"
+       },
+       {
+        "id": "301"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "301",
+        "properties": {
+         "name": "Engines Ltd",
+         "domain": "engines.example"
+        }
+       },
+       {
+        "id": "302",
+        "properties": {
+         "name": null,
+         "domain": "www.alder.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/deals/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "dealname",
+       "dealstage",
+       "pipeline",
+       "amount",
+       "deal_currency_code",
+       "closedate",
+       "hs_is_closed",
+       "hs_is_closed_won"
+      ],
+      "inputs": [
+       {
+        "id": "401"
+       },
+       {
+        "id": "999"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "401",
+        "properties": {
+         "dealname": "Old open",
+         "dealstage": "contractsent",
+         "pipeline": "other",
+         "amount": "1200.5",
+         "deal_currency_code": "EUR",
+         "closedate": "2026-01-01T00:00:00.000Z",
+         "hs_is_closed": "false",
+         "hs_is_closed_won": "false"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "log": {
+   "result": {
+    "emailId": "9001",
+    "records": [
+     {
+      "type": "contacts",
+      "id": "501",
+      "label": "Ada Lovelace",
+      "description": "ada@engines.example"
+     },
+     {
+      "type": "deals",
+      "id": "403",
+      "label": "New open"
+     },
+     {
+      "type": "companies",
+      "id": "302",
+      "label": "www.alder.example",
+      "description": "www.alder.example"
+     }
+    ],
+    "url": "https://app.hubspot.com/contacts/1111111/record/0-1/501"
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/emails/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "hs_timestamp",
+          "operator": "BETWEEN",
+          "value": "1797585600000",
+          "highValue": "1797586800000"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "hs_email_subject",
+       "hs_timestamp",
+       "hs_email_headers"
+      ],
+      "limit": 100
+     },
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/owners/",
+     "query": {
+      "email": "alex.m@alder.example",
+      "limit": "1"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "71",
+        "email": "alex.m@alder.example"
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/emails",
+     "query": {},
+     "body": {
+      "properties": {
+       "hs_timestamp": "2026-12-18T09:30:00.000Z",
+       "hs_email_direction": "INCOMING_EMAIL",
+       "hs_email_status": "SENT",
+       "hs_email_subject": "Engine «plans» / v1",
+       "hs_email_html": "<p>Hi <b>Alex</b></p>",
+       "hs_email_text": "Hi Alex",
+       "hs_email_headers": "{\"from\":{\"email\":\"ada@engines.example\",\"firstName\":\"Ada\",\"lastName\":\"Countess King Lovelace\"},\"sender\":{\"email\":\"ada@engines.example\",\"firstName\":\"Ada\",\"lastName\":\"Countess King Lovelace\"},\"to\":[{\"email\":\"alex@alder.example\",\"firstName\":\"Alex\"},{\"email\":\"bob@engines.example\"}],\"cc\":[{\"email\":\"kate@alder.example\",\"firstName\":\"Kate\"}],\"bcc\":[]}",
+       "hubspot_owner_id": "71"
+      },
+      "associations": [
+       {
+        "to": {
+         "id": "302"
+        },
+        "types": [
+         {
+          "associationCategory": "HUBSPOT_DEFINED",
+          "associationTypeId": 186
+         }
+        ]
+       },
+       {
+        "to": {
+         "id": "501"
+        },
+        "types": [
+         {
+          "associationCategory": "HUBSPOT_DEFINED",
+          "associationTypeId": 198
+         }
+        ]
+       },
+       {
+        "to": {
+         "id": "403"
+        },
+        "types": [
+         {
+          "associationCategory": "HUBSPOT_DEFINED",
+          "associationTypeId": 210
+         }
+        ]
+       }
+      ]
+     },
+     "status": 201,
+     "response": {
+      "id": "9001",
+      "properties": {
+       "hs_timestamp": "2026-12-18T09:30:00.000Z",
+       "hs_email_direction": "INCOMING_EMAIL",
+       "hs_email_status": "SENT",
+       "hs_email_subject": "Engine «plans» / v1",
+       "hs_email_html": "<p>Hi <b>Alex</b></p>",
+       "hs_email_text": "Hi Alex",
+       "hs_email_headers": "{\"from\":{\"email\":\"ada@engines.example\",\"firstName\":\"Ada\",\"lastName\":\"Countess King Lovelace\"},\"sender\":{\"email\":\"ada@engines.example\",\"firstName\":\"Ada\",\"lastName\":\"Countess King Lovelace\"},\"to\":[{\"email\":\"alex@alder.example\",\"firstName\":\"Alex\"},{\"email\":\"bob@engines.example\"}],\"cc\":[{\"email\":\"kate@alder.example\",\"firstName\":\"Kate\"}],\"bcc\":[]}",
+       "hubspot_owner_id": "71"
+      }
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "inputs": [
+       {
+        "id": "501"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "501",
+        "properties": {
+         "firstname": "Ada",
+         "lastname": "Lovelace",
+         "email": "ada@engines.example",
+         "jobtitle": " CTO ",
+         "company": null,
+         "phone": "",
+         "mobilephone": "+44 20 1234",
+         "lifecyclestage": "salesqualifiedlead",
+         "hs_lead_status": "ATTEMPTED_TO_CONTACT",
+         "hubspot_owner_id": "72",
+         "notes_last_contacted": "2026-12-01T10:00:00.000Z"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "inputs": [
+       {
+        "id": "302"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "302",
+        "properties": {
+         "name": null,
+         "domain": "www.alder.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/deals/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "dealname",
+       "dealstage",
+       "pipeline",
+       "amount",
+       "deal_currency_code",
+       "closedate",
+       "hs_is_closed",
+       "hs_is_closed_won"
+      ],
+      "inputs": [
+       {
+        "id": "403"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "403",
+        "properties": {
+         "dealname": "New open",
+         "dealstage": "custom_stage",
+         "pipeline": "default",
+         "amount": "0",
+         "closedate": "2026-11-01T00:00:00.000Z",
+         "hs_is_closed": "false",
+         "hs_is_closed_won": "false"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "logSent": {
+   "result": {
+    "emailId": "9001",
+    "records": [
+     {
+      "type": "contacts",
+      "id": "501",
+      "label": "Ada Lovelace",
+      "description": "ada@engines.example"
+     }
+    ],
+    "url": "https://app.hubspot.com/contacts/1111111/record/0-1/501"
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/emails/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "hs_timestamp",
+          "operator": "BETWEEN",
+          "value": "1797585600000",
+          "highValue": "1797586800000"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "hs_email_subject",
+       "hs_timestamp",
+       "hs_email_headers"
+      ],
+      "limit": 100
+     },
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/owners/",
+     "query": {
+      "email": "alex.m@alder.example",
+      "limit": "1"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "71",
+        "email": "alex.m@alder.example"
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/emails",
+     "query": {},
+     "body": {
+      "properties": {
+       "hs_timestamp": "2026-12-18T09:30:00.000Z",
+       "hs_email_direction": "EMAIL",
+       "hs_email_status": "SENT",
+       "hs_email_subject": "Engine «plans» / v1",
+       "hs_email_text": "Hi Alex",
+       "hs_email_headers": "{\"from\":{\"email\":\"alex@alder.example\",\"firstName\":\"Alex\",\"lastName\":\"Morgan\"},\"sender\":{\"email\":\"alex@alder.example\",\"firstName\":\"Alex\",\"lastName\":\"Morgan\"},\"to\":[{\"email\":\"ada@engines.example\",\"firstName\":\"Ada\",\"lastName\":\"Countess King Lovelace\"}],\"cc\":[],\"bcc\":[]}",
+       "hubspot_owner_id": "71"
+      },
+      "associations": [
+       {
+        "to": {
+         "id": "501"
+        },
+        "types": [
+         {
+          "associationCategory": "HUBSPOT_DEFINED",
+          "associationTypeId": 198
+         }
+        ]
+       }
+      ]
+     },
+     "status": 201,
+     "response": {
+      "id": "9001",
+      "properties": {
+       "hs_timestamp": "2026-12-18T09:30:00.000Z",
+       "hs_email_direction": "EMAIL",
+       "hs_email_status": "SENT",
+       "hs_email_subject": "Engine «plans» / v1",
+       "hs_email_text": "Hi Alex",
+       "hs_email_headers": "{\"from\":{\"email\":\"alex@alder.example\",\"firstName\":\"Alex\",\"lastName\":\"Morgan\"},\"sender\":{\"email\":\"alex@alder.example\",\"firstName\":\"Alex\",\"lastName\":\"Morgan\"},\"to\":[{\"email\":\"ada@engines.example\",\"firstName\":\"Ada\",\"lastName\":\"Countess King Lovelace\"}],\"cc\":[],\"bcc\":[]}",
+       "hubspot_owner_id": "71"
+      }
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "inputs": [
+       {
+        "id": "501"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "501",
+        "properties": {
+         "firstname": "Ada",
+         "lastname": "Lovelace",
+         "email": "ada@engines.example",
+         "jobtitle": " CTO ",
+         "company": null,
+         "phone": "",
+         "mobilephone": "+44 20 1234",
+         "lifecyclestage": "salesqualifiedlead",
+         "hs_lead_status": "ATTEMPTED_TO_CONTACT",
+         "hubspot_owner_id": "72",
+         "notes_last_contacted": "2026-12-01T10:00:00.000Z"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  },
+  "logWithoutRecords": {
+   "result": {
+    "emailId": "9001",
+    "records": [],
+    "url": ""
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/emails/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "hs_timestamp",
+          "operator": "BETWEEN",
+          "value": "1797585600000",
+          "highValue": "1797586800000"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "hs_email_subject",
+       "hs_timestamp",
+       "hs_email_headers"
+      ],
+      "limit": 100
+     },
+     "status": 200,
+     "response": {
+      "results": []
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/owners/",
+     "query": {
+      "email": "alex.m@alder.example",
+      "limit": "1"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "71",
+        "email": "alex.m@alder.example"
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/emails",
+     "query": {},
+     "body": {
+      "properties": {
+       "hs_timestamp": "2026-12-18T09:30:00.000Z",
+       "hs_email_direction": "INCOMING_EMAIL",
+       "hs_email_status": "SENT",
+       "hs_email_subject": "Engine «plans» / v1",
+       "hs_email_html": "<p>Hi <b>Alex</b></p>",
+       "hs_email_text": "Hi Alex",
+       "hs_email_headers": "{\"from\":{\"email\":\"ada@engines.example\",\"firstName\":\"Ada\",\"lastName\":\"Countess King Lovelace\"},\"sender\":{\"email\":\"ada@engines.example\",\"firstName\":\"Ada\",\"lastName\":\"Countess King Lovelace\"},\"to\":[{\"email\":\"alex@alder.example\",\"firstName\":\"Alex\"},{\"email\":\"bob@engines.example\"}],\"cc\":[{\"email\":\"kate@alder.example\",\"firstName\":\"Kate\"}],\"bcc\":[]}",
+       "hubspot_owner_id": "71"
+      },
+      "associations": []
+     },
+     "status": 201,
+     "response": {
+      "id": "9001",
+      "properties": {
+       "hs_timestamp": "2026-12-18T09:30:00.000Z",
+       "hs_email_direction": "INCOMING_EMAIL",
+       "hs_email_status": "SENT",
+       "hs_email_subject": "Engine «plans» / v1",
+       "hs_email_html": "<p>Hi <b>Alex</b></p>",
+       "hs_email_text": "Hi Alex",
+       "hs_email_headers": "{\"from\":{\"email\":\"ada@engines.example\",\"firstName\":\"Ada\",\"lastName\":\"Countess King Lovelace\"},\"sender\":{\"email\":\"ada@engines.example\",\"firstName\":\"Ada\",\"lastName\":\"Countess King Lovelace\"},\"to\":[{\"email\":\"alex@alder.example\",\"firstName\":\"Alex\"},{\"email\":\"bob@engines.example\"}],\"cc\":[{\"email\":\"kate@alder.example\",\"firstName\":\"Kate\"}],\"bcc\":[]}",
+       "hubspot_owner_id": "71"
+      }
+     }
+    }
+   ]
+  },
+  "changeAssociations": {
+   "result": {
+    "emailId": "801",
+    "records": [
+     {
+      "type": "contacts",
+      "id": "501",
+      "label": "Ada Lovelace",
+      "description": "ada@engines.example"
+     },
+     {
+      "type": "contacts",
+      "id": "502",
+      "label": "bob@engines.example"
+     },
+     {
+      "type": "deals",
+      "id": "403",
+      "label": "New open"
+     }
+    ],
+    "url": "https://app.hubspot.com/contacts/1111111/record/0-1/501"
+   },
+   "exchanges": [
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/emails/search",
+     "query": {},
+     "body": {
+      "filterGroups": [
+       {
+        "filters": [
+         {
+          "propertyName": "hs_timestamp",
+          "operator": "BETWEEN",
+          "value": "1797501000000",
+          "highValue": "1797502200000"
+         }
+        ]
+       }
+      ],
+      "properties": [
+       "hs_email_subject",
+       "hs_timestamp",
+       "hs_email_headers"
+      ],
+      "limit": 100
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "801",
+        "properties": {
+         "hs_email_subject": "NDA draft",
+         "hs_timestamp": "2026-12-17T10:04:00.000Z",
+         "hs_email_headers": "{\"from\":{\"email\":\"Ada@Engines.example\"}}"
+        }
+       },
+       {
+        "id": "802",
+        "properties": {
+         "hs_email_subject": "NDA draft",
+         "hs_timestamp": "2026-12-17T10:00:10.000Z",
+         "hs_email_headers": "{\"from\":{\"email\":\"other@x.example\"}}"
+        }
+       },
+       {
+        "id": "803",
+        "properties": {
+         "hs_email_subject": "NDA draft v2",
+         "hs_timestamp": "2026-12-17T10:00:00.000Z",
+         "hs_email_headers": null
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/objects/emails/801",
+     "query": {
+      "associations": "contacts,companies,deals"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "id": "801",
+      "properties": {},
+      "associations": {
+       "contacts": {
+        "results": [
+         {
+          "id": "503",
+          "type": "x"
+         },
+         {
+          "id": "501",
+          "type": "x"
+         },
+         {
+          "id": "501",
+          "type": "x"
+         }
+        ]
+       },
+       "companies": {
+        "results": [
+         {
+          "id": "302",
+          "type": "x"
+         },
+         {
+          "id": "301",
+          "type": "x"
+         }
+        ]
+       },
+       "deals": {
+        "results": [
+         {
+          "id": "401",
+          "type": "x"
+         },
+         {
+          "id": "999",
+          "type": "x"
+         }
+        ]
+       }
+      }
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "inputs": [
+       {
+        "id": "503"
+       },
+       {
+        "id": "501"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "501",
+        "properties": {
+         "firstname": "Ada",
+         "lastname": "Lovelace",
+         "email": "ada@engines.example",
+         "jobtitle": " CTO ",
+         "company": null,
+         "phone": "",
+         "mobilephone": "+44 20 1234",
+         "lifecyclestage": "salesqualifiedlead",
+         "hs_lead_status": "ATTEMPTED_TO_CONTACT",
+         "hubspot_owner_id": "72",
+         "notes_last_contacted": "2026-12-01T10:00:00.000Z"
+        }
+       },
+       {
+        "id": "503",
+        "properties": {
+         "firstname": "Kate",
+         "lastname": "",
+         "email": "kate@alder.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/companies/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "name",
+       "domain"
+      ],
+      "inputs": [
+       {
+        "id": "302"
+       },
+       {
+        "id": "301"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "301",
+        "properties": {
+         "name": "Engines Ltd",
+         "domain": "engines.example"
+        }
+       },
+       {
+        "id": "302",
+        "properties": {
+         "name": null,
+         "domain": "www.alder.example"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/deals/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "dealname",
+       "dealstage",
+       "pipeline",
+       "amount",
+       "deal_currency_code",
+       "closedate",
+       "hs_is_closed",
+       "hs_is_closed_won"
+      ],
+      "inputs": [
+       {
+        "id": "401"
+       },
+       {
+        "id": "999"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "401",
+        "properties": {
+         "dealname": "Old open",
+         "dealstage": "contractsent",
+         "pipeline": "other",
+         "amount": "1200.5",
+         "deal_currency_code": "EUR",
+         "closedate": "2026-01-01T00:00:00.000Z",
+         "hs_is_closed": "false",
+         "hs_is_closed_won": "false"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "PUT",
+     "path": "/crm/v4/objects/emails/801/associations/default/contacts/502",
+     "query": {},
+     "body": null,
+     "status": 200,
+     "response": {}
+    },
+    {
+     "method": "PUT",
+     "path": "/crm/v4/objects/emails/801/associations/default/deals/403",
+     "query": {},
+     "body": null,
+     "status": 200,
+     "response": {}
+    },
+    {
+     "method": "DELETE",
+     "path": "/crm/v4/objects/emails/801/associations/companies/301",
+     "query": {},
+     "body": null,
+     "status": 204,
+     "response": null
+    },
+    {
+     "method": "DELETE",
+     "path": "/crm/v4/objects/emails/801/associations/deals/401",
+     "query": {},
+     "body": null,
+     "status": 204,
+     "response": null
+    },
+    {
+     "method": "DELETE",
+     "path": "/crm/v4/objects/emails/801/associations/contacts/503",
+     "query": {},
+     "body": null,
+     "status": 204,
+     "response": null
+    },
+    {
+     "method": "DELETE",
+     "path": "/crm/v4/objects/emails/801/associations/companies/302",
+     "query": {},
+     "body": null,
+     "status": 204,
+     "response": null
+    },
+    {
+     "method": "GET",
+     "path": "/crm/v3/objects/emails/801",
+     "query": {
+      "associations": "contacts,companies,deals"
+     },
+     "body": null,
+     "status": 200,
+     "response": {
+      "id": "801",
+      "properties": {},
+      "associations": {
+       "contacts": {
+        "results": [
+         {
+          "id": "501",
+          "type": "x"
+         },
+         {
+          "id": "501",
+          "type": "x"
+         },
+         {
+          "id": "502",
+          "type": "x"
+         }
+        ]
+       },
+       "deals": {
+        "results": [
+         {
+          "id": "999",
+          "type": "x"
+         },
+         {
+          "id": "403",
+          "type": "x"
+         }
+        ]
+       }
+      }
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/contacts/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "firstname",
+       "lastname",
+       "email",
+       "jobtitle",
+       "company",
+       "phone",
+       "mobilephone",
+       "lifecyclestage",
+       "hs_lead_status",
+       "hubspot_owner_id",
+       "notes_last_contacted"
+      ],
+      "inputs": [
+       {
+        "id": "501"
+       },
+       {
+        "id": "502"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "502",
+        "properties": {
+         "firstname": null,
+         "lastname": null,
+         "email": "bob@engines.example",
+         "lifecyclestage": "1234567"
+        }
+       },
+       {
+        "id": "501",
+        "properties": {
+         "firstname": "Ada",
+         "lastname": "Lovelace",
+         "email": "ada@engines.example",
+         "jobtitle": " CTO ",
+         "company": null,
+         "phone": "",
+         "mobilephone": "+44 20 1234",
+         "lifecyclestage": "salesqualifiedlead",
+         "hs_lead_status": "ATTEMPTED_TO_CONTACT",
+         "hubspot_owner_id": "72",
+         "notes_last_contacted": "2026-12-01T10:00:00.000Z"
+        }
+       }
+      ]
+     }
+    },
+    {
+     "method": "POST",
+     "path": "/crm/v3/objects/deals/batch/read",
+     "query": {},
+     "body": {
+      "properties": [
+       "dealname",
+       "dealstage",
+       "pipeline",
+       "amount",
+       "deal_currency_code",
+       "closedate",
+       "hs_is_closed",
+       "hs_is_closed_won"
+      ],
+      "inputs": [
+       {
+        "id": "999"
+       },
+       {
+        "id": "403"
+       }
+      ]
+     },
+     "status": 200,
+     "response": {
+      "results": [
+       {
+        "id": "403",
+        "properties": {
+         "dealname": "New open",
+         "dealstage": "custom_stage",
+         "pipeline": "default",
+         "amount": "0",
+         "closedate": "2026-11-01T00:00:00.000Z",
+         "hs_is_closed": "false",
+         "hs_is_closed_won": "false"
+        }
+       }
+      ]
+     }
+    }
+   ]
+  }
+ }
+}

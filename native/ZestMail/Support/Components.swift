@@ -1,0 +1,264 @@
+import AppKit
+import SwiftUI
+
+// Common interface elements in a single style: round buttons, separators, states, toasts.
+
+/// A button tooltip: the title, the key and a note if the action is not supported yet.
+enum ActionHint {
+    static let comingSoon = "Coming soon"
+
+    static func text(_ title: String, key: String? = nil, available: Bool = true) -> String {
+        var text = title
+        if let key { text += "  \(key)" }
+        if !available { text += " — \(comingSoon)" }
+        return text
+    }
+}
+
+/// A thin separator line (1 px).
+struct Hairline: View {
+    var color: Color = Theme.Palette.hairline
+    var vertical = false
+
+    var body: some View {
+        Rectangle()
+            .fill(color)
+            .frame(width: vertical ? 1 : nil, height: vertical ? nil : 1)
+    }
+}
+
+/// A round button with an icon (the reader toolbar, composing a message).
+struct RoundIconButton: View {
+    let systemImage: String
+    let help: String
+    var isEnabled = true
+    /// The active state (for example, the message is already flagged): the icon has the `activeTint` color.
+    var isActive = false
+    var activeTint: Color = Theme.Palette.accent
+    var filled = false
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(Theme.Font.icon)
+                .foregroundStyle(foreground)
+                .frame(width: Theme.Layout.roundButton, height: Theme.Layout.roundButton)
+                .background(Circle().fill(background))
+                .overlay {
+                    if !filled { Circle().strokeBorder(Theme.Palette.hairline, lineWidth: 1) }
+                }
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        // A filled button fades less when disabled, otherwise the icon gets lost.
+        .opacity(isEnabled ? 1 : (filled ? 0.6 : 0.5))
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private var foreground: Color {
+        if filled { return Theme.Palette.onZest }
+        return isActive ? activeTint : Theme.Palette.textSecondary
+    }
+
+    private var background: Color {
+        if filled { return isHovered && isEnabled ? Theme.Palette.zestHover : Theme.Palette.zest }
+        return isHovered && isEnabled ? Theme.Palette.hover : Theme.Palette.control
+    }
+}
+
+/// A small flat icon button without a border (refresh, reply in the message header).
+struct PlainIconButton: View {
+    let systemImage: String
+    let help: String
+    var isEnabled = true
+    var tint: Color = Theme.Palette.textSecondary
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(Theme.Font.icon)
+                .foregroundStyle(tint)
+                .frame(width: 24, height: 24)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.small)
+                    .fill(isHovered && isEnabled ? Theme.Palette.hover : .clear))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.45)
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+}
+
+/// A small button with a border and text ("Try Again", "Show Images").
+struct SubtleButtonStyle: ButtonStyle {
+    var tint: Color = Theme.Palette.textPrimary
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Theme.Font.smallMedium)
+            .foregroundStyle(tint)
+            .padding(.horizontal, 10)
+            .frame(height: 24)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+                .fill(configuration.isPressed ? Theme.Palette.hover : Theme.Palette.control))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+                .strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 1))
+            .contentShape(Rectangle())
+    }
+}
+
+/// The main button: lime with dark text (sign-in screen).
+struct AccentButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(Theme.Font.bodyMedium)
+            .foregroundStyle(Theme.Palette.onZest)
+            .padding(.horizontal, Theme.Space.l)
+            .frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+                .fill(Theme.Palette.zest.opacity(configuration.isPressed ? 0.82 : 1)))
+            .contentShape(Rectangle())
+    }
+}
+
+/// An empty state, a loading error and the like: icon, title, explanation, action.
+struct StateMessage: View {
+    let systemImage: String
+    let title: String
+    var message: String?
+    var actionTitle: String?
+    var action: (() -> Void)?
+
+    var body: some View {
+        VStack(spacing: Theme.Space.s) {
+            Image(systemName: systemImage)
+                .font(.system(size: 22, weight: .regular))
+                .foregroundStyle(Theme.Palette.textTertiary)
+                .padding(.bottom, Theme.Space.xs)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(Theme.Font.bodyMedium)
+                .foregroundStyle(Theme.Palette.textPrimary)
+            if let message {
+                Text(message)
+                    .font(Theme.Font.small)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: 300)
+            }
+            if let actionTitle, let action {
+                Button(actionTitle, action: action)
+                    .buttonStyle(SubtleButtonStyle())
+                    .padding(.top, Theme.Space.xs)
+            }
+        }
+        .padding(Theme.Space.xl)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// A column border that can be dragged with the mouse.
+struct ColumnResizer: View {
+    @Binding var width: Double
+    let range: ClosedRange<Double>
+    var color: Color = Theme.Palette.hairline
+    /// The column is to the right of the border.
+    var isTrailing = false
+
+    @State private var startWidth: Double?
+
+    var body: some View {
+        Rectangle()
+            .fill(color)
+            .frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 7)
+                    .contentShape(Rectangle())
+                    .pointerStyle(.columnResize)
+                    .gesture(
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { value in
+                                let start = startWidth ?? width
+                                startWidth = start
+                                width = min(max(start + (isTrailing ? -1 : 1) * value.translation.width, range.lowerBound), range.upperBound)
+                            }
+                            .onEnded { _ in startWidth = nil }
+                    )
+            }
+            .zIndex(1)
+    }
+}
+
+/// An empty area that stands in for the title bar, which the window does not have: drag it to move the window,
+/// double-click it to zoom.
+struct WindowDragArea: View {
+    var body: some View {
+        Color.clear
+            .contentShape(Rectangle())
+            .gesture(WindowDragGesture())
+            .simultaneousGesture(TapGesture(count: 2).onEnded { Self.titleBarDoubleClicked() })
+            .allowsWindowActivationEvents(true)
+    }
+
+    /// What a double click on a title bar does is chosen in System Settings → Desktop & Dock.
+    private static func titleBarDoubleClicked() {
+        guard let window = NSApp.currentEvent?.window ?? NSApp.keyWindow, !window.styleMask.contains(.fullScreen) else { return }
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "None": break
+        case "Minimize": window.performMiniaturize(nil)
+        default: window.performZoom(nil)
+        }
+    }
+}
+
+/// A short message over the window (for example, "the action failed").
+struct NoticeBanner: View {
+    let text: String
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s) {
+            Image(systemName: "exclamationmark.circle")
+                .font(Theme.Font.smallIcon)
+                .foregroundStyle(Theme.Palette.flag)
+            Text(text)
+                .font(Theme.Font.smallMedium)
+                .foregroundStyle(Theme.Palette.sidebarTextStrong)
+                .lineLimit(2)
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sidebarSelected))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+            .strokeBorder(Theme.Palette.sidebarHairline, lineWidth: 1))
+        .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// HubSpot's own mark (the sprocket), tinted by the foreground style. It stands in for the word "HubSpot"
+/// on buttons, so the labels stay short.
+struct HubspotMark: View {
+    var size: CGFloat = 16
+
+    var body: some View {
+        Image("HubspotMark")
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}

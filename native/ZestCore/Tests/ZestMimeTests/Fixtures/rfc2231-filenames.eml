@@ -1,0 +1,34 @@
+From: anna@example.org
+To: bob@example.com
+Subject: Files
+Date: Sun, 27 Dec 2026 11:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="F"
+
+--F
+Content-Type: text/plain
+
+Files attached.
+
+--F
+Content-Type: application/pdf
+Content-Disposition: attachment; filename*=UTF-8''%D0%9E%D1%82%D1%87%D1%91%D1%82%202026.pdf
+Content-Transfer-Encoding: base64
+
+JVBERi0xLjQKMSAwIG9iajw8Pj5lbmRvYmoKdHJhaWxlcjw8Pj4KJSVFT0YK
+--F
+Content-Type: application/vnd.openxmlformats-officedocument.wordprocessingml.document
+Content-Disposition: attachment;
+ filename*0*=UTF-8''%D0%94%D0%BE%D0%B3%D0%BE%D0%B2%D0%BE%D1%80%20%D0%BF%D0%BE;
+ filename*1*=%D1%81%D1%82%D0%B0%D0%B2%D0%BA%D0%B8%20%E2%84%967.docx
+Content-Transfer-Encoding: base64
+
+UEsgZmFrZSBkb2N4
+--F
+Content-Type: image/png; name="=?utf-8?B?0LrQsNGA0YLQuNC90LrQsC5wbmc=?="
+Content-Disposition: attachment
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6
+kgAAAABJRU5ErkJggg==
+--F--

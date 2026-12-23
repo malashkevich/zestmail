@@ -1,0 +1,328 @@
+import GRDB
+
+/// Database migrations. A released migration is never changed, only the next one is added.
+enum Schema {
+    static var migrator: DatabaseMigrator {
+        var migrator = DatabaseMigrator()
+        migrator.registerMigration("v1") { db in try db.execute(sql: v1) }
+        migrator.registerMigration("v2-drafts") { db in try db.execute(sql: v2) }
+        migrator.registerMigration("v3-smart-inbox") { db in try db.execute(sql: v3) }
+        migrator.registerMigration("v4-crm") { db in try db.execute(sql: v4) }
+        return migrator
+    }
+
+    // There are deliberately no WITHOUT ROWID tables here: SQLite does not report changes in them, and
+    // ValueObservation would not see them.
+    private static let v1 = """
+    CREATE TABLE account (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        email TEXT NOT NULL,
+        display_name TEXT,
+        backend_config BLOB,
+        -- Backend properties that the local prediction of actions and threads depend on.
+        container_kind TEXT NOT NULL DEFAULT 'folders',
+        server_threads INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        UNIQUE (kind, email)
+    );
+
+    CREATE TABLE mailbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        remote_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        role TEXT,
+        name TEXT NOT NULL,
+        parent_id INTEGER REFERENCES mailbox(id) ON DELETE SET NULL,
+        position INTEGER NOT NULL DEFAULT 0,
+        -- The latest numbers from the server; NULL means it does not provide them and we count ourselves.
+        server_unread INTEGER,
+        server_total INTEGER,
+        -- What the interface shows.
+        unread_count INTEGER NOT NULL DEFAULT 0,
+        total_count INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (account_id, remote_id)
+    );
+    CREATE INDEX mailbox_parent ON mailbox(parent_id);
+
+    CREATE TABLE mailbox_paging (
+        mailbox_id INTEGER PRIMARY KEY REFERENCES mailbox(id) ON DELETE CASCADE,
+        first_page_loaded INTEGER NOT NULL DEFAULT 0,
+        next_token TEXT,
+        reached_end INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE thread (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        remote_id TEXT,
+        subject TEXT NOT NULL DEFAULT '',
+        last_date INTEGER NOT NULL,
+        message_count INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (account_id, remote_id)
+    );
+
+    -- Which Message-IDs the thread mentions, including messages missing from the database.
+    CREATE TABLE thread_reference (
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        rfc_id TEXT NOT NULL,
+        thread_id INTEGER NOT NULL REFERENCES thread(id) ON DELETE CASCADE,
+        PRIMARY KEY (account_id, rfc_id)
+    );
+    CREATE INDEX thread_reference_thread ON thread_reference(thread_id);
+
+    CREATE TABLE message (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        -- NULL means the message has moved and the new server id is not known yet.
+        remote_id TEXT,
+        thread_id INTEGER REFERENCES thread(id) ON DELETE SET NULL,
+        rfc_message_id TEXT,
+        in_reply_to TEXT,
+        refs TEXT NOT NULL DEFAULT '[]',
+        from_json TEXT NOT NULL DEFAULT '[]',
+        to_json TEXT NOT NULL DEFAULT '[]',
+        cc_json TEXT NOT NULL DEFAULT '[]',
+        subject TEXT NOT NULL DEFAULT '',
+        preview TEXT NOT NULL DEFAULT '',
+        date INTEGER NOT NULL,
+        size INTEGER,
+        is_read INTEGER NOT NULL DEFAULT 1,
+        is_flagged INTEGER NOT NULL DEFAULT 0,
+        is_answered INTEGER NOT NULL DEFAULT 0,
+        is_draft INTEGER NOT NULL DEFAULT 0,
+        has_attachments INTEGER NOT NULL DEFAULT 0,
+        body_state TEXT NOT NULL DEFAULT 'none',
+        discovered_at INTEGER NOT NULL,
+        -- Stitching moves (folder mode), see HeaderWriter.
+        detached_at INTEGER,
+        unresolved_at INTEGER,
+        twin_of INTEGER REFERENCES message(id) ON DELETE SET NULL,
+        UNIQUE (account_id, remote_id)
+    );
+    CREATE INDEX message_rfc ON message(account_id, rfc_message_id);
+    CREATE INDEX message_thread ON message(thread_id, date);
+    CREATE INDEX message_twin ON message(twin_of) WHERE twin_of IS NOT NULL;
+    CREATE INDEX message_detached ON message(detached_at) WHERE detached_at IS NOT NULL;
+    CREATE INDEX message_unresolved ON message(unresolved_at) WHERE unresolved_at IS NOT NULL;
+
+    -- date and is_unread repeat message: the list and counters are read from one index.
+    CREATE TABLE message_mailbox (
+        message_id INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+        mailbox_id INTEGER NOT NULL REFERENCES mailbox(id) ON DELETE CASCADE,
+        remote_key TEXT,
+        date INTEGER NOT NULL,
+        is_unread INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (message_id, mailbox_id)
+    );
+    CREATE INDEX message_mailbox_list ON message_mailbox(mailbox_id, date DESC, message_id DESC);
+    CREATE INDEX message_mailbox_unread ON message_mailbox(mailbox_id) WHERE is_unread = 1;
+
+    -- The last known state of the message on the server. The row exists only while the message
+    -- has unfinished actions: message and message_mailbox then show the prediction.
+    CREATE TABLE server_state (
+        message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+        state_json TEXT NOT NULL
+    );
+
+    -- Server ids that no longer exist (folder mode): a late response must not bring the message back.
+    CREATE TABLE retired_remote_id (
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        remote_id TEXT NOT NULL,
+        retired_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, remote_id)
+    );
+
+    CREATE TABLE body (
+        message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+        html TEXT,
+        text TEXT,
+        -- Text for search if it differs from text (an HTML-only message).
+        search_text TEXT,
+        -- Paths are relative to the database's files directory.
+        directory TEXT NOT NULL,
+        raw_path TEXT NOT NULL,
+        fetched_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE attachment (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        message_id INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+        part_id TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        content_id TEXT,
+        is_inline INTEGER NOT NULL DEFAULT 0,
+        path TEXT NOT NULL
+    );
+    CREATE INDEX attachment_message ON attachment(message_id);
+
+    -- scope: 'account' or 'mailbox:<local id>'.
+    CREATE TABLE sync_state (
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        scope TEXT NOT NULL,
+        mailbox_id INTEGER REFERENCES mailbox(id) ON DELETE CASCADE,
+        cursor BLOB NOT NULL,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (account_id, scope)
+    );
+    CREATE INDEX sync_state_mailbox ON sync_state(mailbox_id);
+
+    -- One row is one action on one message. state: queued, sending, confirmed, failed.
+    CREATE TABLE pending_action (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        message_id INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+        mutation_json TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'queued',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        failure_code TEXT,
+        failure_message TEXT
+    );
+    CREATE INDEX pending_action_message ON pending_action(message_id, id);
+    CREATE INDEX pending_action_state ON pending_action(account_id, state, id);
+
+    -- Outgoing messages. Sending is not idempotent: if the server's response was lost, NEVER repeat it blindly,
+    -- the recipient may see the message twice. After an unknown outcome, first look for a message with this
+    -- Message-ID in Sent, and send again only if it is not there.
+    CREATE TABLE outbox (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        rfc822_path TEXT NOT NULL,
+        rfc_message_id TEXT NOT NULL,
+        -- queued, sending, unknown (the outcome is unknown, a check is needed), sent, failed.
+        state TEXT NOT NULL,
+        send_after INTEGER,
+        error TEXT,
+        created_at INTEGER NOT NULL
+    );
+    CREATE INDEX outbox_account ON outbox(account_id, state);
+
+    -- All columns contain normalized text (Store.TextNormalizer) and are written only by Store code;
+    -- the original text is in message and body, and the index can be rebuilt from it.
+    CREATE VIRTUAL TABLE message_fts USING fts5(
+        subject, participants, preview, body_text,
+        tokenize = "unicode61 remove_diacritics 2", prefix = '2 3'
+    );
+    CREATE TRIGGER message_fts_delete AFTER DELETE ON message BEGIN
+        DELETE FROM message_fts WHERE rowid = old.id;
+    END;
+
+    -- Directories to delete. Files are erased after the transaction commits, or, if the app
+    -- crashed before that, the next time the database is opened.
+    CREATE TABLE file_garbage (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        directory TEXT NOT NULL
+    );
+    CREATE TRIGGER body_delete_files AFTER DELETE ON body BEGIN
+        INSERT INTO file_garbage(directory) VALUES (old.directory);
+    END;
+    CREATE TRIGGER body_replace_files AFTER UPDATE OF directory ON body
+    WHEN old.directory <> new.directory BEGIN
+        INSERT INTO file_garbage(directory) VALUES (old.directory);
+    END;
+    """
+
+    // Drafts and outgoing messages, see StoreDrafts.
+    private static let v2 = """
+    CREATE TABLE draft (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        content_json TEXT NOT NULL,
+        -- The directory of the attachments and the built message.
+        directory TEXT NOT NULL,
+        -- The version in the drafts folder on the server.
+        remote_id TEXT,
+        -- Open in a window: not saved to the server.
+        is_open INTEGER NOT NULL DEFAULT 1,
+        -- Has edits the server does not have.
+        is_dirty INTEGER NOT NULL DEFAULT 0,
+        -- Sent or discarded: the version on the server still has to be deleted.
+        is_finished INTEGER NOT NULL DEFAULT 0,
+        revision INTEGER NOT NULL DEFAULT 0,
+        -- The server did not accept the draft; retry after the next edit.
+        push_error TEXT,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE INDEX draft_account ON draft(account_id);
+
+    CREATE TABLE draft_attachment (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        draft_id INTEGER NOT NULL REFERENCES draft(id) ON DELETE CASCADE,
+        filename TEXT NOT NULL,
+        mime TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        path TEXT NOT NULL
+    );
+    CREATE INDEX draft_attachment_draft ON draft_attachment(draft_id);
+
+    CREATE TRIGGER draft_delete_files AFTER DELETE ON draft BEGIN
+        INSERT INTO file_garbage(directory) VALUES (old.directory);
+    END;
+
+    -- Nothing wrote to outbox before this migration.
+    ALTER TABLE outbox ADD COLUMN draft_id INTEGER REFERENCES draft(id) ON DELETE CASCADE;
+    ALTER TABLE outbox ADD COLUMN thread_remote_id TEXT;
+    ALTER TABLE outbox ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE outbox ADD COLUMN attempted_at INTEGER;
+    CREATE UNIQUE INDEX outbox_draft ON outbox(draft_id);
+    """
+
+    // Smart Inbox (see StoreInbox) and the boundary of the loaded part of the list.
+    private static let v3 = """
+    ALTER TABLE account ADD COLUMN inbox_mode TEXT NOT NULL DEFAULT 'smart';
+
+    -- Addresses are in lowercase everywhere.
+    CREATE TABLE inbox_vip (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        UNIQUE (account_id, email)
+    );
+
+    -- Manual importance. It refers to Message-ID, not to the message row: a rebuild deletes rows,
+    -- but the user's decision must stay. For messages without a Message-ID, 'remote:<id on the server>'.
+    CREATE TABLE inbox_mark (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        message_key TEXT NOT NULL,
+        is_important INTEGER NOT NULL,
+        UNIQUE (account_id, message_key)
+    );
+
+    -- Who the user wrote to personally (not in copy). Survives deletion of the messages themselves.
+    CREATE TABLE written_to (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        UNIQUE (account_id, email)
+    );
+    INSERT OR IGNORE INTO written_to (account_id, email)
+    SELECT m.account_id, lower(trim(json_extract(r.value, '$.email')))
+    FROM message m JOIN account a ON a.id = m.account_id, json_each(m.to_json) r
+    WHERE m.is_draft = 0 AND trim(json_extract(r.value, '$.email')) <> '' AND (
+        EXISTS (SELECT 1 FROM json_each(m.from_json) WHERE lower(trim(json_extract(value, '$.email'))) = lower(trim(a.email)))
+        OR EXISTS (SELECT 1 FROM message_mailbox mm JOIN mailbox b ON b.id = mm.mailbox_id
+                   WHERE mm.message_id = m.id AND b.role = 'sent'));
+
+    -- Down to which date the container's list is loaded without gaps. Older messages get into the database
+    -- through search and changes; the list shows them once scrolling gets there. NULL: the boundary is unknown.
+    ALTER TABLE mailbox_paging ADD COLUMN loaded_until INTEGER;
+    UPDATE mailbox_paging SET loaded_until =
+        (SELECT MIN(date) FROM message_mailbox WHERE mailbox_id = mailbox_paging.mailbox_id);
+    """
+
+    // Messages known to be in the CRM, see StoreCrm. Keyed by Message-ID: a rebuild deletes message rows.
+    private static let v4 = """
+    CREATE TABLE crm_logged (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        message_key TEXT NOT NULL,
+        record_id TEXT NOT NULL,
+        UNIQUE (account_id, message_key)
+    );
+    """
+}

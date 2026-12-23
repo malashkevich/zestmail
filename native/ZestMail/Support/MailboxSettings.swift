@@ -1,0 +1,41 @@
+import Foundation
+
+/// Interface settings of one mailbox. Kept by address, not by database id: ids are reused, and an in-memory
+/// database starts them over.
+struct MailboxSettings {
+    enum Key: String, CaseIterable {
+        /// Senders whose remote images are always shown.
+        case remoteImageSenders = "reader.remoteImageSenders"
+        case collapsedSections = "list.collapsedSections"
+        case hubspotPanelOpen = "hubspot.panelOpen"
+    }
+
+    private let defaults: UserDefaults
+    private let mailbox: String
+
+    init(defaults: UserDefaults, kind: String, email: String) {
+        self.defaults = defaults
+        mailbox = "\(kind):\(email.lowercased())"
+    }
+
+    private func name(_ key: Key) -> String { "mailbox/\(mailbox)/\(key.rawValue)" }
+
+    func strings(_ key: Key) -> [String] { defaults.stringArray(forKey: name(key)) ?? [] }
+    func bool(_ key: Key) -> Bool? { defaults.object(forKey: name(key)) as? Bool }
+    func set(_ value: Any, for key: Key) { defaults.set(value, forKey: name(key)) }
+
+    /// The mailbox is no longer on this Mac.
+    func removeAll() {
+        for key in Key.allCases { defaults.removeObject(forKey: name(key)) }
+    }
+
+    /// Versions that knew one mailbox kept these settings without an address. They belong to the mailbox that was
+    /// there first; after that nothing is left to take over.
+    func adoptSharedValues() {
+        for key in Key.allCases {
+            guard let value = defaults.object(forKey: key.rawValue) else { continue }
+            if defaults.object(forKey: name(key)) == nil { set(value, for: key) }
+            defaults.removeObject(forKey: key.rawValue)
+        }
+    }
+}

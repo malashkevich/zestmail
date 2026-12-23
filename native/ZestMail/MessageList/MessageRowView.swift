@@ -1,0 +1,287 @@
+import ZestCore
+import ZestSearch
+import ZestStore
+import SwiftUI
+
+/// Which actions make sense in the list that is on the screen now.
+@MainActor
+struct RowActions {
+    let session: MailSession
+
+    /// In a search over all mail the rows come from different containers, so everything is available.
+    private var role: MailboxRole? { session.search.isActive ? session.search.scope.role : session.selectedMailboxRole }
+
+    var canArchive: Bool {
+        switch role {
+        case .archive, .trash, .junk, .drafts: false
+        case .inbox, .sent, .flagged, .all, nil: true
+        }
+    }
+
+    var canTrash: Bool { role != .trash }
+}
+
+/// A message list row. On hover, quick actions replace the date; the same ones are in the context menu.
+struct MessageRowView: View {
+    let row: MessageRow
+    let showRecipients: Bool
+    let isSelected: Bool
+    let session: MailSession
+    /// Highlighting of the query words; nil outside search.
+    var highlighter: SearchHighlighter?
+    /// A note at the end of the row: why the message is important or how it matched the query.
+    var note: String?
+    /// The other found messages of the conversation: how many there are and whether they are shown.
+    var matches: Matches?
+    /// A hairline above the row. The list turns it off for the first row of a section and for the row under
+    /// the selected one.
+    var showsDivider = true
+
+    struct Matches {
+        var count: Int
+        var isExpanded: Bool
+        var toggle: () -> Void
+    }
+
+    @State private var isHovered = false
+
+    private var title: String {
+        if showRecipients {
+            let names = MailFormat.addresses(row.to)
+            return names.isEmpty ? "No Recipients" : "To: \(names)"
+        }
+        return row.from.first?.displayName ?? "Unknown Sender"
+    }
+
+    private var isUnread: Bool { !row.isRead }
+    private var actions: RowActions { RowActions(session: session) }
+
+    /// The selected and hovered background is a rounded rectangle set in from the column edges.
+    static let inset: CGFloat = 8
+    static let cornerRadius: CGFloat = 9
+    /// The left gutter of a row, where the unread dot is. Section titles line up with the text after it.
+    static let gutter: CGFloat = 20
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            Circle()
+                .fill(isUnread ? Theme.Palette.accent : Color.clear)
+                .frame(width: 7, height: 7)
+                .padding(.leading, 8)
+                .padding(.top, 5)
+                .frame(width: Self.gutter, alignment: .leading)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                titleLine
+                subjectLine
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                    text(row.preview.isEmpty ? " " : row.preview)
+                        .font(Theme.Font.rowPreview)
+                        .foregroundStyle(Theme.Palette.textTertiary)
+                        .lineLimit(1)
+                    if let note {
+                        Spacer(minLength: 0)
+                        Text(note)
+                            .font(.system(size: 11, weight: .regular))
+                            .foregroundStyle(Theme.Palette.textTertiary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
+                }
+            }
+        }
+        .padding(.trailing, Theme.Space.m)
+        .padding(.top, 9)
+        .padding(.bottom, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: Self.cornerRadius)
+                .fill(isSelected ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : .clear))
+        }
+        .overlay(alignment: .top) {
+            // A separator from the row above, set in to the text; not needed next to a selected or hovered row.
+            if showsDivider && !isSelected && !isHovered {
+                Hairline().padding(.leading, Self.gutter).padding(.trailing, Theme.Space.m)
+            }
+        }
+        .padding(.horizontal, Self.inset)
+        .contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityValue(isUnread ? "Unread" : "")
+        .accessibilityActions { menu }
+        .overlay(alignment: .topTrailing) {
+            if isHovered {
+                quickActions
+                    .padding(.top, 5)
+                    .padding(.trailing, Self.inset + 6)
+                    // For VoiceOver the row itself has the same actions.
+                    .accessibilityHidden(true)
+            }
+        }
+        .onHover { isHovered = $0 }
+        .contextMenu { menu }
+    }
+
+    private var titleLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            text(title)
+                .font(isUnread ? Theme.Font.rowSender : Theme.Font.rowSenderRead)
+                .foregroundStyle(Theme.Palette.textPrimary)
+                .lineLimit(1)
+            if let matches {
+                Button(action: matches.toggle) {
+                    HStack(spacing: 3) {
+                        Text("\(matches.count) more")
+                        Image(systemName: matches.isExpanded ? "chevron.up" : "chevron.down")
+                            .font(.system(size: 7.5, weight: .bold))
+                    }
+                    .font(Self.chipFont)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .padding(.horizontal, 5)
+                    .frame(height: 16)
+                    .overlay(RoundedRectangle(cornerRadius: Self.chipRadius)
+                        .strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 1))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .help(matches.isExpanded ? "Hide other matches in this conversation" : "Show other matches in this conversation")
+            }
+            Spacer(minLength: Theme.Space.xs)
+            if row.hasAttachments {
+                Image(systemName: "paperclip")
+                    .font(Theme.Font.smallIcon)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .accessibilityLabel("Has attachments")
+            }
+            if row.isFlagged {
+                Image(systemName: "flag.fill")
+                    .font(Theme.Font.smallIcon)
+                    .foregroundStyle(Theme.Palette.flag)
+                    .accessibilityLabel("Flagged")
+            }
+            Text(MailFormat.listDate(row.date))
+                .font(isUnread ? Self.unreadTimeFont : Theme.Font.meta)
+                .foregroundStyle(isUnread ? Theme.Palette.accentText : Theme.Palette.textTertiary)
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+
+    /// The subject and, for a conversation, how many messages it has.
+    private var subjectLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            text(row.subject.isEmpty ? "(No Subject)" : row.subject)
+                .font(isUnread ? Theme.Font.rowSubject : Theme.Font.rowSubjectRead)
+                .foregroundStyle(isUnread ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
+                .lineLimit(1)
+            if matches == nil, row.threadMessageCount > 1, highlighter == nil {
+                Text("\(row.threadMessageCount)")
+                    .font(Self.chipFont)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .padding(.horizontal, 5)
+                    .frame(height: 16)
+                    .background(RoundedRectangle(cornerRadius: Self.chipRadius).fill(Theme.Palette.pressed))
+                    .fixedSize()
+                    .accessibilityLabel("\(row.threadMessageCount) messages in conversation")
+            }
+        }
+    }
+
+    private static let chipFont = SwiftUI.Font.system(size: 10.5, weight: .semibold).monospacedDigit()
+    private static let chipRadius: CGFloat = 5
+    private static let unreadTimeFont = SwiftUI.Font.system(size: 11.5, weight: .semibold).monospacedDigit()
+
+    /// Text with marked matches.
+    private func text(_ string: String) -> Text {
+        guard let highlighter else { return Text(string) }
+        var result = AttributedString()
+        for part in highlighter.parts(of: string) {
+            var piece = AttributedString(part.text)
+            if part.isHit {
+                // Dark green on the pale accent in the light theme, lime on deep green in the dark one. On a
+                // selected row, which has the pale accent itself, the mark is a step stronger.
+                piece.swiftUI.foregroundColor = Theme.Palette.accentText
+                piece.swiftUI.backgroundColor = isSelected ? Theme.Palette.accentEdge : Theme.Palette.accentSoft
+            }
+            result += piece
+        }
+        return Text(result)
+    }
+
+    // MARK: - Actions
+
+    private var quickActions: some View {
+        HStack(spacing: 0) {
+            if actions.canArchive {
+                PlainIconButton(systemImage: "archivebox", help: ActionHint.text("Archive", key: "E")) {
+                    session.archive([row.id])
+                }
+            }
+            if actions.canTrash {
+                PlainIconButton(systemImage: "trash", help: ActionHint.text("Move to Trash", key: "#")) {
+                    session.trash([row.id])
+                }
+            }
+            PlainIconButton(systemImage: row.isFlagged ? "flag.fill" : "flag",
+                            help: ActionHint.text(flagTitle, key: "S"),
+                            tint: row.isFlagged ? Theme.Palette.flag : Theme.Palette.textSecondary) {
+                session.toggleFlagged(row.id)
+            }
+            PlainIconButton(systemImage: isUnread ? "envelope.open" : "envelope.badge",
+                            help: ActionHint.text(readTitle, key: "U")) {
+                session.toggleRead(row.id)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.control)
+            .shadow(color: Theme.Palette.shadow, radius: 4, y: 2))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+            .strokeBorder(Theme.Palette.hairline, lineWidth: 1))
+    }
+
+    @ViewBuilder
+    private var menu: some View {
+        if actions.canArchive {
+            Button("Archive") { session.archive([row.id]) }
+        }
+        if actions.canTrash {
+            Button("Move to Trash") { session.trash([row.id]) }
+        }
+        Divider()
+        Button(flagTitle) { session.toggleFlagged(row.id) }
+        Button(readTitle) { session.toggleRead(row.id) }
+        PriorityMenu(session: session, row: row)
+    }
+
+    private var flagTitle: String { row.isFlagged ? "Remove Flag" : "Flag" }
+    private var readTitle: String { isUnread ? "Mark as Read" : "Mark as Unread" }
+}
+
+/// Smart Inbox items: the message's importance and a VIP sender. Shared by the list row and the reader.
+struct PriorityMenu: View {
+    let session: MailSession
+    let row: MessageRow
+
+    var body: some View {
+        let list = session.messageList
+        let classification = list.classifications[row.id]
+        let sender = row.from.first.flatMap { session.isOwn($0) || !$0.isValid ? nil : $0 }
+        if classification != nil || sender != nil { Divider() }
+        if let classification {
+            if list.isInImportant(row.id) {
+                Button("Mark as Not Important") { session.setImportant(row.id, false) }
+            } else {
+                Button("Mark as Important") { session.setImportant(row.id, true) }
+            }
+            if classification.isManual {
+                Button("Use Automatic Priority") { session.setImportant(row.id, nil) }
+            }
+        }
+        if let sender {
+            let isVIP = session.isVIP(sender)
+            Button(isVIP ? "Remove Sender from VIPs" : "Make Sender a VIP") { session.setVIP(sender, !isVIP) }
+        }
+    }
+}

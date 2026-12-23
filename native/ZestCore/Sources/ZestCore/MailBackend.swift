@@ -1,0 +1,256 @@
+import Foundation
+
+/// The boundary between the app and the mail provider. Everything provider-specific is behind it.
+public protocol MailBackend: Sendable {
+    var capabilities: BackendCapabilities { get }
+
+    /// Containers with roles (inbox, sent, drafts, trash, archive, junk).
+    func listMailboxes() async throws -> [RemoteMailbox]
+
+    /// Changes of the scope since the cursor.
+    ///
+    /// - `cursor == nil`: return an empty batch with `nextCursor` = "now". It has no messages: the engine does
+    ///   the first load through `page`, and everything that happens between getting the cursor and loading the
+    ///   pages comes with the next call (applying it is idempotent).
+    /// - `upserts`: the full header of a message. Its `mailboxes` is the complete set of containers of this
+    ///   `id`; the engine replaces the previous set with it. `removals`: the message with this `id` is no
+    ///   longer in the scope. In a backend with folders a move is the removal of the old `id` and the
+    ///   appearance of a new one; the engine stitches them together by `rfcMessageID`.
+    /// - `resetRequired`: the cursor is stale. The other fields of the batch are not used; the engine takes a
+    ///   new cursor (`cursor == nil`) and reconciles what is loaded through `page`.
+    /// - Scope: `.account` if `capabilities.syncScope == .account`, otherwise `.mailbox`.
+    func changes(in scope: SyncScope, since cursor: SyncCursor?, limit: Int) async throws -> ChangeBatch
+
+    /// A page of the container's headers, newest first. token == nil means the most recent ones.
+    func page(of mailbox: RemoteMailboxID, before token: PageToken?, limit: Int) async throws -> HeaderPage
+
+    /// The raw RFC 822 message.
+    func fetchRaw(_ id: RemoteMessageID) async throws -> Data
+
+    /// A user action. Idempotent: a repeat after a dropped connection does not break the state. Messages no
+    /// longer on the server are silently skipped. `archive`: labels remove Inbox; folders move to the folder
+    /// with the archive role. `trash`: move to Trash (labels: only Trash remains). `move`: folders relocate;
+    /// labels add the container and remove Inbox.
+    func apply(_ mutation: Mutation) async throws
+
+    /// Sends a finished message. Returns the `id` of the sent message on the server.
+    ///
+    /// - Recipients come from To, Cc and Bcc. The backend must remove Bcc from what the recipients see.
+    /// - The backend puts a copy in Sent if the server does not do it itself. A copy that could not be saved is not
+    ///   an error here; the engine follows up with `saveSentCopy`.
+    /// - Sending is not idempotent, so an error must be honest about the outcome: `.offline`, `.rateLimited`,
+    ///   `.authenticationRequired`, `.notFound`, 4xx statuses and `NotSentError` mean the message definitely was
+    ///   NOT sent; anything else means unknown. What the engine does then depends on `capabilities.confirmsUnsent`.
+    func send(_ rfc822: Data, replyingTo thread: RemoteThreadID?) async throws -> RemoteMessageID
+
+    /// Find a sent message by `Message-ID` (without angle brackets). nil means it is not among the sent ones.
+    /// This is how the engine finds out what happened to a message when the response to `send` was lost. The
+    /// server may have replaced `Message-ID` with its own, so the backend also checks the copy in the
+    /// `OutgoingHeader.id` header.
+    func findSent(rfcMessageID: String) async throws -> RemoteMessageID?
+
+    /// Makes sure that Sent has a copy of a message that went out through `send`, or that the user says went out.
+    ///
+    /// - A backend whose server does this itself (`capabilities.keepsSentCopy`) needs no implementation: the default
+    ///   does nothing.
+    /// - Idempotent: if the copy is already in Sent, does nothing. Throws if the copy could not be saved; the engine
+    ///   then keeps the message and calls again.
+    func saveSentCopy(_ rfc822: Data) async throws
+
+    /// Write a draft. `replacing` is the previous version; the `id` after writing is new.
+    /// - Parameter thread: the thread of a new reply draft.
+    func saveDraft(_ rfc822: Data, replacing: RemoteMessageID?, replyingTo thread: RemoteThreadID?) async throws -> RemoteMessageID
+
+    /// Delete the draft for good (it was sent or discarded). A draft that is already gone is not an error.
+    func deleteDraft(_ id: RemoteMessageID) async throws
+
+    /// Server search: only ids, newest first. Most of the found messages are usually already in the database
+    /// and headers are expensive, so the engine fetches the missing ones separately through `fetchHeaders`.
+    /// Without a container it searches everywhere except Trash and Junk. The result can be wider than the query
+    /// (an address inside another address): the caller does the exact check.
+    func search(_ query: RemoteQuery, page: PageToken?) async throws -> SearchPage
+
+    /// Message headers by id, in the same order. Messages that no longer exist are skipped.
+    func fetchHeaders(_ ids: [RemoteMessageID]) async throws -> [RemoteHeader]
+
+    /// Every message of a server thread, wherever it is: only ids, in any order. The engine asks only a backend with
+    /// `capabilities.serverThreads`. A thread that is gone is `.notFound`.
+    func messages(inThread thread: RemoteThreadID) async throws -> [RemoteMessageID]
+
+    /// "Something changed" signals. IDLE, polling or push is the backend's business. Every call returns a new
+    /// independent stream; it lives while it is read and finishes on cancellation.
+    func events() -> AsyncStream<BackendEvent>
+}
+
+extension MailBackend {
+    /// A draft outside any thread.
+    public func saveDraft(_ rfc822: Data, replacing: RemoteMessageID?) async throws -> RemoteMessageID {
+        try await saveDraft(rfc822, replacing: replacing, replyingTo: nil)
+    }
+
+    public func saveSentCopy(_ rfc822: Data) async throws {}
+
+    public func messages(inThread thread: RemoteThreadID) async throws -> [RemoteMessageID] { [] }
+}
+
+/// Service headers of outgoing messages.
+public enum OutgoingHeader {
+    /// A copy of our `Message-ID`: the server may replace `Message-ID` but does not touch this header.
+    public static let id = "X-ZestMail-ID"
+}
+
+public struct BackendCapabilities: Sendable, Equatable {
+    public var containerKind: ContainerKind
+    /// The server groups messages into threads itself.
+    public var serverThreads: Bool
+    public var syncScope: SyncScopeKind
+    /// The server puts a copy in Sent itself.
+    public var keepsSentCopy: Bool
+    /// The user can put several labels on a message.
+    public var customLabels: Bool
+    /// `findSent` returning nil proves that the message was not sent. false: a message can be accepted and leave
+    /// nothing to find, so after an unknown outcome the engine never sends it again by itself.
+    public var confirmsUnsent: Bool
+
+    /// - Parameter confirmsUnsent: nil means the same as `keepsSentCopy`.
+    public init(containerKind: ContainerKind, serverThreads: Bool, syncScope: SyncScopeKind,
+                keepsSentCopy: Bool, customLabels: Bool, confirmsUnsent: Bool? = nil) {
+        self.containerKind = containerKind; self.serverThreads = serverThreads
+        self.syncScope = syncScope; self.keepsSentCopy = keepsSentCopy; self.customLabels = customLabels
+        self.confirmsUnsent = confirmsUnsent ?? keepsSentCopy
+    }
+}
+
+public enum SyncScopeKind: String, Sendable, Codable { case account, mailbox }
+
+public enum SyncScope: Hashable, Sendable {
+    case account
+    case mailbox(RemoteMailboxID)
+}
+
+public struct ChangeBatch: Sendable {
+    /// New and changed messages: headers, flags, containers.
+    public var upserts: [RemoteHeader]
+    public var removals: [RemoteMessageID]
+    public var nextCursor: SyncCursor
+    public var hasMore: Bool
+    /// The cursor is stale, the scope has to be rebuilt.
+    public var resetRequired: Bool
+
+    public init(upserts: [RemoteHeader] = [], removals: [RemoteMessageID] = [], nextCursor: SyncCursor,
+                hasMore: Bool = false, resetRequired: Bool = false) {
+        self.upserts = upserts; self.removals = removals; self.nextCursor = nextCursor
+        self.hasMore = hasMore; self.resetRequired = resetRequired
+    }
+}
+
+public enum Mutation: Sendable, Equatable {
+    case setRead([RemoteMessageID], Bool)
+    case setFlagged([RemoteMessageID], Bool)
+    case archive([RemoteMessageID])
+    case trash([RemoteMessageID])
+    case move([RemoteMessageID], to: RemoteMailboxID)
+    /// Only with `customLabels`.
+    case addToMailbox([RemoteMessageID], RemoteMailboxID)
+    case removeFromMailbox([RemoteMessageID], RemoteMailboxID)
+}
+
+/// A structured server search query; the backend translates it into its own syntax.
+public struct RemoteQuery: Sendable, Equatable {
+    public struct Participant: Sendable, Hashable {
+        public var email: String
+        public var role: ParticipantRole
+        public init(email: String, role: ParticipantRole = .with) { self.email = email; self.role = role }
+    }
+
+    /// Every word must occur somewhere in the message; phrases are in double quotes.
+    public var text: String
+    public var participant: Participant?
+    /// nil means the whole account without Trash and Junk.
+    public var mailbox: RemoteMailboxID?
+    public init(text: String, participant: Participant? = nil, mailbox: RemoteMailboxID? = nil) {
+        self.text = text; self.participant = participant; self.mailbox = mailbox
+    }
+}
+
+/// A person's role in the message. `with` means any of the three.
+public enum ParticipantRole: String, Sendable, Codable, CaseIterable {
+    case with, from, to, cc
+}
+
+public struct SearchPage: Sendable, Equatable {
+    public var ids: [RemoteMessageID]
+    /// nil means nothing more was found.
+    public var nextToken: PageToken?
+    public init(ids: [RemoteMessageID], nextToken: PageToken? = nil) { self.ids = ids; self.nextToken = nextToken }
+}
+
+public enum BackendEvent: Sendable, Equatable {
+    /// Something changed in the scope; the engine requests `changes`.
+    case changed(SyncScope)
+}
+
+public enum BackendError: Error, Sendable, Equatable {
+    /// This backend does not implement the method yet (stage 0).
+    case notImplemented(String)
+    /// A new sign-in is needed: the token was revoked or expired and cannot be refreshed.
+    case authenticationRequired
+    case notFound
+    /// No network or the server is unavailable; can be retried.
+    case offline
+    case rateLimited(retryAfter: TimeInterval?)
+    case server(status: Int, message: String)
+}
+
+/// Thrown by `send` when something is wrong with the server but the message definitely was not sent, for example no
+/// secure connection. Can be retried a limited number of times.
+public struct NotSentError: LocalizedError, Sendable, Equatable {
+    /// For display.
+    public var message: String
+    public init(message: String) { self.message = message }
+    public var errorDescription: String? { message }
+}
+
+// MARK: - Connecting an account
+
+/// An account ready for work: the address and the backend behind it.
+public struct ConnectedAccount: Sendable {
+    /// The value of `account.kind` in the database: "gmail", "imap", "fake-labels"…
+    public var kind: String
+    public var email: String
+    public var backend: any MailBackend
+    public init(kind: String, email: String, backend: any MailBackend) {
+        self.kind = kind; self.email = email; self.backend = backend
+    }
+}
+
+/// The saved sessions of one kind of mailbox; there can be several mailboxes of a kind. The interface knows only
+/// these protocols; the app's composition root supplies the implementations. How a new mailbox is added depends on
+/// the kind, see `BrowserSignInConnector`.
+public protocol AccountConnector: Sendable {
+    /// The value of `account.kind` this connector serves.
+    var kind: String { get }
+    /// All saved sessions of this connector. Does not touch the network.
+    func restore() async -> [ConnectedAccount]
+    /// Forgets one mailbox: deletes its saved credentials and revokes them where possible. The other mailboxes
+    /// stay connected.
+    func signOut(email: String) async
+}
+
+/// A connector whose sign-in happens in the browser (OAuth).
+public protocol BrowserSignInConnector: AccountConnector {
+    /// Signs in to one more mailbox. Signing in to an already connected address replaces its tokens. Throws
+    /// `CancellationError` if the user cancelled. A cancelled sign-in, or one that a later sign-in of the same
+    /// connector superseded, leaves no saved credentials.
+    func signIn() async throws -> ConnectedAccount
+
+    /// The same when it is known which mailbox should be signed in to, for example again.
+    /// - Parameter email: only a hint: the user can still choose another mailbox, so compare the address of the
+    ///   result. nil is the same as `signIn()`.
+    func signIn(expecting email: String?) async throws -> ConnectedAccount
+}
+
+extension BrowserSignInConnector {
+    /// For connectors that cannot use the hint.
+    public func signIn(expecting email: String?) async throws -> ConnectedAccount { try await signIn() }
+}

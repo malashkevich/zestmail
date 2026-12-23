@@ -1,0 +1,101 @@
+import SwiftUI
+
+struct RootView: View {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Group {
+            switch model.phase {
+            case .launching:
+                ProgressView()
+                    .controlSize(.small)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.Palette.sidebarBackground)
+                    .environment(\.colorScheme, .dark)
+            case let .failed(message):
+                Text(message)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .padding(40)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Theme.Palette.desk)
+            case .signedOut:
+                SignInView(model: model)
+            case let .open(session):
+                MainView(model: model, session: session)
+                    // Another mailbox means new views, without leftovers of the previous one's state. What must
+                    // survive the switch is kept in the session.
+                    .id(ObjectIdentifier(session))
+            }
+        }
+        .sheet(isPresented: Binding { model.isAddingAccount } set: { if !$0 { model.cancelAddingAccount() } }) {
+            AddAccountSheet(model: model)
+        }
+        .frame(minWidth: 900, minHeight: 520)
+        .ignoresSafeArea()
+        .onAppear {
+            let openWindow = self.openWindow
+            model.showMainWindow = { openWindow(id: "main") }
+        }
+        // Runs again when a closed window is reopened; both calls ignore a repeat.
+        .task {
+            #if DEBUG
+            DebugSupport.run(model: model)
+            #endif
+            await model.start()
+        }
+    }
+}
+
+/// Three columns: the container sidebar, the message list, the reader. The column borders can be dragged.
+struct MainView: View {
+    let model: AppModel
+    let session: MailSession
+
+    @AppStorage("layout.sidebarWidth") private var sidebarWidth = Theme.Layout.sidebarDefaultWidth
+    @AppStorage("layout.listWidth") private var listWidth = Theme.Layout.listDefaultWidth
+
+    var body: some View {
+        HStack(spacing: 0) {
+            SidebarView(model: model, session: session)
+                .frame(width: clamp(sidebarWidth, Theme.Layout.sidebarWidth))
+            ColumnResizer(width: $sidebarWidth, range: Theme.Layout.sidebarWidth,
+                          color: Theme.Palette.sidebarBackground)
+            MessageListView(model: model, session: session)
+                .frame(width: clamp(listWidth, Theme.Layout.listWidth))
+            ColumnResizer(width: $listWidth, range: Theme.Layout.listWidth)
+            ReaderView(session: session)
+                .frame(minWidth: Theme.Layout.readerMinWidth, maxWidth: .infinity)
+        }
+        .overlay(alignment: .top) {
+            if let notice = session.notice {
+                NoticeBanner(text: notice)
+                    .padding(.top, Theme.Layout.headerHeight + Theme.Space.s)
+                    .transition(.opacity.combined(with: .move(edge: .top)))
+            }
+        }
+        .animation(.easeOut(duration: 0.18), value: session.notice)
+        .overlay(alignment: .bottomLeading) {
+            // A message may have been sent from another mailbox's window: it can be taken back from here too.
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                ForEach(outgoing) { sender in
+                    if let toast = sender.toast {
+                        OutgoingToast(state: toast, mailbox: sender === session ? nil : sender.name.text) { sender.undoSend($0) }
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
+                }
+            }
+            .padding(.leading, Theme.Space.l)
+            // Above the status line.
+            .padding(.bottom, 40)
+        }
+        .animation(.easeOut(duration: 0.18), value: outgoing.map(\.toast))
+    }
+
+    private var outgoing: [MailSession] { model.sessions.filter { $0.toast != nil } }
+
+    private func clamp(_ value: Double, _ range: ClosedRange<Double>) -> CGFloat {
+        CGFloat(min(max(value, range.lowerBound), range.upperBound))
+    }
+}

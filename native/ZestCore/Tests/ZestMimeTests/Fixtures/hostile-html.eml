@@ -1,0 +1,31 @@
+From: spam@example.com
+To: anna@example.org
+Subject: Hostile
+Date: Tue, 29 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: multipart/related; boundary="R"
+
+--R
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: base64
+
+PGh0bWw+PGhlYWQ+PG1ldGEgaHR0cC1lcXVpdj0icmVmcmVzaCIgY29udGVudD0iMDt1cmw9aHR0
+cHM6Ly9ldmlsLmV4YW1wbGUvIj48YmFzZSBocmVmPSJodHRwczovL2V2aWwuZXhhbXBsZS8iPjxs
+aW5rIHJlbD0ic3R5bGVzaGVldCIgaHJlZj0iaHR0cHM6Ly9ldmlsLmV4YW1wbGUveC5jc3MiPjxz
+dHlsZT5AaW1wb3J0IHVybChodHRwczovL2V2aWwuZXhhbXBsZS9pLmNzcyk7IC54e2JhY2tncm91
+bmQ6dXJsKGh0dHBzOi8vdHJhY2tlci5leGFtcGxlL2JnLnBuZyl9PC9zdHlsZT48L2hlYWQ+Cjxi
+b2R5IGJnY29sb3I9IiNmYWZhZmEiIG9ubG9hZD0iYWxlcnQoMSkiPjxzY3JpcHQ+YWxlcnQoMSk8
+L3NjcmlwdD48cCBvbmNsaWNrPSJhbGVydCgyKSI+SGkgPGEgaHJlZj0iamF2YXNjcmlwdDphbGVy
+dCgzKSI+YmFkPC9hPiA8YSBocmVmPSJodHRwczovL2V4YW1wbGUub3JnL29rIj5vazwvYT48L3A+
+CjxpbWcgc3JjPSJodHRwczovL3RyYWNrZXIuZXhhbXBsZS9waXhlbC5naWYiIHdpZHRoPSIxIiBo
+ZWlnaHQ9IjEiPjxpbWcgc3JjPSJjaWQ6cGljQHgiPjxpZnJhbWUgc3JjPSJodHRwczovL2V2aWwu
+ZXhhbXBsZS8iPjwvaWZyYW1lPjxmb3JtIGFjdGlvbj0iaHR0cHM6Ly9ldmlsLmV4YW1wbGUvIj48
+aW5wdXQgbmFtZT0icCI+PGJ1dHRvbj5HbzwvYnV0dG9uPjwvZm9ybT48L2JvZHk+PC9odG1sPg==
+--R
+Content-Type: image/png
+Content-ID: <pic@x>
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6
+kgAAAABJRU5ErkJggg==
+--R--

@@ -1,0 +1,730 @@
+import AppKit
+import ZestCore
+import ZestDesktop
+import ZestEngine
+import ZestHubspot
+import ZestStore
+import Foundation
+import Observation
+
+/// An open mailbox: the database, the engine and the column models. Lives until the user signs out of it. There is
+/// one per mailbox; all of them synchronize and notify, but only the one on the screen gets keys (see `AppModel`).
+/// What the user left open here is still open when they come back to the mailbox.
+///
+/// The interface takes data only from `Store` (by observation) and hands actions to `SyncEngine` through this
+/// session's methods. The identifiers are local (`MailboxID`, `MessageID`); the interface does not see server
+/// ones.
+@Observable @MainActor
+final class MailSession: Identifiable {
+    let email: String
+    /// For the screen: the address, and the provider if the address is not enough.
+    let name: MailboxName
+    /// Which provider serves the mailbox: `account.kind` in the database.
+    let kind: String
+    let accountID: AccountID
+    let capabilities: BackendCapabilities
+    let store: Store
+    let engine: SyncEngine
+    let sidebar: SidebarModel
+    let messageList: MessageListModel
+    let reader: ReaderModel
+    /// The other messages of the open message's thread.
+    let conversation: ConversationModel
+    let search: SearchModel
+    let composers: ComposeWindows
+    let directory: PeopleDirectory
+    /// nil: this build has no HubSpot app set up.
+    let hubspot: HubspotModel?
+    let settings: MailboxSettings
+    private let notifier: MailNotifier
+
+    /// The selected container. Changing it shows its messages and resets the open message.
+    var selectedMailboxID: MailboxID? {
+        didSet {
+            guard selectedMailboxID != oldValue else { return }
+            selectedMessageID = nil
+            if let selectedMailboxID {
+                messageList.show(selectedMailboxID)
+            } else {
+                messageList.clear()
+            }
+        }
+    }
+
+    /// The selected message. Changing it opens the message in the reader and marks it read.
+    var selectedMessageID: MessageID? {
+        didSet {
+            guard selectedMessageID != oldValue else { return }
+            // The list learns about the selection before the message is marked read: an open message must not
+            // jump between sections.
+            messageList.selectionChanged(to: selectedMessageID)
+            reader.show(selectedMessageID)
+            conversation.show(reader.currentRow)
+            markOpenConversationRead()
+        }
+    }
+
+    /// The connection to the server: online, no network, synchronizing. For the status line.
+    private(set) var status = EngineStatus()
+    /// The server no longer lets this mailbox in, or its credentials are gone. The mail stays readable, and unsent
+    /// actions will go to the server after signing in again.
+    private(set) var needsSignIn: Bool
+    /// The mailbox is on the screen.
+    var isActive = false {
+        didSet { if isActive, !oldValue, notice != nil { hideNoticeLater() } }
+    }
+    /// How many actions have not reached the server yet.
+    private(set) var pendingActionCount = 0
+    /// A short message over the window (for example, the server refused an action).
+    private(set) var notice: String?
+
+    /// Drafts that are not on the server yet and outgoing messages.
+    private(set) var localDrafts: [DraftItem] = []
+    /// The banner about the message just sent.
+    private(set) var toast: OutgoingToast.State?
+
+    private var tasks: [Task<Void, Never>] = []
+    private var noticeTask: Task<Void, Never>?
+    private var toastTask: Task<Void, Never>?
+    private var isClosed = false
+
+    /// - Parameter isSignedOut: there are no credentials, the engine works with `SignedOutBackend`.
+    init(account: Account, name: MailboxName, store: Store, engine: SyncEngine, settings: MailboxSettings, isSignedOut: Bool = false,
+         notifications: any NotificationCenterClient, hubspot: HubspotService? = nil) {
+        let email = account.email, accountID = account.id
+        self.email = email
+        self.name = name
+        self.accountID = accountID
+        kind = account.kind
+        needsSignIn = isSignedOut
+        self.settings = settings
+        self.store = store
+        self.engine = engine
+        capabilities = engine.capabilities
+        sidebar = SidebarModel(store: store, account: accountID)
+        messageList = MessageListModel(store: store, engine: engine, account: accountID, owner: email, settings: settings)
+        reader = ReaderModel(store: store, engine: engine, settings: settings)
+        conversation = ConversationModel(store: store, engine: engine, settings: settings)
+        directory = PeopleDirectory(store: store, account: accountID, owner: email)
+        search = SearchModel(store: store, engine: engine, account: accountID, directory: directory)
+        composers = ComposeWindows(store: store, engine: engine, directory: directory, from: name)
+        self.hubspot = hubspot.map { HubspotModel(service: $0, owner: email, settings: settings) }
+        notifier = MailNotifier(store: store, account: accountID, center: notifications)
+        self.hubspot?.aliases = { [weak self] in self?.messageList.inbox.aliases ?? [] }
+        self.hubspot?.onNotice = { [weak self] in self?.showNotice($0) }
+        directory.onChange = { [weak self] in self?.search.directoryChanged() }
+        composers.onSent = { [weak self] id in self?.toast = .queued(id) }
+        conversation.onOpenFollowsEarlier = { [weak self] in self?.reader.followsEarlier = $0 }
+        // The message disappeared from the database (deleted for good on the server): close it.
+        reader.onMessageGone = { [weak self] id in
+            if self?.selectedMessageID == id { self?.selectedMessageID = nil }
+        }
+    }
+
+    /// Tells mailboxes apart between launches, unlike the database id.
+    var key: String { "\(kind):\(email.lowercased())" }
+
+    /// Show what is already in the database and start synchronization.
+    func start() {
+        guard tasks.isEmpty, !isClosed else { return }
+        sidebar.start()
+        messageList.start()
+        directory.start()
+        hubspot?.start()
+        notifier.start(newMail: engine.newMail())
+        let store = self.store, engine = self.engine, account = accountID
+
+        tasks.append(Task { [weak self] in
+            for await status in engine.statusUpdates() {
+                guard let self, !Task.isCancelled else { return }
+                let cameOnline = self.status.connection != .online && status.connection == .online
+                self.status = status
+                // The message did not open because there was no network: the network is back, so try again
+                // ourselves.
+                if cameOnline { self.search.retryIfFailed() }
+                if cameOnline { self.hubspot?.retryIfFailed(); self.conversation.retry() }
+                if cameOnline, case .failed(_, .offline) = self.reader.state { self.reader.retry() }
+                switch status.connection {
+                case .authenticationRequired: self.needsSignIn = true
+                case .online: self.needsSignIn = false
+                case .idle, .offline, .rateLimited: break
+                }
+            }
+        })
+        tasks.append(Task { [weak self] in
+            // Inbox opens by itself as soon as it is known (at once if the database is not empty).
+            do {
+                for try await inbox in store.mailbox(of: account, role: .inbox).values {
+                    guard let self, !Task.isCancelled else { return }
+                    if let inbox {
+                        if self.selectedMailboxID == nil { self.selectedMailboxID = inbox.id }
+                        return
+                    }
+                }
+            } catch {}
+        })
+        tasks.append(Task { [weak self] in
+            do {
+                for try await actions in store.pendingActions(of: account).values {
+                    guard let self, !Task.isCancelled else { return }
+                    self.pendingActionCount = actions.count
+                }
+            } catch {}
+        })
+        tasks.append(Task { [weak self] in
+            do {
+                for try await drafts in store.drafts(of: account).values {
+                    guard let self, !Task.isCancelled else { return }
+                    self.localDrafts = drafts
+                    self.updateToast()
+                }
+            } catch {}
+        })
+        tasks.append(Task { [weak self] in
+            // The server refused: the engine has already returned the message to its previous state, it only
+            // remains to say so.
+            do {
+                for try await failed in store.failedActions(of: account).values {
+                    guard let self, !Task.isCancelled else { return }
+                    for action in failed {
+                        self.showNotice(Self.failureText(action))
+                        try? await store.dismissFailedAction(action.id)
+                    }
+                }
+            } catch {}
+        })
+        tasks.append(Task { [weak self] in
+            do {
+                try await engine.start()
+            } catch {
+                self?.showNotice("Couldn’t start syncing. \(ErrorText.describe(error))")
+            }
+        })
+    }
+
+    /// Takes the place of `previous` after signing in again: what was open stays open. Call before `start()`: the
+    /// engine sends closed drafts to the server.
+    /// - Parameter drafts: the messages that were being written.
+    func resume(from previous: MailSession, drafts: [DraftID]) async {
+        sidebar.expanded = previous.sidebar.expanded
+        if let mailbox = previous.selectedMailboxID { selectedMailboxID = mailbox }
+        selectedMessageID = previous.selectedMessageID
+        toast = previous.toast
+        for id in drafts {
+            // It may have gone to the server meanwhile: then it is in Drafts.
+            guard (try? await engine.openDraft(id)) != nil else { continue }
+            _ = try? await composers.open(id)
+        }
+    }
+
+    /// Check mail now (button, ⌘R).
+    func refresh() {
+        let engine = self.engine
+        Task { try? await engine.refresh() }
+    }
+
+    var selectedMailboxTitle: String {
+        selectedMailboxID.flatMap(sidebar.node(for:))?.title ?? Brand.name
+    }
+
+    var selectedMailboxRole: MailboxRole? {
+        selectedMailboxID.flatMap(sidebar.node(for:))?.role
+    }
+
+    /// The whole thread is on the screen, not only the selected message.
+    private func markOpenConversationRead() {
+        guard let id = selectedMessageID else { return }
+        var unread = conversation.messages.filter { !$0.row.isRead && !$0.row.isDraft }.map(\.id)
+        if let row = row(for: id), !row.isRead, !unread.contains(id) { unread.append(id) }
+        if !unread.isEmpty { perform(.setRead(unread, true)) }
+    }
+
+    // MARK: - Navigation
+
+    /// The order of rows on the screen: search results if search is active, otherwise the container's messages.
+    var displayOrder: [MessageID] {
+        search.isActive ? search.displayOrder : messageList.displayOrder
+    }
+
+    func row(for id: MessageID) -> MessageRow? {
+        if let row = messageList.row(for: id) { return row }
+        if let row = search.row(for: id) { return row }
+        if let row = reader.currentRow, row.id == id { return row }
+        return nil
+    }
+
+    /// The neighbouring message in display order (↑/↓, j/k). Without a selection, the first or the last one.
+    func selectAdjacentMessage(_ offset: Int) {
+        let order = displayOrder
+        guard !order.isEmpty else { return }
+        guard let current = selectedMessageID, let index = order.firstIndex(of: shownID(of: current)) else {
+            selectedMessageID = offset >= 0 ? order.first : order.last
+            return
+        }
+        let next = min(max(index + offset, 0), order.count - 1)
+        selectedMessageID = order[next]
+        if next == order.count - 1, !search.isActive, messageList.loadsMoreByItself { messageList.loadMore() }
+    }
+
+    /// A click on a row. The conversation may be open already, and a new message has come to it since.
+    func openConversation(_ id: MessageID) {
+        if selectedMessageID == id { markOpenConversationRead() } else { selectedMessageID = id }
+    }
+
+    /// The row on the screen that stands for the message: a thread is one row.
+    private func shownID(of id: MessageID) -> MessageID {
+        search.isActive ? id : messageList.rowID(for: id) ?? id
+    }
+
+    /// What an action on this message is about: in the list, all messages of its thread in this container.
+    private func conversationRows(of id: MessageID) -> [MessageRow] {
+        guard !search.isActive, let mailbox = selectedMailboxID, let listed = messageList.conversation(of: id) else {
+            return row(for: id).map { [$0] } ?? []
+        }
+        // The list may not have been scrolled to the oldest ones.
+        guard case let .thread(thread) = listed.id,
+              let all = try? store.messages(inThread: thread, mailbox: mailbox).fetchNow(), !all.isEmpty else { return listed.messages }
+        return all
+    }
+
+    private func wholeConversations(_ ids: [MessageID]) -> [MessageID] {
+        var seen = Set<MessageID>()
+        return ids.flatMap { id in [id] + conversationRows(of: id).map(\.id) }.filter { seen.insert($0).inserted }
+    }
+
+    /// The message with the marks of its whole conversation, as the list shows it.
+    func listedRow(_ row: MessageRow) -> MessageRow {
+        guard !search.isActive, let listed = messageList.conversation(of: row.id)?.row else { return row }
+        var row = row
+        row.isRead = listed.isRead; row.isFlagged = listed.isFlagged
+        return row
+    }
+
+    func openInbox() {
+        search.clear()
+        if let inbox = sidebar.roleNodes.first(where: { $0.role == .inbox })?.id { selectedMailboxID = inbox }
+    }
+
+    /// Open a message from a notification: the list may not have it yet, or may no longer have it.
+    func openFromInbox(_ id: MessageID) {
+        openInbox()
+        let store = self.store
+        Task {
+            guard let row = try? await store.rows([id]).fetch().first else {
+                return showNotice("This message is no longer in the mailbox.")
+            }
+            guard !isClosed else { return }
+            // Selecting marks the message read only if the list knows it.
+            let selectionMarksRead = selectedMessageID != id && self.row(for: id) != nil
+            selectedMessageID = id
+            if !row.isRead, !selectionMarksRead { perform(.setRead([id], true)) }
+        }
+    }
+
+    /// Close the message (clear the selection).
+    func closeMessage() {
+        selectedMessageID = nil
+    }
+
+    // MARK: - Composing
+
+    func compose() {
+        openComposer { try await $0.createDraft() }
+    }
+
+    func compose(to address: EmailAddress) {
+        openComposer { try await $0.createDraft(DraftContent(to: [address])) }
+    }
+
+    /// Reply to the open message or forward it. The draft opens for editing.
+    func reply(_ kind: ReplyKind) {
+        guard let row = reader.currentRow ?? selectedMessageID.flatMap(row(for:)) else { return }
+        openComposer { try await row.isDraft ? $0.editDraft(row.id) : $0.createDraft(kind, to: row.id) }
+    }
+
+    /// Reply to a message that is not necessarily open.
+    func reply(_ kind: ReplyKind, to id: MessageID) {
+        openComposer { try await $0.createDraft(kind, to: id) }
+    }
+
+    /// Edit a draft that is not necessarily open.
+    func editDraft(_ id: MessageID) {
+        openComposer { try await $0.editDraft(id) }
+    }
+
+    /// Written by the user, from any of their addresses.
+    func isOwn(_ address: EmailAddress?) -> Bool {
+        guard let key = address?.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return key == email.lowercased() || messageList.inbox.aliases.contains(key)
+    }
+
+    func openLocalDraft(_ id: DraftID) {
+        openComposer { try await $0.openDraft(id); return id }
+    }
+
+    /// What to ask before an action on a message that is not on the server yet. The answer is final.
+    enum DraftQuestion: Equatable {
+        case sendAgain(DraftID), discard(DraftID)
+    }
+    var draftQuestion: DraftQuestion?
+
+    /// Sends a message that may have been sent already. The user has agreed that the recipient may get it twice.
+    func sendAgain(_ id: DraftID) {
+        savingProblems[id] = nil
+        resolveDraft {
+            let deadline = try await $0.engine.sendAgain(id)
+            $0.toast = .queued(id)
+            $0.hideToast(after: max(deadline.timeIntervalSinceNow, 0) + 1.5)
+        }
+    }
+
+    /// Messages being marked as sent: the server may have to save the whole message to Sent first.
+    private(set) var savingToSent: Set<DraftID> = []
+    /// Why the last attempt to do that failed. The message stays where it was.
+    private(set) var savingProblems: [DraftID: String] = [:]
+
+    /// The user knows that the message did go out.
+    func markAsSent(_ id: DraftID) {
+        guard !isClosed, savingToSent.insert(id).inserted else { return }
+        savingProblems[id] = nil
+        Task {
+            defer { savingToSent.remove(id) }
+            do {
+                if try await !engine.markAsSent(id) { showNotice("This message is no longer waiting for your decision.") }
+            } catch is CancellationError {
+                return
+            } catch {
+                savingProblems[id] = ErrorText.describe(error)
+            }
+        }
+    }
+
+    func discardLocalDraft(_ id: DraftID) {
+        resolveDraft { try await $0.engine.discardDraft(id) }
+    }
+
+    private func resolveDraft(_ action: @escaping @MainActor (MailSession) async throws -> Void) {
+        guard !isClosed else { return }
+        Task {
+            do { try await action(self) } catch { showNotice(ErrorText.describe(error)) }
+        }
+    }
+
+    func undoSend(_ id: DraftID) {
+        toast = nil
+        Task {
+            do {
+                if try await engine.undoSend(id) {
+                    try await composers.open(id)
+                } else {
+                    showNotice("It’s too late to undo: the message is already being sent.")
+                }
+            } catch {
+                showNotice(ErrorText.describe(error))
+            }
+        }
+    }
+
+    private func openComposer(_ make: @escaping @Sendable (SyncEngine) async throws -> DraftID) {
+        guard !isClosed else { return }
+        let engine = self.engine
+        Task {
+            do {
+                let id = try await make(engine)
+                guard !isClosed else { return }
+                try await composers.open(id)
+            } catch {
+                showNotice("Couldn’t open the message. \(ErrorText.describe(error))")
+            }
+        }
+    }
+
+    /// What to show above the list: unsent messages always, the rest in the drafts folder.
+    var visibleLocalDrafts: [DraftItem] {
+        localDrafts.filter { draft in
+            guard !draft.isOpen else { return false }
+            if case .failed = draft.state { return true }
+            return selectedMailboxRole == .drafts
+        }
+    }
+
+    /// How many messages are waiting to be sent.
+    var outgoingCount: Int {
+        localDrafts.count { [.sending, .checking].contains($0.state) || { if case .queued = $0 { true } else { false } }($0.state) }
+    }
+
+    private func updateToast() {
+        guard case let .queued(id) = toast else { return }
+        let draft = localDrafts.first { $0.id == id }
+        switch draft?.state {
+        case nil:
+            // The row is gone: the message was sent.
+            toast = .sent
+            hideToast(after: 3)
+        case let .queued(at):
+            // The time is up but the message was not sent (no network): from now on the status line tells about
+            // it.
+            hideToast(after: max(at.timeIntervalSinceNow, 0) + 1.5)
+        case .sending: break
+        case .checking, .failed, .editing: toast = nil
+        }
+    }
+
+    private func hideToast(after seconds: Double) {
+        toastTask?.cancel()
+        toastTask = Task {
+            try? await Task.sleep(for: .seconds(seconds))
+            if !Task.isCancelled { toast = nil }
+        }
+    }
+
+    // MARK: - Smart Inbox
+
+    /// nil gives the decision back to the rules.
+    func setImportant(_ id: MessageID, _ isImportant: Bool?) {
+        messageList.reveal(important: isImportant == true)
+        // Giving the decision back means every decision in the conversation.
+        let ids = isImportant == nil ? messageList.conversation(of: id)?.messages.map(\.id) ?? [id] : [id]
+        savePreference { store in for id in ids { try await store.setImportance(isImportant, of: id) } }
+    }
+
+    func setVIP(_ address: EmailAddress, _ isVIP: Bool) {
+        if isVIP { messageList.reveal(important: true) }
+        let account = accountID
+        savePreference { try await $0.setVIP(address.email, isVIP, account: account) }
+    }
+
+    func setInboxMode(_ mode: InboxState.Mode) {
+        let account = accountID
+        savePreference { try await $0.setInboxMode(mode, account: account) }
+    }
+
+    func isVIP(_ address: EmailAddress) -> Bool {
+        messageList.inbox.vips.contains(address.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+
+    /// Any of the user's addresses, not only the mailbox address.
+    func isOwn(_ address: EmailAddress) -> Bool {
+        let key = address.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return key == email.lowercased() || messageList.inbox.aliases.contains(key)
+    }
+
+    private func savePreference(_ write: @escaping @Sendable (Store) async throws -> Void) {
+        guard !isClosed else { return }
+        let store = self.store
+        Task {
+            do { try await write(store) } catch { showNotice(ErrorText.describe(error)) }
+        }
+    }
+
+    // MARK: - Message actions
+    // A row of the list is a conversation, so they apply to all its messages there.
+
+    /// Flags the message, or removes every flag in the conversation.
+    func toggleFlagged(_ id: MessageID) {
+        let flagged = conversationRows(of: id).filter(\.isFlagged).map(\.id)
+        perform(.setFlagged(flagged.isEmpty ? [id] : flagged, flagged.isEmpty))
+    }
+
+    /// Marks the whole conversation read, or only this message unread.
+    func toggleRead(_ id: MessageID) {
+        let unread = conversationRows(of: id).filter { !$0.isRead }.map(\.id)
+        perform(.setRead(unread.isEmpty ? [id] : unread, !unread.isEmpty))
+    }
+
+    func setRead(_ ids: [MessageID], _ isRead: Bool) {
+        perform(.setRead(ids, isRead))
+    }
+
+    /// Remove from Inbox. If the message is open, the selection moves to its neighbour.
+    func archive(_ ids: [MessageID]) {
+        let ids = wholeConversations(ids)
+        // With labels, archiving removes the message only from Inbox: in another list it stays in place, and so
+        // does the selection.
+        let leavesList = !search.isActive && (capabilities.containerKind == .folders || selectedMailboxRole == .inbox)
+        if leavesList { moveSelection(awayFrom: ids) }
+        perform(.archive(ids))
+    }
+
+    func trash(_ ids: [MessageID]) {
+        let ids = wholeConversations(ids)
+        moveSelection(awayFrom: ids)
+        perform(.trash(ids))
+    }
+
+    func move(_ ids: [MessageID], to mailbox: MailboxID) {
+        let ids = wholeConversations(ids)
+        moveSelection(awayFrom: ids)
+        perform(.move(ids, to: mailbox))
+    }
+
+    /// An action on the selected message (shortcuts, menu).
+    func archiveSelected() { if let id = selectedMessageID { archive([id]) } }
+    func trashSelected() { if let id = selectedMessageID { trash([id]) } }
+    func toggleFlaggedSelected() { if let id = selectedMessageID { toggleFlagged(id) } }
+    func toggleReadSelected() { if let id = selectedMessageID { toggleRead(id) } }
+
+    /// Hands the intent to the engine: the database changes at once, the action goes to the server from the
+    /// queue (later if there is no network).
+    func perform(_ intent: ZestEngine.MailIntent) {
+        guard !isClosed else { return }
+        let engine = self.engine
+        Task {
+            do {
+                try await engine.perform(intent)
+            } catch is CancellationError {
+                return
+            } catch {
+                showNotice(ErrorText.describe(error))
+            }
+        }
+    }
+
+    /// The message is about to leave the list: select the one after it (or the previous one if it is the last).
+    private func moveSelection(awayFrom ids: [MessageID]) {
+        guard let current = selectedMessageID, ids.contains(current) else { return }
+        // Selecting marks as read, and nobody sees the neighbour while another mailbox is on the screen.
+        guard isActive else {
+            selectedMessageID = nil
+            return
+        }
+        let order = displayOrder
+        guard let index = order.firstIndex(of: shownID(of: current)) else {
+            selectedMessageID = nil
+            return
+        }
+        let leaving = Set(ids)
+        let next = order[(index + 1)...].first { !leaving.contains($0) }
+            ?? order[..<index].last { !leaving.contains($0) }
+        selectedMessageID = next
+    }
+
+    private static func failureText(_ item: ActionItem) -> String {
+        let what = switch item.action {
+        case .setRead(true): "mark as read"
+        case .setRead(false): "mark as unread"
+        case .setFlagged(true): "flag"
+        case .setFlagged(false): "unflag"
+        case .archive: "archive"
+        case .trash: "move to Trash"
+        case .move: "move"
+        case .addLabel: "label"
+        case .removeLabel: "remove the label from"
+        }
+        let subject = item.messageSubject.isEmpty ? "the message" : "“\(item.messageSubject)”"
+        let reason = item.failure?.message ?? ""
+        return "Couldn’t \(what) \(subject). \(reason)"
+    }
+
+    func showNotice(_ text: String) {
+        notice = text
+        noticeTask?.cancel()
+        // In a mailbox that is not on the screen the message waits for the user to come back.
+        if isActive { hideNoticeLater() }
+    }
+
+    private func hideNoticeLater() {
+        noticeTask?.cancel()
+        noticeTask = Task {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            notice = nil
+        }
+    }
+
+    // MARK: - System
+
+    /// The Mac woke up or the network came back: a reason to check with the server without waiting for the poll.
+    func networkBecameAvailable() {
+        let engine = self.engine
+        Task { await engine.networkBecameAvailable() }
+    }
+
+    /// The mailbox is in front of the user: the summary of its new messages has done its job.
+    func wasLookedAt() { notifier.removeSummary() }
+
+    /// The mailbox is being signed out of. Call after `shutdown()`.
+    func removeNotifications() async { await notifier.removeAll() }
+
+    /// A key press in some window of the app. The keys act on the mailbox in the main window only.
+    func handleKey(_ event: NSEvent) -> Bool {
+        guard let window = event.window, window.isKeyWindow, window.isMailWindow else { return false }
+        return handleKey(event, in: window)
+    }
+
+    func handleKey(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard !isClosed, window.attachedSheet == nil else { return false }
+        // ⌫ in an empty search field removes the person filter. The field itself does not report this key.
+        if event.keyCode == 51, search.isFieldFocused, search.query.isEmpty, search.person != nil {
+            search.removePerson()
+            return true
+        }
+        guard !(window.firstResponder is NSText) else { return false }
+        let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        switch (event.keyCode, modifiers) {
+        case (38, []): selectAdjacentMessage(1)            // J
+        case (40, []): selectAdjacentMessage(-1)           // K
+        case (14, []) where !event.isARepeat: archiveSelected()        // E
+        case (1, []) where !event.isARepeat: toggleFlaggedSelected()   // S
+        case (32, []) where !event.isARepeat: toggleReadSelected()     // U
+        case (8, []) where !event.isARepeat: compose()                 // C
+        case (15, []) where !event.isARepeat: reply(.reply)            // R
+        case (0, []) where !event.isARepeat: reply(.replyAll)          // A
+        case (3, []) where !event.isARepeat: reply(.forward)           // F
+        case (4, .shift) where !event.isARepeat && hubspot?.isOffered == true: hubspot?.toggle()  // ⇧H
+        case (20, .shift) where !event.isARepeat,                      // #
+             (51, []) where !event.isARepeat,                          // ⌫
+             (117, []) where !event.isARepeat:                         // ⌦
+            trashSelected()
+        default: return false
+        }
+        return true
+    }
+
+    // MARK: - Termination
+
+    /// Before quitting: save open messages and let outgoing ones go, but no longer than `timeout`. What did not
+    /// make it will go at the next launch.
+    func finishOutgoing(timeout: Duration) async {
+        await composers.closeAll()
+        let engine = self.engine
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask { try? await engine.flushDrafts() }
+            group.addTask { try? await Task.sleep(for: timeout) }
+            await group.next()
+            group.cancelAll()
+        }
+    }
+
+    /// Stop the session's observations. `shutdown()` stops the engine.
+    func close() {
+        guard !isClosed else { return }
+        isClosed = true
+        for task in tasks { task.cancel() }
+        tasks = []
+        noticeTask?.cancel()
+        toastTask?.cancel()
+        notifier.stop()
+        sidebar.cancel()
+        messageList.cancel()
+        reader.cancel()
+        conversation.cancel()
+        search.cancel()
+        directory.cancel()
+        hubspot?.cancel()
+    }
+
+    /// A complete stop: after returning, the engine touches neither the server nor the database. Open messages
+    /// are saved to drafts.
+    func shutdown() async {
+        await composers.closeAll()
+        close()
+        await engine.stop()
+    }
+}
+
+extension NSWindow {
+    /// The window with the columns. In the others (a message being written, the settings, a sheet) letters are not
+    /// commands.
+    var isMailWindow: Bool { identifier?.rawValue.hasPrefix("main") == true && sheetParent == nil }
+}

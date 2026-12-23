@@ -1,0 +1,18 @@
+// Common settings of the ZestMail app. No secrets here: they come from native/Local.xcconfig (in .gitignore),
+// the sample is native/Local.xcconfig.example.
+
+GOOGLE_CLIENT_ID =
+GOOGLE_CLIENT_SECRET =
+GOOGLE_REDIRECT_PORT =
+GOOGLE_REDIRECT_PATH =
+HUBSPOT_CLIENT_ID =
+HUBSPOT_CLIENT_SECRET =
+
+// "Sign to Run Locally": an ad-hoc signature without a developer team. macOS takes every new build for another
+// app and asks for the Keychain again. Local.xcconfig can set a team instead.
+CODE_SIGN_STYLE = Manual
+CODE_SIGN_IDENTITY = -
+DEVELOPMENT_TEAM =
+
+// An optional include: the build works without Local.xcconfig too. The path is relative to this file.
+#include? "../../Local.xcconfig"

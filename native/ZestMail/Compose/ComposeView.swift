@@ -1,0 +1,254 @@
+import SwiftUI
+import ZestStore
+
+struct ComposeActions {
+    var send: () -> Void
+    var attach: () -> Void
+    var discard: () -> Void
+    var titleChanged: (String) -> Void
+}
+
+/// The content of the compose window: recipients, subject, attachments, text and the action bar at the bottom.
+struct ComposeView: View {
+    @Bindable var model: ComposeModel
+    let actions: ComposeActions
+    @State private var isTargeted = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            row("From") {
+                Text(model.from.text)
+                    .font(Theme.Font.body)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .textSelection(.enabled)
+                Spacer(minLength: 0)
+            }
+            row("To") {
+                RecipientField(addresses: $model.to, label: "To", suggest: model.suggest)
+                if !model.showsCopies {
+                    Button("Cc Bcc") { model.showsCopies = true }
+                        .buttonStyle(.plain)
+                        .font(Theme.Font.smallMedium)
+                        .foregroundStyle(Theme.Palette.textTertiary)
+                        .help("Show Cc and Bcc")
+                }
+            }
+            if model.showsCopies {
+                row("Cc") { RecipientField(addresses: $model.cc, label: "Cc", suggest: model.suggest) }
+                row("Bcc") { RecipientField(addresses: $model.bcc, label: "Bcc", suggest: model.suggest) }
+            }
+            row("Subject") {
+                TextField("Subject", text: $model.subject, prompt: Text(""))
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .font(Theme.Font.bodyMedium)
+                    .foregroundStyle(Theme.Palette.textPrimary)
+                    .onKeyPress(.tab) {
+                        model.editor.focus()
+                        return .handled
+                    }
+            }
+            if !model.attachments.isEmpty { attachments }
+            EditorView(controller: model.editor)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let problem = model.problem { problemBar(problem) }
+            Hairline()
+            toolbar
+        }
+        .background(Theme.Palette.card)
+        .overlay {
+            if isTargeted { Rectangle().strokeBorder(Theme.Palette.accent, lineWidth: 2).allowsHitTesting(false) }
+        }
+        .dropDestination(for: URL.self) { urls, _ in
+            let files = urls.filter(\.isFileURL)
+            model.attach(files)
+            return !files.isEmpty
+        } isTargeted: { isTargeted = $0 }
+        .onChange(of: model.title) { _, title in actions.titleChanged(title) }
+        .disabled(model.isSending)
+    }
+
+    private func row(_ label: String, @ViewBuilder content: () -> some View) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+            Text(label)
+                .font(Theme.Font.small)
+                .foregroundStyle(Theme.Palette.textTertiary)
+                .frame(width: 48, alignment: .leading)
+            content()
+        }
+        .padding(.horizontal, Theme.Space.xl)
+        .padding(.vertical, 8)
+        .frame(minHeight: 38)
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+
+    private var attachments: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 6) {
+                ForEach(model.attachments) { file in
+                    HStack(spacing: 6) {
+                        Image(systemName: "paperclip")
+                            .font(Theme.Font.smallIcon)
+                            .foregroundStyle(Theme.Palette.textTertiary)
+                        Text(file.filename).foregroundStyle(Theme.Palette.textPrimary)
+                            .lineLimit(1).truncationMode(.middle).frame(maxWidth: 200)
+                        Text(MailFormat.byteCount(file.size)).foregroundStyle(Theme.Palette.textTertiary)
+                        Button { model.removeAttachment(file) } label: {
+                            Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(Theme.Palette.textSecondary).contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove \(file.filename)")
+                        .accessibilityLabel("Remove \(file.filename)")
+                    }
+                    .font(Theme.Font.smallMedium)
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .background(Capsule().fill(Theme.Palette.field))
+                }
+            }
+            .padding(.horizontal, Theme.Space.xl)
+            .padding(.vertical, Theme.Space.s)
+        }
+        .scrollIndicators(.never)
+        .fixedSize(horizontal: false, vertical: true)
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+
+    private func problemBar(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.Palette.flag)
+            Text(text).foregroundStyle(Theme.Palette.textPrimary)
+            Spacer(minLength: 0)
+        }
+        .font(Theme.Font.small)
+        .padding(.horizontal, Theme.Space.xl)
+        .padding(.vertical, Theme.Space.s)
+        .background(Theme.Palette.sectionBar)
+        .overlay(alignment: .top) { Hairline() }
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: Theme.Space.xs) {
+            Button(action: actions.send) {
+                Label(model.isSending ? "Sending…" : "Send", systemImage: "paperplane.fill")
+            }
+            .buttonStyle(ZestButtonStyle())
+            .help(ActionHint.text("Send", key: "⌘⏎"))
+            Spacer().frame(width: Theme.Space.s)
+            tool("bold", "Bold", "⌘B", model.format.bold, .toggleBold)
+            tool("italic", "Italic", "⌘I", model.format.italic, .toggleItalic)
+            tool("underline", "Underline", "⌘U", model.format.underline, .toggleUnderline)
+            tool("list.bullet", "Bulleted List", nil, model.format.bulletList, .toggleBulletList)
+            tool("list.number", "Numbered List", nil, model.format.orderedList, .toggleOrderedList)
+            tool("text.quote", "Quote", nil, model.format.blockquote, .toggleBlockquote)
+            LinkButton(current: model.format.link) { model.editor.setLink($0) }
+            Spacer(minLength: 0)
+            ComposeToolButton(systemImage: "paperclip", help: "Attach Files", action: actions.attach)
+            ComposeToolButton(systemImage: "trash", help: "Discard Draft", action: actions.discard)
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .frame(height: 48)
+    }
+
+    private func tool(_ icon: String, _ title: String, _ key: String?, _ isOn: Bool, _ command: EditorController.Command) -> some View {
+        ComposeToolButton(systemImage: icon, help: ActionHint.text(title, key: key), isOn: isOn) { model.editor.run(command) }
+    }
+}
+
+/// A flat icon button of the compose toolbar: no border, a fill on hover and while the format is on.
+private struct ComposeToolButton: View {
+    let systemImage: String
+    let help: String
+    var isOn = false
+    let action: () -> Void
+
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemImage)
+                .font(Theme.Font.icon)
+                .foregroundStyle(isOn ? Theme.Palette.accent : Theme.Palette.textSecondary)
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7).fill(background))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private var background: Color {
+        if isHovered && isEnabled { return isOn ? Theme.Palette.pressed : Theme.Palette.hover }
+        return isOn ? Theme.Palette.hover : .clear
+    }
+}
+
+/// The primary action: a lime fill with dark text (Send, Sign In, Add Account). Lime is never a text colour.
+struct ZestButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Face(configuration: configuration)
+    }
+
+    private struct Face: View {
+        let configuration: ButtonStyleConfiguration
+        @Environment(\.isEnabled) private var isEnabled
+        @State private var isHovered = false
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.Palette.onZest)
+                .padding(.horizontal, 14)
+                .frame(height: 30)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+                    .fill(isHovered && isEnabled ? Theme.Palette.zestHover : Theme.Palette.zest)
+                    .opacity(configuration.isPressed ? 0.82 : 1))
+                .contentShape(Rectangle())
+                .onHover { isHovered = $0 }
+        }
+    }
+}
+
+private struct LinkButton: View {
+    let current: String
+    let apply: (String) -> Void
+    @State private var isOpen = false
+    @State private var url = ""
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        ComposeToolButton(systemImage: "link", help: "Link", isOn: !current.isEmpty) {
+            url = current
+            isOpen = true
+        }
+        .popover(isPresented: $isOpen, arrowEdge: .top) {
+            HStack(spacing: Theme.Space.s) {
+                TextField("Address", text: $url, prompt: Text("example.com").foregroundStyle(Theme.Palette.textTertiary))
+                    .textFieldStyle(.plain)
+                    .font(Theme.Font.body)
+                    .foregroundStyle(Theme.Palette.textPrimary)
+                    .focused($isFocused)
+                    .padding(.horizontal, 10)
+                    .frame(width: 240, height: 30)
+                    .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.field))
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+                        .strokeBorder(isFocused ? Theme.Palette.accent : .clear, lineWidth: 1.5))
+                    .onSubmit(done)
+                Button(url.isEmpty && !current.isEmpty ? "Remove" : "Apply", action: done)
+                    .buttonStyle(ZestButtonStyle())
+            }
+            .padding(Theme.Space.m)
+            .background(Theme.Palette.control)
+        }
+    }
+
+    private func done() {
+        isOpen = false
+        let value = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !value.isEmpty || !current.isEmpty { apply(value) }
+    }
+}

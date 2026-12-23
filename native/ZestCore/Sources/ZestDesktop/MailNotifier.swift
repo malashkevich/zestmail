@@ -1,0 +1,117 @@
+import Foundation
+import ZestCore
+import ZestStore
+
+/// The system's notifications. The app implements it with UserNotifications; the demo mailbox and tests use
+/// `FakeNotificationCenter`.
+@MainActor
+public protocol NotificationCenterClient: AnyObject {
+    /// Asks the user once; afterwards does nothing.
+    func requestPermission() async
+    /// Shows the notification. One with the same identifier is replaced.
+    func post(_ notification: MailNotification) async
+    /// Identifiers of the notifications still in Notification Center.
+    func delivered() async -> [String]
+    func remove(_ identifiers: [String])
+    func removeAll()
+}
+
+/// Turns new mail into notifications and takes them back once the message has been read or has left Inbox, here
+/// or on another device.
+@MainActor
+public final class MailNotifier {
+    private let store: Store
+    private let account: AccountID
+    private let center: any NotificationCenterClient
+    private var tasks: [Task<Void, Never>] = []
+
+    public init(store: Store, account: AccountID, center: any NotificationCenterClient) {
+        self.store = store
+        self.account = account
+        self.center = center
+    }
+
+    /// - Parameter newMail: `SyncEngine.newMail()`, subscribed before the engine starts.
+    public func start(newMail: AsyncStream<[MessageID]>) {
+        guard tasks.isEmpty else { return }
+        let unread = store.unreadInInbox(of: account)
+        tasks = [
+            Task { [weak self, center] in
+                await center.requestPermission()
+                for await ids in newMail {
+                    guard let self, !Task.isCancelled else { return }
+                    await self.announce(ids)
+                }
+            },
+            Task { [weak self] in
+                do {
+                    for try await ids in unread.values {
+                        guard let self, !Task.isCancelled else { return }
+                        await self.withdraw(keeping: ids)
+                    }
+                } catch {}
+            },
+        ]
+    }
+
+    /// Stops the work. What has been shown stays: it can still be clicked after the next launch.
+    public func stop() {
+        for task in tasks { task.cancel() }
+        tasks = []
+    }
+
+    /// The user is looking at the app: the summary has done its job.
+    public func removeSummary() {
+        center.remove([NotificationTarget.inbox(account).identifier])
+    }
+
+    /// The mailbox is being disconnected: takes back all its notifications. Those of other mailboxes stay. Call after
+    /// `stop()`.
+    public func removeAll() async {
+        let own = await center.delivered().filter { NotificationTarget(identifier: $0)?.account == account }
+        if !own.isEmpty { center.remove(own) }
+    }
+
+    private func announce(_ ids: [MessageID]) async {
+        guard let rows = try? await store.rows(ids).fetch() else { return }
+        for notification in MailNotification.make(for: rows, account: account) {
+            guard !Task.isCancelled else { return }
+            await center.post(notification)
+        }
+        // A message may have been read while its notification was on the way.
+        if let unread = try? await store.unreadInInbox(of: account).fetch() { await withdraw(keeping: unread) }
+    }
+
+    private func withdraw(keeping unread: Set<MessageID>) async {
+        let stale = await center.delivered().filter { identifier in
+            guard let target = NotificationTarget(identifier: identifier), target.account == account else { return false }
+            return switch target {
+            case let .message(_, id): !unread.contains(id)
+            case .inbox: unread.isEmpty
+            }
+        }
+        if !stale.isEmpty, !Task.isCancelled { center.remove(stale) }
+    }
+}
+
+/// Notifications in memory: the demo mailbox must not disturb the user.
+@MainActor
+public final class FakeNotificationCenter: NotificationCenterClient {
+    /// Everything that was ever shown, in order.
+    public private(set) var posted: [MailNotification] = []
+    /// What is in Notification Center now.
+    public private(set) var visible: [MailNotification] = []
+    public private(set) var permissionRequests = 0
+
+    public init() {}
+
+    public func requestPermission() async { permissionRequests += 1 }
+    public func post(_ notification: MailNotification) async {
+        posted.append(notification)
+        visible.removeAll { $0.target == notification.target }
+        visible.append(notification)
+    }
+    public func delivered() async -> [String] { visible.map(\.target.identifier) }
+    public func remove(_ identifiers: [String]) { visible.removeAll { identifiers.contains($0.target.identifier) } }
+    public func removeAll() { visible = [] }
+}

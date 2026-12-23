@@ -1,0 +1,974 @@
+import AppKit
+import ZestCore
+import ZestEngine
+import ZestMime
+import ZestStore
+import SwiftUI
+
+/// The reader: one flat sheet. A row of flat buttons at the top, the subject with its chips and the message
+/// below, a floating reply dock at the bottom.
+struct ReaderView: View {
+    let session: MailSession
+    @Environment(\.colorScheme) private var colorScheme
+
+    @AppStorage("layout.crmWidth") private var crmWidth = Theme.Layout.crmDefaultWidth
+
+    private var reader: ReaderModel { session.reader }
+
+    /// The cards that show whether they are in HubSpot; nil when the panel is hidden or not connected. The message in
+    /// the panel is asked about by the panel.
+    private var conversationToCheck: [ConversationMessage]? {
+        guard let hubspot = session.hubspot, hubspot.isPanelShown, hubspot.status?.isReady == true,
+              session.conversation.isConversation else { return nil }
+        let inPanel = session.conversation.focusedID ?? session.conversation.openID
+        return session.conversation.messages.filter { $0.id != inPanel }
+    }
+
+    var body: some View {
+        GeometryReader { geometry in
+            HStack(spacing: 0) {
+                VStack(spacing: 0) {
+                    ReaderToolbar(session: session, header: reader.header)
+                    Hairline()
+                    content
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(maxWidth: .infinity)
+                if let hubspot = session.hubspot, hubspot.isPanelShown {
+                    // The message keeps its minimum width, the panel takes what is left.
+                    let room = geometry.size.width - Theme.Layout.readerMinWidth - 1
+                    let range = Theme.Layout.crmWidth.lowerBound...max(Theme.Layout.crmWidth.lowerBound, min(room, Theme.Layout.crmWidth.upperBound))
+                    ColumnResizer(width: $crmWidth, range: range, isTrailing: true)
+                    // A click on a card's HubSpot badge brings that message here.
+                    let shown = session.conversation.focusedID.flatMap(session.conversation.reader(for:)) ?? reader
+                    HubspotPanel(session: session, hubspot: hubspot, header: shown.header, content: shown.content)
+                        .frame(width: min(max(crmWidth, range.lowerBound), range.upperBound))
+                }
+            }
+            .onChange(of: geometry.size.width, initial: true) { _, width in
+                session.hubspot?.missingWidth = max(0, Theme.Layout.readerMinWidth + 1 + Theme.Layout.crmWidth.lowerBound - width)
+            }
+        }
+        .background(Theme.Palette.desk)
+        .environment(\.mailSession, session)
+        .onChange(of: colorScheme, initial: true) { _, scheme in
+            reader.darkMode = scheme == .dark
+            session.conversation.darkMode = scheme == .dark
+        }
+        .onChange(of: conversationToCheck, initial: true) { _, messages in session.hubspot?.check(messages ?? []) }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch reader.state {
+        case .empty:
+            StateMessage(systemImage: "envelope", title: "No Message Selected",
+                         message: "Choose a message from the list. Use ↑ and ↓ to move between messages.")
+        case let .loading(header):
+            // The same view branch as for a loaded message: the sheet and the web view survive a change of
+            // message, so there is no "spinner → empty → text" flicker.
+            activeMessage(header: header, content: nil)
+        case let .failed(header?, problem):
+            MessageScroll(session: session, header: header, mailboxes: mailboxes(for: header)) {
+                MessageCard(header: header) {
+                    problemMessage(problem)
+                        .frame(height: 220)
+                }
+            }
+        case let .failed(nil, problem):
+            problemMessage(problem)
+        case let .loaded(header, content):
+            activeMessage(header: header, content: content)
+        }
+    }
+
+    private func activeMessage(header: ReaderModel.Header, content: ReaderModel.Content?) -> some View {
+        ActiveMessage(session: session, header: header, content: content, mailboxes: mailboxes(for: header))
+    }
+
+    private func problemMessage(_ problem: ReaderModel.Problem) -> some View {
+        MessageProblem(problem: problem) { reader.retry() }
+    }
+
+    /// The message's containers for the chips under the subject. "All Mail" and "Flagged" are not
+    /// shown: the first contains almost everything, and the flag in the header tells about the second.
+    private func mailboxes(for header: ReaderModel.Header) -> [MailboxNode] {
+        header.mailboxIDs.compactMap(session.sidebar.node(for:))
+            .filter { $0.role != .all && $0.role != .flagged }
+            // The set is unordered: system ones first, then alphabetically.
+            .sorted { a, b in
+                if (a.role == nil) != (b.role == nil) { return a.role != nil }
+                return a.title.localizedStandardCompare(b.title) == .orderedAscending
+            }
+    }
+}
+
+/// Why a message is not shown, with "Try Again".
+struct MessageProblem: View {
+    let problem: ReaderModel.Problem
+    let retry: () -> Void
+
+    var body: some View {
+        let (icon, title, message) = switch problem {
+        case .offline:
+            ("wifi.slash", "Message Not Downloaded",
+             "This message isn’t downloaded yet, and you’re offline. Connect to the internet and try again.")
+        case .damaged:
+            ("exclamationmark.triangle", "Damaged Message", "This message is damaged and can’t be displayed.")
+        case let .database(text), let .other(text):
+            ("exclamationmark.triangle", "Couldn’t Open Message", text)
+        }
+        return StateMessage(systemImage: icon, title: title, message: message, actionTitle: "Try Again", action: retry)
+    }
+}
+
+// MARK: - Metrics
+
+/// Sizes of the reader that Theme has no tokens for.
+enum ReaderMetrics {
+    /// The widest the message column and the reply dock get.
+    static let columnWidth: CGFloat = 700
+    /// A flat toolbar button.
+    static let tool: CGFloat = 30
+    static let toolRadius: CGFloat = 7
+    static let avatar: CGFloat = 36
+    /// The horizontal padding the mail renderer puts inside the web view (DocumentBuilder: `padding: 16px 20px`).
+    static let webInset: CGFloat = 20
+    static let topAnchor = "reader-top", openAnchor = "reader-open"
+}
+
+// MARK: - Action bar
+
+private struct ReaderToolbar: View {
+    let session: MailSession
+    let header: ReaderModel.Header?
+
+    var body: some View {
+        let hasMessage = header != nil
+        // The buttons act on the whole conversation.
+        let row = header.map { session.listedRow($0.row) }
+        let isFlagged = row?.isFlagged == true
+        let isUnread = row?.isRead == false
+        HStack(spacing: Theme.Space.xxs) {
+            ToolButton(systemImage: "xmark", help: ActionHint.text("Close", key: "Esc"),
+                       isEnabled: hasMessage) { session.closeMessage() }
+                .keyboardShortcut(.cancelAction)
+            ToolSplit()
+            ToolButton(systemImage: "archivebox", help: ActionHint.text("Archive", key: "E"),
+                       isEnabled: hasMessage) {
+                act { session.archive([$0]) }
+            }
+            .keyboardShortcut("e", modifiers: [])
+            ToolButton(systemImage: "trash", help: ActionHint.text("Move to Trash", key: "#"),
+                       isEnabled: hasMessage) {
+                act { session.trash([$0]) }
+            }
+            .keyboardShortcut("#", modifiers: [])
+            ToolSplit()
+            ToolButton(systemImage: isFlagged ? "flag.fill" : "flag",
+                       help: ActionHint.text(isFlagged ? "Unflag" : "Flag", key: "S"),
+                       isEnabled: hasMessage, isActive: isFlagged, activeTint: Theme.Palette.flag) {
+                act { session.toggleFlagged($0) }
+            }
+            .keyboardShortcut("s", modifiers: [])
+            ToolButton(systemImage: isUnread ? "envelope.open" : "envelope.badge",
+                       help: ActionHint.text(isUnread ? "Mark as Read" : "Mark as Unread", key: "U"),
+                       isEnabled: hasMessage) {
+                act { session.toggleRead($0) }
+            }
+            .keyboardShortcut("u", modifiers: [])
+            unavailable("clock", "Snooze", key: "H")
+            unavailable("folder", "Move to…", key: "V")
+            MoreMenu(session: session, reader: session.reader)
+            Spacer(minLength: 0)
+            // The open panel has its own button to close it, in the same corner of the window.
+            if let hubspot = session.hubspot, hubspot.isOffered, !hubspot.isPanelShown {
+                ToolButton(systemImage: HubspotModel.icon, help: ActionHint.text("Show HubSpot", key: "⇧H"),
+                           tint: Theme.Palette.textTertiary) { hubspot.toggle() }
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: Theme.Layout.headerHeight)
+        .background(WindowDragArea())
+    }
+
+    /// Take the message from the model at the moment of the press, not from `header`: `keyboardShortcut` may
+    /// keep a closure from the previous state of the view, and the E key would archive the previous message.
+    /// The keys are plain letters: typed in a text field (search), they are not a command.
+    private func act(_ action: (MessageID) -> Void) {
+        let isTyping = NSApp.currentEvent?.type == .keyDown && NSApp.keyWindow?.firstResponder is NSText
+        if let id = session.reader.currentRow?.id, !isTyping { action(id) }
+    }
+
+    private func unavailable(_ icon: String, _ title: String, key: String?) -> some View {
+        ToolButton(systemImage: icon, help: ActionHint.text(title, key: key, available: false),
+                   isEnabled: false) {}
+    }
+}
+
+/// A flat toolbar button: no circle and no border, a hover fill only.
+private struct ToolButton: View {
+    let systemImage: String
+    let help: String
+    var isEnabled = true
+    /// The active state (the message is flagged): the icon has the `activeTint` color.
+    var isActive = false
+    var tint: Color = Theme.Palette.textSecondary
+    var activeTint: Color = Theme.Palette.accent
+    var size: CGFloat = ReaderMetrics.tool
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            ToolIcon(systemImage: systemImage, foreground: foreground, background: background, size: size)
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.4)
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(help)
+    }
+
+    private var foreground: Color {
+        if isActive { return activeTint }
+        return isHovered && isEnabled ? Theme.Palette.textPrimary : tint
+    }
+
+    private var background: Color {
+        isHovered && isEnabled ? Theme.Palette.hover : .clear
+    }
+}
+
+/// The face of a flat toolbar button, shared with the "…" menu.
+private struct ToolIcon: View {
+    let systemImage: String
+    let foreground: Color
+    let background: Color
+    var size: CGFloat = ReaderMetrics.tool
+
+    var body: some View {
+        Group {
+            // The HubSpot toggle shows the real mark, not a symbol.
+            if systemImage == HubspotModel.icon {
+                HubspotMark(size: 16)
+            } else {
+                Image(systemName: systemImage).font(Theme.Font.icon)
+            }
+        }
+            .foregroundStyle(foreground)
+            .frame(width: size, height: size)
+            .background(RoundedRectangle(cornerRadius: ReaderMetrics.toolRadius).fill(background))
+            .contentShape(Rectangle())
+    }
+}
+
+/// A thin divider between groups of toolbar buttons.
+private struct ToolSplit: View {
+    var body: some View {
+        Hairline(color: Theme.Palette.hairlineStrong, vertical: true)
+            .frame(height: 18)
+            .padding(.horizontal, Theme.Space.xs)
+    }
+}
+
+/// The "…" menu as the same kind of flat button.
+private struct MoreMenu: View {
+    let session: MailSession
+    @Bindable var reader: ReaderModel
+    @State private var isHovered = false
+
+    var body: some View {
+        let sender = reader.remoteImagesSender
+        let isEnabled = sender != nil
+        Menu {
+            Toggle("Always Show Images from \(sender ?? "This Sender")", isOn: $reader.alwaysShowsImagesFromSender)
+            if let row = reader.currentRow { PriorityMenu(session: session, row: row) }
+        } label: {
+            ToolIcon(systemImage: "ellipsis",
+                     foreground: isHovered && isEnabled ? Theme.Palette.textPrimary : Theme.Palette.textSecondary,
+                     background: isHovered && isEnabled ? Theme.Palette.hover : .clear)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .disabled(!isEnabled)
+        .opacity(isEnabled ? 1 : 0.4)
+        .onHover { isHovered = $0 }
+        .help("More")
+        .accessibilityLabel("More")
+    }
+}
+
+// MARK: - Message
+
+/// The scrollable column, centred and limited in width: the subject with its chips, then the message. In a
+/// conversation the column starts at the open message, so the subject stays above it.
+private struct MessageScroll<Card: View>: View {
+    let session: MailSession
+    let header: ReaderModel.Header
+    let mailboxes: [MailboxNode]
+    @ViewBuilder let card: () -> Card
+
+    var body: some View {
+        let conversation = session.conversation, isConversation = conversation.isConversation
+        VStack(spacing: 0) {
+            if isConversation {
+                SubjectBlock(header: header, mailboxes: mailboxes, isCompact: true)
+                    .modifier(MessageColumn())
+                    .frame(height: Theme.Layout.secondBarHeight)
+                Hairline()
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                        if !isConversation {
+                            SubjectBlock(header: header, mailboxes: mailboxes)
+                                .padding(.bottom, 14)
+                                // In line with the text inside the cards.
+                                .padding(.horizontal, Theme.Space.m)
+                        }
+                        if conversation.hiddenCount > 0 {
+                            EarlierButton(count: conversation.hiddenCount) { conversation.showEarlier() }
+                        }
+                        ConversationCards(session: session, messages: conversation.visibleEarlier)
+                        // Above the card, for some air between it and the edge.
+                        Color.clear.frame(height: 0).id(ReaderMetrics.openAnchor)
+                            .padding(.bottom, -Theme.Space.s)
+                        card()
+                        ConversationCards(session: session, messages: conversation.later)
+                    }
+                    .modifier(MessageColumn())
+                    .padding(.top, isConversation ? Theme.Space.m : Theme.Space.xxl)
+                    // Room for the floating reply dock.
+                    .padding(.bottom, 96)
+                    .id(ReaderMetrics.topAnchor)
+                    // The bodies come one by one and push the open message down.
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
+                        if conversation.isPinned { scroll(proxy) }
+                    }
+                }
+                .scrollContentBackground(.hidden)
+                .opacity(conversation.isSettled ? 1 : 0)
+                .onScrollPhaseChange { _, phase in
+                    if phase == .interacting || phase == .tracking { conversation.unpin() }
+                }
+                .onChange(of: header.id) { scroll(proxy) }
+            }
+        }
+        .background(Theme.Palette.desk)
+    }
+
+    private func scroll(_ proxy: ScrollViewProxy) {
+        proxy.scrollTo(session.conversation.earlier.isEmpty ? ReaderMetrics.topAnchor : ReaderMetrics.openAnchor, anchor: .top)
+    }
+}
+
+private struct MessageColumn: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .frame(maxWidth: ReaderMetrics.columnWidth)
+            .padding(.horizontal, Theme.Space.m)
+            .frame(maxWidth: .infinity)
+    }
+}
+
+/// The oldest messages of a long thread are one line, not a pile of cards.
+private struct EarlierButton: View {
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Label("Show \(count) earlier \(count == 1 ? "message" : "messages")", systemImage: "chevron.up")
+                .font(Theme.Font.smallMedium)
+                .foregroundStyle(Theme.Palette.textSecondary)
+                .frame(maxWidth: .infinity)
+                .frame(height: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// The open message, both while loading and when ready, among the other messages of its thread. The header is
+/// visible at once, the body appears when the web view has finished drawing exactly this message.
+private struct ActiveMessage: View {
+    let session: MailSession
+    let header: ReaderModel.Header
+    let content: ReaderModel.Content?
+    let mailboxes: [MailboxNode]
+
+    var body: some View {
+        MessageScroll(session: session, header: header, mailboxes: mailboxes) {
+            MessageCard(header: header) {
+                MessageBody(reader: session.reader, header: header, content: content)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            ReplyDock(isDraft: header.row.isDraft, firstName: Self.firstName(of: header.row.from.first))
+                .frame(maxWidth: ReaderMetrics.columnWidth)
+                .padding(.horizontal, Theme.Space.m)
+                .padding(.top, Theme.Space.xxl)
+                .padding(.bottom, 18)
+                .frame(maxWidth: .infinity)
+                // The text fades out under the dock instead of being cut by it.
+                .background(
+                    LinearGradient(stops: [.init(color: Theme.Palette.desk, location: 0.42),
+                                           .init(color: Theme.Palette.desk.opacity(0), location: 1)],
+                                   startPoint: .bottom, endPoint: .top)
+                        .allowsHitTesting(false))
+        }
+    }
+
+    /// The first word of the sender's name for "Reply to …"; nothing when there is only an address.
+    private static func firstName(of address: EmailAddress?) -> String? {
+        guard let address, address.name?.isEmpty == false else { return nil }
+        return address.displayName.split(separator: " ").first.map(String.init)
+    }
+}
+
+/// The content of a message: the notice about images, the text, the previous messages under a button, the attachments.
+struct MessageBody: View {
+    let reader: ReaderModel
+    let header: ReaderModel.Header
+    let content: ReaderModel.Content?
+
+    @Environment(\.mailSession) private var session
+
+    private var hasBlockedImages: Bool {
+        guard let content, !content.remoteImagesAllowed else { return false }
+        return content.rendered.blockedRemoteImages || reader.showsQuote && content.quote?.blockedRemoteImages == true
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if hasBlockedImages {
+                RemoteImagesBar(sender: reader.remoteImagesSender, showOnce: { reader.allowRemoteImages() },
+                                showAlways: { reader.alwaysShowsImagesFromSender = true })
+                    .padding(.top, Theme.Space.s)
+            }
+            MessagePage(id: header.id, rendered: content?.rendered, allowRemoteImages: content?.remoteImagesAllowed ?? false,
+                        placeholder: header.row.preview) { session?.conversation.wasDrawn(header.id) }
+            if let content, let quote = content.quote {
+                // The button stays where it was pressed: the history opens under it.
+                QuoteButton(isShown: reader.showsQuote) {
+                    session?.conversation.unpin()
+                    reader.showsQuote.toggle()
+                }
+                .padding(.bottom, Theme.Space.s)
+                if reader.showsQuote {
+                    MessagePage(id: header.id, rendered: quote, allowRemoteImages: content.remoteImagesAllowed)
+                        .overlay(alignment: .leading) {
+                            Rectangle().fill(Theme.Palette.hairlineStrong).frame(width: 2).offset(x: -Theme.Space.s)
+                        }
+                }
+            }
+            if let content, !content.attachments.isEmpty {
+                AttachmentStrip(attachments: content.attachments)
+                    .padding(.top, Theme.Space.s)
+            }
+        }
+    }
+}
+
+/// Prepared HTML as tall as its content.
+private struct MessagePage: View {
+    let id: MessageID
+    let rendered: RenderedMessage?
+    let allowRemoteImages: Bool
+    /// The beginning of the text, shown instead of it if the wait is noticeable.
+    var placeholder = ""
+    var onDrawn: () -> Void = {}
+
+    @State private var height: CGFloat?
+    /// The HTML the web view really shows now.
+    @State private var displayedHTML: String?
+    @State private var isWaiting = false
+
+    private var isReady: Bool { rendered != nil && displayedHTML == rendered?.html }
+    private var isOnPaper: Bool { rendered?.isOnPaper == true }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            MessageWebView(html: rendered?.html, allowRemoteImages: allowRemoteImages) { new, html in
+                if height.map({ abs(new - $0) >= 1 }) ?? true { height = new }
+                if displayedHTML != html { displayedHTML = html }
+                PageHeights.shared[id, html] = new
+                if html == rendered?.html { onDrawn() }
+            }
+            .opacity(isReady ? 1 : 0)
+            if !isReady && isWaiting {
+                Text(placeholder)
+                    .font(Theme.Font.body)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .padding(.horizontal, ReaderMetrics.webInset)
+                    .padding(.vertical, Theme.Space.l)
+            }
+        }
+        // Until the new message is drawn, keep the previous height, or the one it had last time: the sheet does not jump.
+        .frame(height: max(height ?? rendered.flatMap { PageHeights.shared[id, $0.html] } ?? 100, 40), alignment: .top)
+        // The renderer pads the text itself: shift the web view so that the text starts at the edge of the card's
+        // content. White paper in the dark theme is a sheet of its own inside the card.
+        .clipShape(RoundedRectangle(cornerRadius: isOnPaper ? Theme.Radius.small : 0))
+        .padding(.horizontal, isOnPaper ? -Theme.Space.xs : -ReaderMetrics.webInset)
+        .padding(.vertical, isOnPaper ? Theme.Space.s : 0)
+        // A message from the database is drawn before the placeholder would appear.
+        .task(id: Waiting(message: id, isReady: isReady)) {
+            isWaiting = false
+            guard !isReady else { return }
+            try? await Task.sleep(for: .milliseconds(350))
+            if !Task.isCancelled { isWaiting = true }
+        }
+    }
+
+    private struct Waiting: Equatable {
+        var message: MessageID
+        var isReady: Bool
+    }
+}
+
+/// The heights messages had when they were last on the screen.
+@MainActor
+private final class PageHeights {
+    static let shared = PageHeights()
+    private struct Key: Hashable { var id: MessageID; var length: Int }
+    private var heights: [Key: CGFloat] = [:]
+
+    subscript(id: MessageID, html: String) -> CGFloat? {
+        get { heights[Key(id: id, length: html.utf8.count)] }
+        set {
+            if heights.count > 1000 { heights = [:] }
+            heights[Key(id: id, length: html.utf8.count)] = newValue
+        }
+    }
+}
+
+/// Shows and hides the previous messages quoted at the end of this one.
+private struct QuoteButton: View {
+    let isShown: Bool
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(isShown ? "Hide history" : "Show history")
+                Image(systemName: isShown ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .bold))
+            }
+            .font(Theme.Font.smallMedium)
+            .foregroundStyle(isHovered ? Theme.Palette.textPrimary : Theme.Palette.textTertiary)
+            .frame(height: 22)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(isShown ? "Hide the quoted messages" : "Show the messages quoted below this one")
+    }
+}
+
+/// The subject in large type, the message's containers as chips under it.
+private struct SubjectBlock: View {
+    let header: ReaderModel.Header
+    let mailboxes: [MailboxNode]
+    /// One line, so that a conversation keeps the height.
+    var isCompact = false
+
+    var body: some View {
+        let layout = isCompact ? AnyLayout(HStackLayout(spacing: Theme.Space.m)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 11))
+        layout {
+            Text(header.row.subject.isEmpty ? "(No Subject)" : header.row.subject)
+                .font(isCompact ? Theme.Font.conversationTitle : Theme.Font.readerTitle)
+                .tracking(isCompact ? -0.2 : -0.45)
+                .lineLimit(isCompact ? 1 : nil)
+                .help(isCompact ? header.row.subject : "")
+                .foregroundStyle(Theme.Palette.textPrimary)
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: isCompact ? .infinity : nil, alignment: .leading)
+            if !mailboxes.isEmpty {
+                HStack(spacing: 6) {
+                    ForEach(mailboxes.prefix(3)) { node in
+                        MailboxChip(node: node)
+                    }
+                    if mailboxes.count > 3 {
+                        Text("+\(mailboxes.count - 3)")
+                            .font(Theme.Font.caption)
+                            .foregroundStyle(Theme.Palette.textTertiary)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct MailboxChip: View {
+    let node: MailboxNode
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if node.role == nil, node.kind == .labels {
+                // A label is known by its colour.
+                RoundedRectangle(cornerRadius: 2.5)
+                    .fill(node.tint)
+                    .frame(width: 7, height: 7)
+            } else {
+                Image(systemName: node.systemImage)
+                    .font(Theme.Font.smallIcon)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+            }
+            Text(node.title)
+                .font(Theme.Font.meta)
+                .foregroundStyle(Theme.Palette.textSecondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, Theme.Space.s)
+        .frame(height: 22)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(Theme.Palette.field))
+    }
+}
+
+/// The open message: the header and the content.
+private struct MessageCard<Content: View>: View {
+    let header: ReaderModel.Header
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MessageHeaderView(header: header)
+            content()
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.bottom, Theme.Space.m)
+        .modifier(CardChrome())
+    }
+}
+
+/// The message header: sender, "to …" (expands to the full To/Cc), date.
+struct MessageHeaderView: View {
+    let header: ReaderModel.Header
+    /// Only for a card that can be folded back into one line.
+    var onCollapse: (() -> Void)?
+    @State private var isExpanded = false
+    /// Beside the HubSpot panel there's room only for the name and a short date. The rest is in the details.
+    @State private var isNarrow = false
+    @Environment(\.mailSession) private var session
+
+    private var sender: EmailAddress? { header.row.from.first }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: Theme.Space.m) {
+            SenderAvatar(address: sender)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                    Text(isNarrow && session?.isOwn(sender) == true ? "You" : sender?.displayName ?? "Unknown Sender")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.Palette.textPrimary)
+                        .lineLimit(1)
+                    if !isNarrow, let sender, sender.name?.isEmpty == false {
+                        Text(sender.email)
+                            .font(Theme.Font.rowPreview)
+                            .foregroundStyle(Theme.Palette.textTertiary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    if header.row.isFlagged {
+                        Image(systemName: "flag.fill")
+                            .font(Theme.Font.smallIcon)
+                            .foregroundStyle(Theme.Palette.flag)
+                            .accessibilityLabel("Flagged")
+                    }
+                }
+                if !header.row.to.isEmpty || !header.cc.isEmpty {
+                    Button {
+                        withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() }
+                    } label: {
+                        HStack(spacing: 3) {
+                            Text(recipientsSummary)
+                                .font(Theme.Font.rowPreview)
+                                .lineLimit(1)
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 8, weight: .bold))
+                                .rotationEffect(.degrees(isExpanded ? 180 : 0))
+                        }
+                        .foregroundStyle(Theme.Palette.textTertiary)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(isExpanded ? "Hide details" : "Show all recipients")
+                }
+                if isExpanded {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if let sender { AddressLine(label: "From", addresses: [sender]) }
+                        if !header.row.to.isEmpty { AddressLine(label: "To", addresses: header.row.to) }
+                        if !header.cc.isEmpty { AddressLine(label: "Cc", addresses: header.cc) }
+                    }
+                    .padding(.top, Theme.Space.xs)
+                    .transition(.opacity)
+                }
+            }
+            .textSelection(.enabled)
+            Spacer(minLength: Theme.Space.s)
+            HStack(spacing: Theme.Space.xs) {
+                if let session { HubspotBadge(session: session, id: header.id) }
+                Text(isNarrow ? MailFormat.listDate(header.row.date) : MailFormat.readerDate(header.row.date))
+                    .font(Theme.Font.small.monospacedDigit())
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .lineLimit(1)
+                    .help(MailFormat.fullDate(header.row.date))
+                    .padding(.trailing, Theme.Space.xs)
+                if !header.row.isDraft {
+                    ToolButton(systemImage: "arrowshape.turn.up.left",
+                               help: ActionHint.text("Reply", key: onCollapse == nil ? "R" : nil)) { session?.reply(.reply, to: header.id) }
+                }
+                // Without the button a click on the header does the same.
+                if let onCollapse, !isNarrow {
+                    ToolButton(systemImage: "chevron.up", help: "Collapse", action: onCollapse)
+                }
+            }
+            .fixedSize()
+            // Centred on the avatar, whatever the height of the expanded details.
+            .frame(height: ReaderMetrics.avatar)
+        }
+        .padding(.top, Theme.Space.m)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+        .gesture(TapGesture().onEnded { onCollapse?() }, isEnabled: onCollapse != nil)
+        .onGeometryChange(for: Bool.self) { $0.size.width < 440 } action: { isNarrow = $0 }
+    }
+
+    private var recipientsSummary: String {
+        var text = header.row.to.isEmpty ? "" : "to \(MailFormat.addresses(header.row.to))"
+        if !header.cc.isEmpty {
+            text += (text.isEmpty ? "" : "  ") + "cc \(MailFormat.addresses(header.cc))"
+        }
+        return text
+    }
+}
+
+private struct AddressLine: View {
+    let label: String
+    let addresses: [EmailAddress]
+
+    var body: some View {
+        (Text("\(label)  ").foregroundStyle(Theme.Palette.textTertiary)
+            + Text(addresses.map(MailFormat.fullAddress).joined(separator: ", "))
+            .foregroundStyle(Theme.Palette.textSecondary))
+            .font(Theme.Font.small)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+struct SenderAvatar: View {
+    let address: EmailAddress?
+    var size: CGFloat = ReaderMetrics.avatar
+
+    var body: some View {
+        let tint = Theme.avatarTint(forName: address?.email ?? "")
+        Circle()
+            .fill(tint.fill)
+            .frame(width: size, height: size)
+            .overlay {
+                Text(initials)
+                    .font(.system(size: size * 0.35, weight: .semibold))
+                    .foregroundStyle(tint.text)
+            }
+            .accessibilityHidden(true)
+    }
+
+    /// The first letters of the first two words of the name.
+    private var initials: String {
+        let letters = (address?.displayName ?? "").split { !$0.isLetter && !$0.isNumber }.prefix(2).compactMap(\.first)
+        return letters.isEmpty ? "?" : String(letters).uppercased()
+    }
+}
+
+/// The "remote images are hidden" notice above the message body.
+private struct RemoteImagesBar: View {
+    let sender: String?
+    let showOnce: () -> Void
+    let showAlways: () -> Void
+
+    var body: some View {
+        // One line when it fits; in a narrow reader the buttons go under the text, nothing is cut.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Theme.Space.s) {
+                label
+                Spacer(minLength: Theme.Space.s)
+                buttons
+            }
+            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                label
+                buttons
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, Theme.Space.m)
+        .padding(.trailing, Theme.Space.s)
+        .padding(.vertical, Theme.Space.s)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sectionBar))
+    }
+
+    private var label: some View {
+        HStack(spacing: Theme.Space.s) {
+            Image(systemName: "eye.slash")
+                .font(Theme.Font.smallIcon)
+                .foregroundStyle(Theme.Palette.textTertiary)
+            Text("Remote images are hidden")
+                .font(Theme.Font.small)
+                .foregroundStyle(Theme.Palette.textSecondary)
+                .lineLimit(1)
+                .fixedSize()
+        }
+        .help("Remote images are hidden to protect your privacy.")
+    }
+
+    private var buttons: some View {
+        HStack(spacing: Theme.Space.s) {
+            if let sender {
+                Button("Always from Sender", action: showAlways)
+                    .buttonStyle(SubtleButtonStyle())
+                    .fixedSize()
+                    .help("Always show images from \(sender)")
+            }
+            Button("Show Images", action: showOnce)
+                .buttonStyle(SubtleButtonStyle(tint: Theme.Palette.accentText))
+                .fixedSize()
+        }
+    }
+}
+
+extension EnvironmentValues {
+    @Entry fileprivate var mailSession: MailSession?
+}
+
+// MARK: - Reply dock
+
+/// The floating bar at the bottom: "Reply to <name>", then "Reply all" and "Forward"; "Edit Draft" for a draft.
+private struct ReplyDock: View {
+    let isDraft: Bool
+    /// The sender's first name; without it the bar says just "Reply".
+    let firstName: String?
+    @Environment(\.mailSession) private var session
+
+    var body: some View {
+        // Beside the HubSpot panel the titles do not fit: the two side buttons keep only their icons.
+        ViewThatFits(in: .horizontal) {
+            row(showsTitles: true)
+            row(showsTitles: false)
+        }
+        .padding(.horizontal, 6)
+        .frame(height: 46)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.Palette.control))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 1))
+        .shadow(color: Theme.Palette.shadow, radius: 12, y: 6)
+    }
+
+    private func row(showsTitles: Bool) -> some View {
+        HStack(spacing: Theme.Space.xs) {
+            if isDraft {
+                DockMainButton(title: "Edit Draft", systemImage: "square.and.pencil",
+                               help: ActionHint.text("Edit Draft", key: "R"), label: "Edit Draft") {
+                    session?.reply(.reply)
+                }
+            } else {
+                DockMainButton(title: firstName.map { "Reply to \($0)" } ?? "Reply",
+                               systemImage: "arrowshape.turn.up.left",
+                               help: ActionHint.text("Reply", key: "R"), label: "Reply") {
+                    session?.reply(.reply)
+                }
+                Hairline(color: Theme.Palette.hairlineStrong, vertical: true)
+                    .frame(height: 18)
+                    .padding(.horizontal, Theme.Space.xs)
+                DockButton(title: "Reply all", systemImage: "arrowshape.turn.up.left.2", showsTitle: showsTitles,
+                           help: ActionHint.text("Reply All", key: "A"), label: "Reply All") {
+                    session?.reply(.replyAll)
+                }
+                DockButton(title: "Forward", systemImage: "arrowshape.turn.up.right", showsTitle: showsTitles,
+                           help: ActionHint.text("Forward", key: "F"), label: "Forward") {
+                    session?.reply(.forward)
+                }
+            }
+        }
+    }
+}
+
+/// The wide left part of the dock: it looks like a place to type, and starts a reply.
+private struct DockMainButton: View {
+    let title: String
+    let systemImage: String
+    let help: String
+    let label: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: systemImage)
+                    .font(Theme.Font.icon)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                Text(title)
+                    .font(Theme.Font.body)
+                    .foregroundStyle(isHovered ? Theme.Palette.textSecondary : Theme.Palette.textTertiary)
+                    .lineLimit(1)
+                Spacer(minLength: Theme.Space.s)
+                Text("R")
+                    .font(Theme.Font.caption)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .frame(width: 18, height: 18)
+                    .overlay(RoundedRectangle(cornerRadius: Theme.Space.xs)
+                        .strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 1))
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, Theme.Space.s)
+            .frame(height: 34)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(label)
+    }
+}
+
+/// A flat text and icon button of the dock.
+private struct DockButton: View {
+    let title: String
+    let systemImage: String
+    let showsTitle: Bool
+    let help: String
+    let label: String
+    let action: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 7) {
+                Image(systemName: systemImage)
+                    .font(Theme.Font.icon)
+                if showsTitle {
+                    Text(title)
+                        .font(Theme.Font.bodyMedium)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+            }
+            .foregroundStyle(isHovered ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
+            .padding(.horizontal, 10)
+            .frame(height: 34)
+            .background(RoundedRectangle(cornerRadius: 9).fill(isHovered ? Theme.Palette.hover : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(label)
+    }
+}

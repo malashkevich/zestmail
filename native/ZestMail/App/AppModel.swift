@@ -1,0 +1,388 @@
+import AppKit
+import ZestCore
+import ZestDesktop
+import ZestEngine
+import ZestHubspot
+import ZestStore
+import Foundation
+import Observation
+
+/// The top-level app state: the database, the open mailboxes and which of them is on the screen, adding mailboxes
+/// and signing out.
+///
+/// Every mailbox has its own `MailSession`, and all of them synchronize all the time. What exists once per process
+/// (keys, the network, the Dock badge, notifications) is here and is passed on to the sessions.
+@Observable @MainActor
+final class AppModel {
+    enum Phase {
+        /// Open the database and the saved mailboxes.
+        case launching
+        /// There are no mailboxes.
+        case signedOut
+        /// This mailbox is on the screen.
+        case open(MailSession)
+        /// The database could not be opened; the app cannot work.
+        case failed(String)
+    }
+
+    /// All mailboxes, in the order they were added.
+    private(set) var sessions: [MailSession] = [] { didSet { updateNames() } }
+    private var activeID: AccountID?
+    /// Unread messages in the Inbox of every mailbox.
+    private(set) var unreadCounts: [AccountID: Int] = [:]
+
+    /// Adding a mailbox: shown by the sign-in screen, or by the sheet while there are mailboxes.
+    let signIn: AccountSignIn
+    /// The sheet with `signIn` is open.
+    private(set) var isAddingAccount = false
+
+    /// The "Inbox" section of the sidebar, with a row per mailbox, is folded. The same for all mailboxes.
+    var isInboxSectionCollapsed: Bool {
+        didSet { environment.settings.set(isInboxSectionCollapsed, forKey: Self.inboxCollapsedKey) }
+    }
+
+    let environment: AppEnvironment
+    let loginItem: LoginItem
+    /// Brings the main window back, even if the user has closed it. Set by the window itself.
+    var showMainWindow: () -> Void = {}
+
+    private var hasLaunched = false
+    private var failure: String?
+    private var store: Store?
+    private var started = false
+    private let systemEvents = SystemEvents()
+    @ObservationIgnored private var countsTask: Task<Void, Never>?
+    /// Mailboxes being signed out of.
+    @ObservationIgnored private var leaving: Set<AccountID> = []
+    /// Erasing the mailboxes that were signed out of. Signing in to the same address must come after it.
+    @ObservationIgnored private var removal: Task<Void, Never>?
+    /// A notification clicked before the mailboxes were open: the click may have launched the app.
+    private var pendingResponse: NotificationResponse?
+
+    private static let activeMailboxKey = "app.activeMailbox"
+    private static let inboxCollapsedKey = "sidebar.inboxCollapsed"
+
+    init(environment: AppEnvironment) {
+        self.environment = environment
+        isInboxSectionCollapsed = environment.settings.bool(forKey: Self.inboxCollapsedKey)
+        signIn = AccountSignIn(providers: environment.providers)
+        loginItem = LoginItem(service: environment.loginItem)
+        (environment.notifications as? SystemNotifications)?.onResponse = { [weak self] in self?.respond(to: $0) }
+        signIn.accept = { [weak self] in try await self?.signedIn(to: $0) }
+        signIn.discard = { [weak self] in await self?.discard($0) }
+        systemEvents.onKey = { [weak self] in self?.session?.handleKey($0) ?? false }
+        systemEvents.onConnection = { [weak self] in self?.sessions.forEach { $0.networkBecameAvailable() } }
+        systemEvents.onActivation = { [weak self] in
+            self?.session?.wasLookedAt()
+            self?.sessions.forEach { $0.refresh() }
+        }
+    }
+
+    var phase: Phase {
+        if let failure { return .failed(failure) }
+        if let session { return .open(session) }
+        return hasLaunched ? .signedOut : .launching
+    }
+
+    /// The mailbox on the screen.
+    var session: MailSession? { sessions.first { $0.accountID == activeID } }
+
+    // MARK: - Launch
+
+    func start() async {
+        guard !started else { return }
+        started = true
+        do {
+            let store = try environment.openStore()
+            self.store = store
+            // Restoring does not touch the network: credentials are in Keychain, messages in the database.
+            var restored: [ConnectedAccount] = []
+            for provider in environment.providers { restored += await provider.connector.restore() }
+
+            let saved = try await store.accounts().fetch()
+            var problems: [String] = []
+            for account in saved {
+                // A mailbox without credentials stays: its mail is here, and it only has to be signed in to again.
+                let connected = restored.first { Self.isSame($0, account) }
+                restored.removeAll { Self.isSame($0, account) }
+                guard let backend = connected?.backend ?? signedOutBackend(kind: account.kind) else { continue }
+                do {
+                    sessions.append(try await makeSession(account, backend: backend, isSignedOut: connected == nil))
+                } catch {
+                    problems.append("Couldn’t open \(account.email). \(ErrorText.describe(error))")
+                }
+            }
+            // Credentials without a mailbox: the database has been lost.
+            for connected in restored {
+                do {
+                    let account = try await register(connected)
+                    sessions.append(try await makeSession(account, backend: connected.backend))
+                } catch {
+                    problems.append("Couldn’t open \(connected.email). \(ErrorText.describe(error))")
+                }
+            }
+
+            watchUnreadCounts(store)
+            let last = environment.settings.string(forKey: Self.activeMailboxKey)
+            if let session = sessions.first(where: { $0.key == last }) ?? sessions.first { show(session) }
+            hasLaunched = true
+            for session in sessions { session.start() }
+            updateSystemEvents()
+            if let problem = problems.first {
+                if let session { session.showNotice(problem) } else { failure = problem }
+            }
+            if let response = pendingResponse {
+                pendingResponse = nil
+                respond(to: response)
+            }
+        } catch {
+            failure = "\(Brand.name) couldn’t open its mail database. \(error.localizedDescription)"
+        }
+    }
+
+    private static func isSame(_ connected: ConnectedAccount, _ account: Account) -> Bool {
+        connected.kind == account.kind && connected.email.lowercased() == account.email.lowercased()
+    }
+
+    /// The mailbox's row in the database. The letter case of an address means nothing, but the database compares it
+    /// exactly: a new address is written in lowercase, one that is already there keeps the case it was added with.
+    private func register(_ connected: ConnectedAccount) async throws -> Account {
+        guard let store else { throw StoreError.accountNotFound }
+        if let known = try await store.accounts().fetch().first(where: { Self.isSame(connected, $0) }) { return known }
+        let id = try await store.openAccount(kind: connected.kind, email: connected.email.lowercased())
+        guard let account = try await store.accounts().fetch().first(where: { $0.id == id }) else { throw StoreError.accountNotFound }
+        return account
+    }
+
+    private func signedOutBackend(kind: String) -> SignedOutBackend? {
+        environment.providers.first { $0.kind == kind }.map { SignedOutBackend(capabilities: $0.capabilities) }
+    }
+
+    private func makeSession(_ account: Account, backend: any MailBackend, isSignedOut: Bool = false) async throws -> MailSession {
+        guard let store else { throw StoreError.accountNotFound }
+        var configuration = EngineConfiguration()
+        // Sent is needed right away: Smart Inbox and the suggestions learn from it who the user writes to.
+        configuration.eagerRoles = [.inbox, .sent]
+        let engine = try await SyncEngine(store: store, account: account.id, backend: backend, configuration: configuration)
+        let settings = MailboxSettings(defaults: environment.settings, kind: account.kind, email: account.email)
+        if sessions.isEmpty { settings.adoptSharedValues() }
+        let name = MailboxName(email: account.email, provider: environment.providers.first { $0.kind == account.kind }?.shortName ?? account.kind)
+        let notifications = LabelledNotifications(environment.notifications) { [weak self] in
+            (self?.sessions.count ?? 0) > 1 ? name.text : nil
+        }
+        return MailSession(account: account, name: name, store: store, engine: engine, settings: settings, isSignedOut: isSignedOut,
+                           notifications: notifications,
+                           hubspot: environment.makeHubspot?(account.email, StoreLoggedEmails(store: store, account: account.id)))
+    }
+
+    /// Mailboxes with the same address are told apart by their providers.
+    private func updateNames() {
+        let count = Dictionary(grouping: sessions) { $0.email.lowercased() }.mapValues(\.count)
+        for session in sessions {
+            let isAmbiguous = count[session.email.lowercased(), default: 0] > 1
+            if session.name.isAmbiguous != isAmbiguous { session.name.isAmbiguous = isAmbiguous }
+        }
+    }
+
+    // MARK: - Switching
+
+    /// Show this mailbox. The others go on synchronizing.
+    func show(_ session: MailSession) {
+        guard sessions.contains(where: { $0 === session }) else { return }
+        for other in sessions where other !== session { other.isActive = false }
+        activeID = session.accountID
+        session.isActive = true
+        if NSApp.isActive { session.wasLookedAt() }
+        environment.settings.set(session.key, forKey: Self.activeMailboxKey)
+    }
+
+    /// A click on a mailbox in the sidebar: its Inbox, whatever was open there.
+    func showInbox(of session: MailSession) {
+        session.openInbox()
+        show(session)
+    }
+
+    // MARK: - Adding a mailbox
+
+    func addAccount() {
+        beginSignIn(nil)
+        // There is nothing to choose from.
+        if let only = signIn.providers.first, signIn.providers.count == 1 { signIn.choose(only) }
+    }
+
+    /// The server stopped accepting the mailbox's credentials, or they are gone.
+    func signInAgain(to session: MailSession) {
+        beginSignIn(session.email)
+        if let provider = signIn.providers.first(where: { $0.kind == session.kind }) { signIn.choose(provider) }
+    }
+
+    private func beginSignIn(_ email: String?) {
+        signIn.reset(expecting: email)
+        // Without mailboxes the sign-in screen is there anyway.
+        isAddingAccount = !sessions.isEmpty
+    }
+
+    func cancelAddingAccount() {
+        isAddingAccount = false
+        signIn.reset()
+    }
+
+    /// Signing in to an address that is already here refreshes it, or brings it back to life if it was waiting for a
+    /// new sign-in.
+    private func signedIn(to connected: ConnectedAccount) async throws {
+        // An address that is being signed out of is erased first, and then added as a new one.
+        await removal?.value
+        let account = try await register(connected), expected = signIn.expectedEmail
+        // A new password or new servers work only in a new session, so a mailbox with a password is always opened anew.
+        let hasPassword = signIn.providers.contains { provider in
+            if case .credentials = provider.signIn { provider.kind == connected.kind } else { false }
+        }
+        if let session = sessions.first(where: { $0.accountID == account.id }), !session.needsSignIn, !hasPassword {
+            session.refresh()
+            show(session)
+        } else {
+            let previous = sessions.first { $0.accountID == account.id }
+            let drafts = previous?.composers.openIDs ?? []
+            // One engine per account: the old one stops before the new one is created.
+            await previous?.shutdown()
+            let session = try await makeSession(account, backend: connected.backend)
+            if let previous { await session.resume(from: previous, drafts: drafts) }
+            if let index = sessions.firstIndex(where: { $0.accountID == account.id }) {
+                sessions[index] = session
+            } else {
+                sessions.append(session)
+            }
+            show(session)
+            session.start()
+        }
+        updateSystemEvents()
+        isAddingAccount = false
+        // The user is in the browser now.
+        NSApp.activate()
+        if let expected, expected.lowercased() != account.email.lowercased() {
+            session?.showNotice("You signed in to \(account.email). \(expected) still needs you to sign in.")
+        }
+    }
+
+    /// The user cancelled, but the provider had already let them in: don't leave credentials of a mailbox that is
+    /// not here.
+    private func discard(_ connected: ConnectedAccount) async {
+        let isOpen = sessions.contains { $0.kind == connected.kind && $0.email.lowercased() == connected.email.lowercased() }
+        if !isOpen { await connector(kind: connected.kind)?.signOut(email: connected.email) }
+    }
+
+    private func connector(kind: String) -> (any AccountConnector)? {
+        environment.providers.first { $0.kind == kind }?.connector
+    }
+
+    // MARK: - Signing out
+
+    /// Sign out of one mailbox: stop its synchronization, erase its messages from the disk, revoke its credentials.
+    func signOut(of session: MailSession) async {
+        guard leaving.insert(session.accountID).inserted else { return }
+        defer { leaving.remove(session.accountID) }
+        // Signing out erases the mailbox, and with it everything that is not on the server yet.
+        await session.finishOutgoing(timeout: .seconds(10))
+        let unsent = (try? await session.store.drafts(of: session.accountID).fetch().count) ?? 0
+        let copies = (try? await session.store.pendingSentCopyCount(of: session.accountID).fetch()) ?? 0
+        if let warning = SignOutWarning(mailbox: session.name.text, unsent: unsent, copies: copies), !Self.confirm(warning) { return }
+        // Signing in again meanwhile has put a new session in its place.
+        guard let index = sessions.firstIndex(where: { $0 === session }) else { return }
+        sessions.remove(at: index)
+        if activeID == session.accountID {
+            activeID = nil
+            if !sessions.isEmpty { show(sessions[min(index, sessions.count - 1)]) }
+        }
+        updateBadge()
+        updateSystemEvents()
+        if sessions.isEmpty { cancelAddingAccount() }
+
+        let previous = removal, store = self.store, connector = connector(kind: session.kind)
+        let task = Task {
+            await previous?.value
+            await session.shutdown()
+            await session.removeNotifications()
+            try? await store?.removeAccount(session.accountID)
+            // The mailbox's HubSpot connection goes with it. It is kept by address: another mailbox with the same one
+            // (Google and IMAP) still needs it.
+            let address = session.email.lowercased()
+            if !sessions.contains(where: { $0.email.lowercased() == address }) { await session.hubspot?.disconnect() }
+            // Senders whose images are allowed are mailbox data too.
+            session.settings.removeAll()
+            await connector?.signOut(email: session.email)
+        }
+        removal = task
+        await task.value
+    }
+
+    private static func confirm(_ warning: SignOutWarning) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = warning.title
+        alert.informativeText = warning.text
+        alert.addButton(withTitle: "Cancel")
+        alert.addButton(withTitle: "Sign Out Anyway").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
+    }
+
+    // MARK: - Quitting
+
+    /// Something would be lost or delayed if the app quit right now.
+    var hasUnfinishedMail: Bool { sessions.contains { $0.outgoingCount > 0 || !$0.composers.isEmpty } }
+
+    /// Saves open messages and lets the outgoing ones of every mailbox go.
+    func finishOutgoing(timeout: Duration) async {
+        await withTaskGroup(of: Void.self) { group in
+            for session in sessions { group.addTask { await session.finishOutgoing(timeout: timeout) } }
+        }
+    }
+
+    // MARK: - The process
+
+    /// There is nothing to keep awake for without mailboxes.
+    private func updateSystemEvents() {
+        if sessions.isEmpty { systemEvents.stop() } else { systemEvents.start() }
+    }
+
+    private func watchUnreadCounts(_ store: Store) {
+        countsTask = Task { [weak self] in
+            do {
+                for try await counts in store.inboxUnreadCounts().values {
+                    guard let self, !Task.isCancelled else { return }
+                    self.unreadCounts = counts
+                    self.updateBadge()
+                }
+            } catch {}
+        }
+    }
+
+    /// The same numbers as in the account menu, all together. The badge goes away together with the app.
+    private func updateBadge() {
+        NSApp.dockTile.badgeLabel = DockBadge.text(unread: sessions.reduce(0) { $0 + unread(in: $1) })
+    }
+
+    func unread(in session: MailSession) -> Int { unreadCounts[session.accountID] ?? 0 }
+
+    // MARK: - Notifications
+
+    func respond(to response: NotificationResponse) {
+        guard hasLaunched else {
+            pendingResponse = response
+            return
+        }
+        // A notification of a mailbox that has been signed out since finds no session.
+        guard let session = sessions.first(where: { $0.accountID == response.target.account }) else { return }
+        // Archiving or marking as read happens where it is, without taking the user to that mailbox.
+        if response.action?.opensApp ?? true {
+            NSApp.activate()
+            showMainWindow()
+            show(session)
+        }
+        switch (response.target, response.action) {
+        case (.inbox, _): session.openInbox()
+        case let (.message(_, id), nil): session.openFromInbox(id)
+        case let (.message(_, id), .archive): session.archive([id])
+        case let (.message(_, id), .markRead): session.setRead([id], true)
+        case let (.message(_, id), .reply): session.reply(.reply, to: id)
+        }
+    }
+}

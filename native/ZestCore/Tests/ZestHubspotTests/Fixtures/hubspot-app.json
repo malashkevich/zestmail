@@ -1,0 +1,32 @@
+{
+  "uid": "zestmail",
+  "type": "app",
+  "config": {
+    "name": "ZestMail",
+    "description": "Shows the people you write with in ZestMail with their HubSpot company and deals, and logs mail you choose to HubSpot.",
+    "distribution": "private",
+    "isUserLevel": false,
+    "auth": {
+      "type": "oauth",
+      "redirectUrls": [
+        "http://localhost:3000/api/hubspot/callback"
+      ],
+      "requiredScopes": [
+        "oauth",
+        "crm.objects.contacts.read",
+        "crm.objects.contacts.write",
+        "crm.objects.companies.read",
+        "crm.objects.deals.read",
+        "crm.objects.owners.read",
+        "sales-email-read"
+      ],
+      "optionalScopes": [],
+      "conditionallyRequiredScopes": []
+    },
+    "permittedUrls": {
+      "fetch": [],
+      "iframe": [],
+      "img": []
+    }
+  }
+}

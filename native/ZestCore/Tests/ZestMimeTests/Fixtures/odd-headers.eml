@@ -1,0 +1,11 @@
+To: Team: alice@example.com, Bob <bob@example.com>;, undisclosed-recipients:;
+Subject: plain   subject
+ folded onto two lines
+Date: not a real date
+X-Broken-Header-Without-Value:
+Message-ID: garbage-without-brackets
+References: <a@example.com>
+ <b@example.com>
+
+Body without any MIME headers.
+Second line.

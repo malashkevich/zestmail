@@ -1,0 +1,76 @@
+# The Xcode project of the native client. To generate:
+#   cd native && xcodegen generate
+# ZestMail.xcodeproj is not kept in the repository (see native/.gitignore).
+name: ZestMail
+
+options:
+  bundleIdPrefix: app.zestmail
+  deploymentTarget:
+    macOS: "15.0"
+  createIntermediateGroups: true
+  developmentLanguage: en
+
+packages:
+  ZestCore:
+    path: ZestCore
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "15.0"
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+    DEAD_CODE_STRIPPING: YES
+
+targets:
+  ZestMail:
+    type: application
+    platform: macOS
+    sources:
+      - path: ZestMail
+        excludes:
+          - "Config/*.xcconfig"
+    # Values from native/Local.xcconfig (if it exists) go to Info.plist.
+    configFiles:
+      Debug: ZestMail/Config/ZestMail.xcconfig
+      Release: ZestMail/Config/ZestMail.xcconfig
+    dependencies:
+      - package: ZestCore
+        product: ZestCore
+      - package: ZestCore
+        product: ZestMime
+      - package: ZestCore
+        product: ZestGmail
+      - package: ZestCore
+        product: ZestImap
+      - package: ZestCore
+        product: ZestHubspot
+      - package: ZestCore
+        product: ZestStore
+      - package: ZestCore
+        product: ZestEngine
+      - package: ZestCore
+        product: ZestDesktop
+      - package: ZestCore
+        product: ZestSearch
+      - package: ZestCore
+        product: ZestSmartInbox
+    settings:
+      base:
+        PRODUCT_NAME: ZestMail
+        PRODUCT_BUNDLE_IDENTIFIER: app.zestmail.mac
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: ZestMail/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_ENTITLEMENTS: ZestMail/ZestMail.entitlements
+        ENABLE_HARDENED_RUNTIME: YES
+        # Signing is in Config/ZestMail.xcconfig: Local.xcconfig can name a developer team.
+        COMBINE_HIDPI_IMAGES: YES
+        # Copied from the design kit, see Tools/make_icon.sh.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    scheme:
+      # A checkbox in Xcode (Edit Scheme → Arguments) turns on the demo mailbox without a network.
+      commandLineArguments:
+        "-fake": false
+        "-fake-folders": false
+        "-fake-accounts": false

@@ -1,0 +1,12 @@
+From: flow@example.com
+To: anna@example.org
+Subject: Flowed
+Date: Mon, 28 Dec 2026 10:00:00 +0000
+MIME-Version: 1.0
+Content-Type: text/plain; charset=utf-8; format=flowed
+
+This is a long line that was wrapped by the sender because it is flowed 
+text and should be joined.
+> quoted line
+
+New paragraph.

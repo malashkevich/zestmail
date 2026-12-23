@@ -1,0 +1,100 @@
+import Foundation
+import ZestCore
+import ZestMime
+import ZestStore
+
+public enum ReplyKind: Sendable { case reply, replyAll, forward }
+
+/// From a message to a draft, from a draft to a message. Pure functions.
+enum DraftBuilder {
+    static func content(_ kind: ReplyKind, to message: ParsedMessage, threadID: ThreadID?, own addresses: Set<String>) -> DraftContent {
+        let from = message.from.map(address)
+        let author = from.map(formatted).joined(separator: ", ")
+        let date = message.date.map(fullDate) ?? ""
+        let quotable = MessageRenderer.quotableHTML(message)
+        if kind == .forward {
+            var intro = "---------- Forwarded message ----------\nFrom: \(author)\nDate: \(date)\nSubject: \(message.subject)"
+            if !message.to.isEmpty { intro += "\nTo: \(message.to.map(address).map(formatted).joined(separator: ", "))" }
+            if !message.cc.isEmpty { intro += "\nCc: \(message.cc.map(address).map(formatted).joined(separator: ", "))" }
+            return DraftContent(kind: .forward, subject: prefixed("Fwd", message.subject),
+                                quote: MessageQuote.wrap(quotable, intro: intro, indented: false))
+        }
+
+        // The user may write from several addresses.
+        let own = Set(addresses.map(key))
+        let isOwn = message.from.contains { own.contains(key($0.email)) }
+        // A reply to one's own message continues the conversation with those it was sent to.
+        let to = isOwn && !message.to.isEmpty ? message.to : message.replyTo.isEmpty ? message.from : message.replyTo
+        let cc = kind == .replyAll ? (isOwn ? message.cc : message.to + message.cc) : []
+        var seen: Set<String> = []
+        let primary = to.map(address).filter { seen.insert(key($0.email)).inserted }
+        seen.formUnion(own)
+        let copies = cc.map(address).filter { seen.insert(key($0.email)).inserted }
+
+        // References: the whole previous thread and the message itself (RFC 5322, 3.6.4). Without References,
+        // In-Reply-To will do.
+        var references = message.references.isEmpty ? [message.inReplyTo].compactMap { $0 } : message.references
+        if let id = message.messageID, references.last != id { references.append(id) }
+        return DraftContent(kind: .reply, to: primary, cc: copies, subject: prefixed("Re", message.subject),
+                            quote: MessageQuote.wrap(quotable, intro: "On \(date), \(author) wrote:", indented: true),
+                            inReplyTo: message.messageID, references: references, threadID: threadID)
+    }
+
+    /// A draft from the server, possibly started in another program.
+    static func content(draft message: ParsedMessage, threadID: ThreadID?) -> DraftContent {
+        let (body, quote) = MessageQuote.split(MessageRenderer.quotableHTML(message))
+        return DraftContent(kind: message.inReplyTo == nil ? .new : .reply, to: message.to.map(address), cc: message.cc.map(address),
+                            bcc: message.bcc.map(address), subject: message.subject, html: body, quote: quote,
+                            inReplyTo: message.inReplyTo, references: message.references,
+                            threadID: message.inReplyTo == nil ? nil : threadID)
+    }
+
+    /// An image that is already in the HTML through cid:. Everything else is an attachment, even if it is
+    /// called inline.
+    static func isEmbedded(_ part: ParsedAttachment, in message: ParsedMessage) -> Bool {
+        guard let id = part.contentID, let html = message.html else { return false }
+        return html.contains("cid:\(id)") || html.contains("cid:\(id.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? id)")
+    }
+
+    static func outgoing(_ draft: DraftItem, from: ParsedAddress, messageID: String) throws -> OutgoingMessage {
+        let content = draft.content
+        func parsed(_ list: [EmailAddress]) -> [ParsedAddress] { list.map { ParsedAddress(name: $0.name, email: $0.email) } }
+        var message = OutgoingMessage(from: from, messageID: messageID)
+        message.to = parsed(content.to)
+        message.cc = parsed(content.cc)
+        message.bcc = parsed(content.bcc)
+        message.subject = content.subject
+        message.html = MessageQuote.outgoing(body: content.html, quote: content.quote)
+        message.inReplyTo = content.inReplyTo
+        message.references = content.references
+        message.extraHeaders = [(OutgoingHeader.id, "<\(messageID)>")]
+        message.attachments = try draft.attachments.map {
+            .init(filename: $0.filename, mimeType: $0.mimeType, data: try Data(contentsOf: $0.fileURL))
+        }
+        return message
+    }
+
+    static func prefixed(_ prefix: String, _ subject: String) -> String {
+        let subject = subject.trimmingCharacters(in: .whitespacesAndNewlines)
+        return subject.lowercased().hasPrefix("\(prefix.lowercased()):") ? subject : "\(prefix): \(subject)"
+    }
+
+    private static func key(_ email: String) -> String { email.trimmingCharacters(in: .whitespaces).lowercased() }
+    private static func address(_ address: ParsedAddress) -> EmailAddress { EmailAddress(name: address.name, email: address.email) }
+    private static func formatted(_ address: EmailAddress) -> String {
+        if let name = address.name, !name.isEmpty { "\(name) <\(address.email)>" } else { address.email }
+    }
+
+    private static func fullDate(_ date: Date) -> String {
+        // The quote is in English, like the whole interface.
+        date.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened, locale: Locale(identifier: "en_US")).weekday(.abbreviated))
+    }
+}
+
+extension DraftContent {
+    /// Nothing to save: a new message with nothing written in it.
+    var isBlank: Bool {
+        kind == .new && recipients.isEmpty && subject.allSatisfy(\.isWhitespace) && (quote ?? "").isEmpty
+            && !html.localizedCaseInsensitiveContains("<img") && PlainText.from(html: html).allSatisfy(\.isWhitespace)
+    }
+}

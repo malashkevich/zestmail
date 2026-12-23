@@ -1,0 +1,536 @@
+import ZestCore
+import ZestSearch
+import ZestStore
+import SwiftUI
+
+/// What accepts keys in the list column.
+enum ListFocus: Hashable {
+    case list, search
+}
+
+/// The message list: its own header (search, new message), the "New" and "Seen" sections, loading more at the
+/// end. During an active search, people and found conversations replace the sections. Without `List`:
+/// selection, hover, keys and scrolling to the selected row are our own.
+struct MessageListView: View {
+    let model: AppModel
+    @Bindable var session: MailSession
+    @FocusState private var focus: ListFocus?
+
+    var body: some View {
+        let list = session.messageList
+        VStack(spacing: 0) {
+            ListHeader(session: session, focus: $focus)
+            if session.needsSignIn {
+                ProblemBar(text: "Sign in again to get new mail.", button: "Sign In…") { model.signInAgain(to: session) }
+            } else if let error = list.refreshError, !session.search.isActive, session.status.connection != .offline {
+                // The status line in the sidebar already tells about the missing network.
+                ProblemBar(text: error, button: "Try Again") { list.retry() }
+            }
+            LocalDraftsStrip(session: session)
+            ZStack {
+                // During a search the container's list stays in place so as not to lose the scroll position.
+                MailboxRows(session: session, focus: $focus)
+                    .opacity(session.search.isActive ? 0 : 1)
+                    .allowsHitTesting(!session.search.isActive)
+                    .accessibilityHidden(session.search.isActive)
+                if session.search.isActive {
+                    SearchRows(session: session, focus: $focus)
+                }
+            }
+            .focusable(interactions: .edit)
+            .focused($focus, equals: .list)
+            .focusEffectDisabled()
+            .onKeyPress(phases: [.down, .repeat], action: handle)
+        }
+        .background(Theme.Palette.listBackground)
+        .onAppear {
+            focus = .list
+            // The mailbox may have synchronized while another one was on the screen.
+            list.retryIfFailed()
+        }
+        .onChange(of: session.selectedMailboxID) { focus = .list }
+        .onChange(of: session.status.lastSyncedAt) { list.retryIfFailed() }
+    }
+
+    // MARK: - Keys
+
+    /// Keys of the list. Nothing comes here while the cursor is in the search field.
+    private func handle(_ press: KeyPress) -> KeyPress.Result {
+        guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+        let actions = RowActions(session: session)
+        // Navigation repeats while a key is held, actions don't: otherwise a stuck "e" would go through the
+        // whole mailbox.
+        switch press.key {
+        case .downArrow: session.selectAdjacentMessage(1); return .handled
+        case .upArrow: session.selectAdjacentMessage(-1); return .handled
+        case .escape:
+            guard press.phase == .down else { return .handled }
+            if session.search.isActive { session.search.clear() } else { session.closeMessage() }
+            return .handled
+        default: break
+        }
+        // The second characters are the same keys in the Russian layout.
+        switch press.characters.lowercased() {
+        case "j", "о": session.selectAdjacentMessage(1)
+        case "k", "л": session.selectAdjacentMessage(-1)
+        case "e", "у": if press.phase == .down, actions.canArchive { session.archiveSelected() }
+        case "#", "№", "\u{8}", "\u{7F}", "\u{F728}":
+            if press.phase == .down, actions.canTrash { session.trashSelected() }
+        case "s", "ы": if press.phase == .down { session.toggleFlaggedSelected() }
+        case "u", "г": if press.phase == .down { session.toggleReadSelected() }
+        case "/": focus = .search
+        default: return .ignored
+        }
+        return .handled
+    }
+}
+
+// MARK: - Container messages
+
+/// Headers and messages are in one flat sequence rather than in nested sections: otherwise, when a message
+/// moves from one section to another, `LazyVStack` shows it with the row from the previous section, with the
+/// old note and highlighting.
+private enum ListItemID: Hashable {
+    case header(AnyHashable)
+    case row(MessageID)
+}
+
+private struct MailboxRows: View {
+    let session: MailSession
+    let focus: FocusState<ListFocus?>.Binding
+
+    var body: some View {
+        let list = session.messageList
+        ScrollViewReader { proxy in
+            ScrollView {
+                rows(list)
+            }
+            .scrollContentBackground(.hidden)
+            .onChange(of: session.selectedMessageID) { _, id in
+                // Minimal scrolling: the row simply becomes visible.
+                if let id = id.flatMap(list.rowID(for:)) { proxy.scrollTo(ListItemID.row(id)) }
+            }
+            // Back from another mailbox: the open message is in sight again.
+            .onAppear {
+                if let id = session.selectedMessageID.flatMap(list.rowID(for:)) { proxy.scrollTo(ListItemID.row(id), anchor: .center) }
+            }
+        }
+        // Another container is a new list, from the start.
+        .id(list.mailboxID)
+        .overlay { overlay(list) }
+    }
+
+    private func rows(_ list: MessageListModel) -> some View {
+        // In Sent and Drafts it matters more who the message is to than who it is from.
+        let role = session.selectedMailboxRole
+        let showRecipients = role == .sent || role == .drafts
+        let lastID = list.displayOrder.last, selectedID = session.selectedMessageID.flatMap(list.rowID(for:))
+        return LazyVStack(spacing: 0) {
+            ForEach(items(list)) { item in
+                switch item {
+                case let .header(section): header(section, list: list)
+                case let .row(message, previous):
+                    row(message, previous: previous, showRecipients: showRecipients, lastID: lastID, selectedID: selectedID)
+                }
+            }
+            if list.state == .loaded && (list.hasMore || list.loadMoreError != nil) {
+                ListFooter(list: list)
+            }
+        }
+        .padding(.bottom, Theme.Space.s)
+    }
+
+    private enum Item: Identifiable {
+        case header(ListSection)
+        /// `previous` is the row right above in the same section; nil for the first one.
+        case row(MessageRow, previous: MessageID?)
+        var id: ListItemID {
+            switch self {
+            case let .header(section): .header(section.kind)
+            case let .row(row, _): .row(row.id)
+            }
+        }
+    }
+
+    private func items(_ list: MessageListModel) -> [Item] {
+        list.sections.flatMap { section -> [Item] in
+            var items: [Item] = [.header(section)]
+            guard section.isCollapsed != true else { return items }
+            var previous: MessageID?
+            for row in section.rows {
+                items.append(.row(row, previous: previous))
+                previous = row.id
+            }
+            return items
+        }
+    }
+
+    @ViewBuilder
+    private func header(_ section: ListSection, list: MessageListModel) -> some View {
+        let title = switch section.kind {
+        case .important: "Important"
+        case .new: "New"
+        case .seen: "Seen"
+        }
+        let bar = SectionBar(title: title, count: section.rows.count, isCollapsed: section.isCollapsed)
+        if let isCollapsed = section.isCollapsed {
+            Button { list.toggleCollapsed(section.kind) } label: { bar }
+                .buttonStyle(.plain)
+                .help(isCollapsed ? "Show Messages" : "Hide Messages")
+        } else {
+            bar
+        }
+    }
+
+    /// Why the message is important. Not needed in Seen.
+    private func note(_ row: MessageRow) -> String? {
+        let list = session.messageList
+        return list.isInImportant(row.id) ? list.classifications[row.id]?.reason?.label : nil
+    }
+
+    private func row(_ row: MessageRow, previous: MessageID?, showRecipients: Bool, lastID: MessageID?,
+                     selectedID: MessageID?) -> some View {
+        MessageRowView(row: row, showRecipients: showRecipients, isSelected: selectedID == row.id,
+                       session: session, note: note(row),
+                       showsDivider: previous != nil && previous != selectedID)
+            .onTapGesture {
+                focus.wrappedValue = .list
+                session.openConversation(row.id)
+            }
+            .onAppear {
+                // The last row is on the screen: load the next page.
+                if row.id == lastID, session.messageList.loadsMoreByItself { session.messageList.loadMore() }
+            }
+    }
+
+    @ViewBuilder
+    private func overlay(_ list: MessageListModel) -> some View {
+        switch list.state {
+        case .idle:
+            // While there are no containers at all, the sidebar tells about loading or an error.
+            if session.sidebar.state == .loaded {
+                StateMessage(systemImage: "tray", title: "No Mailbox Selected")
+            }
+        case .loading:
+            ProgressView().controlSize(.small)
+        case let .failed(message):
+            StateMessage(systemImage: "exclamationmark.triangle", title: "Couldn’t Load Messages",
+                         message: message, actionTitle: "Try Again") { list.retry() }
+        case .loaded:
+            // If the server has more messages, an empty list will load them itself (see ListFooter).
+            if list.rows.isEmpty, !list.hasMore {
+                StateMessage(systemImage: "tray", title: "No Messages", message: "This mailbox is empty.")
+            }
+        }
+    }
+}
+
+// MARK: - Search results
+
+private struct SearchRows: View {
+    let session: MailSession
+    let focus: FocusState<ListFocus?>.Binding
+
+    private static let topID = "search-results"
+
+    var body: some View {
+        let search = session.search
+        let terms = search.highlightTerms
+        let highlighter = terms.isEmpty ? nil : SearchHighlighter(terms: terms)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    if search.isShowingSuggestions {
+                        SectionBar(title: "People")
+                        ForEach(Array(search.suggestions.enumerated()), id: \.element.id) { index, suggestion in
+                            SuggestionRow(suggestion: suggestion, isHighlighted: search.highlightedSuggestion == index,
+                                          choose: { search.choose(suggestion); focus.wrappedValue = .search },
+                                          write: { session.compose(to: suggestion.person) })
+                        }
+                    }
+                    ForEach(items(search)) { item in
+                        switch item {
+                        case let .header(section): header(section)
+                        case let .hit(hit, previous):
+                            row(hit.row, previous: previous, note: note(hit), highlighter: highlighter,
+                                matches: hit.others.isEmpty ? nil : .init(
+                                    count: hit.others.count, isExpanded: search.expanded.contains(hit.id),
+                                    toggle: { search.toggleExpanded(hit.id) }))
+                        case let .other(message, previous):
+                            row(message, previous: previous, highlighter: highlighter).padding(.leading, Theme.Space.l)
+                        }
+                    }
+                    if !search.results.isEmpty { ServerFooter(search: search) }
+                }
+                .padding(.bottom, Theme.Space.s)
+                .id(Self.topID)
+            }
+            .scrollContentBackground(.hidden)
+            .onChange(of: session.selectedMessageID) { _, id in
+                if let id, search.row(for: id) != nil { proxy.scrollTo(ListItemID.row(id)) }
+            }
+            .onChange(of: search.query) { proxy.scrollTo(Self.topID, anchor: .top) }
+            .onChange(of: search.person) { proxy.scrollTo(Self.topID, anchor: .top) }
+        }
+        .overlay { if search.results.isEmpty { empty(search) } }
+    }
+
+    private enum Item: Identifiable {
+        case header(SearchResultRow.Section)
+        /// `previous` is the row right above in the same section; nil for the first one.
+        case hit(SearchHit, previous: MessageID?)
+        /// One more found message of the same conversation.
+        case other(MessageRow, previous: MessageID?)
+        var id: ListItemID {
+            switch self {
+            case let .header(section): .header(section)
+            case let .hit(hit, _): .row(hit.id)
+            case let .other(row, _): .row(row.id)
+            }
+        }
+    }
+
+    private func items(_ search: SearchModel) -> [Item] {
+        let sections = SearchResultRow.Section.allCases.map { section in (section, search.results.filter { $0.section == section }) }
+            .filter { !$0.1.isEmpty }
+        // A single section needs no header if there are no people above it.
+        let hasHeaders = sections.count > 1 || search.isShowingSuggestions || sections.first?.0 == .copyOnly
+        var items: [Item] = []
+        for (section, hits) in sections {
+            if hasHeaders { items.append(.header(section)) }
+            var previous: MessageID?
+            for hit in hits {
+                items.append(.hit(hit, previous: previous))
+                previous = hit.id
+                guard search.expanded.contains(hit.id) else { continue }
+                for other in hit.others {
+                    items.append(.other(other, previous: previous))
+                    previous = other.id
+                }
+            }
+        }
+        return items
+    }
+
+    private func row(_ row: MessageRow, previous: MessageID?, note: String? = nil, highlighter: SearchHighlighter?,
+                     matches: MessageRowView.Matches? = nil) -> some View {
+        MessageRowView(row: row, showRecipients: row.from.first.map(session.isOwn) ?? false,
+                       isSelected: session.selectedMessageID == row.id, session: session, highlighter: highlighter,
+                       note: note, matches: matches,
+                       showsDivider: previous != nil && previous != session.selectedMessageID)
+            .onTapGesture {
+                focus.wrappedValue = .list
+                session.selectedMessageID = row.id
+            }
+    }
+
+    private func note(_ hit: SearchHit) -> String? { hit.isInText ? "In message text" : nil }
+
+    private func header(_ section: SearchResultRow.Section) -> some View {
+        switch section {
+        case .top: SectionBar(title: "Top Results")
+        case .other: SectionBar(title: "Messages")
+        case .copyOnly: SectionBar(title: "Only in Copy")
+        }
+    }
+
+    /// Until the server has answered, "nothing found" is not true yet.
+    @ViewBuilder
+    private func empty(_ search: SearchModel) -> some View {
+        if search.isSearching || search.serverState == .searching {
+            VStack(spacing: Theme.Space.s) {
+                ProgressView().controlSize(.small)
+                if !search.isSearching {
+                    Text("Searching the mail server…").font(Theme.Font.small).foregroundStyle(Theme.Palette.textSecondary)
+                }
+            }
+        } else {
+            switch search.serverState {
+            case let .failed(message):
+                StateMessage(systemImage: "magnifyingglass", title: "Nothing Found on This Mac", message: message,
+                             actionTitle: "Search Server Again") { search.searchOlderMail() }
+            case .more:
+                StateMessage(systemImage: "magnifyingglass", title: "No Results Yet", message: "Older mail hasn’t been searched.",
+                             actionTitle: "Search Older Mail") { search.searchOlderMail() }
+            case .idle, .searching, .complete:
+                StateMessage(systemImage: "magnifyingglass", title: "No Results", message: "No messages match your search.")
+            }
+        }
+    }
+}
+
+/// A person above the results: choose as a filter or write to them right away.
+private struct SuggestionRow: View {
+    let suggestion: PersonSuggestion
+    let isHighlighted: Bool
+    let choose: () -> Void
+    let write: () -> Void
+
+    @State private var isHovered = false
+
+    var body: some View {
+        let person = suggestion.person
+        HStack(spacing: Theme.Space.s) {
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 5) {
+                    Text(person.displayName).font(Theme.Font.bodyMedium).foregroundStyle(Theme.Palette.textPrimary)
+                    if !suggestion.rest.isEmpty {
+                        Text("+ “\(suggestion.rest)”").font(Theme.Font.small).foregroundStyle(Theme.Palette.textSecondary)
+                    }
+                }
+                if person.displayName != person.email {
+                    Text(person.email).font(Theme.Font.small).foregroundStyle(Theme.Palette.textTertiary)
+                }
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            Button("Write", action: write)
+                .buttonStyle(SubtleButtonStyle())
+                .help("New Message to \(person.email)")
+        }
+        .padding(.leading, MessageRowView.gutter)
+        .padding(.trailing, Theme.Space.m)
+        .frame(height: 44)
+        .background(RoundedRectangle(cornerRadius: MessageRowView.cornerRadius)
+            .fill(isHighlighted ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : .clear)))
+        .padding(.horizontal, MessageRowView.inset)
+        .contentShape(Rectangle())
+        .onTapGesture(perform: choose)
+        .onHover { isHovered = $0 }
+        .help("Show mail with \(person.email)")
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(named: "Show Mail", choose)
+    }
+}
+
+/// How the server search is going: running, failed, whether there are older messages.
+private struct ServerFooter: View {
+    let search: SearchModel
+
+    var body: some View {
+        VStack(spacing: Theme.Space.xs) {
+            switch search.serverState {
+            case .idle: EmptyView()
+            case .searching:
+                HStack(spacing: Theme.Space.s) {
+                    ProgressView().controlSize(.mini)
+                    caption("Searching the mail server…")
+                }
+            case .more:
+                Button("Search Older Mail") { search.searchOlderMail() }.buttonStyle(SubtleButtonStyle())
+            case .complete: caption("All mail has been searched.")
+            case let .failed(message):
+                caption("Showing only mail on this Mac. \(message)")
+                Button("Try Again") { search.searchOlderMail() }.buttonStyle(SubtleButtonStyle())
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(Theme.Space.m)
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.Font.small)
+            .foregroundStyle(Theme.Palette.textSecondary)
+            .multilineTextAlignment(.center)
+    }
+}
+
+// MARK: - List parts
+
+/// The title of a section: plain text on the list background, aligned with the text of the rows.
+private struct SectionBar: View {
+    let title: String
+    var count: Int?
+    /// nil means the section does not collapse.
+    var isCollapsed: Bool?
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 11.5, weight: .semibold))
+                .foregroundStyle(Theme.Palette.textSecondary)
+            if let count {
+                Text("\(count)")
+                    .font(Theme.Font.meta)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+            }
+            Spacer(minLength: 0)
+            if let isCollapsed {
+                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .accessibilityLabel(isCollapsed ? "Collapsed" : "Expanded")
+            }
+        }
+        .padding(.leading, MessageRowView.inset + MessageRowView.gutter)
+        .padding(.trailing, MessageRowView.inset + Theme.Space.m)
+        .frame(height: 30)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .background(Theme.Palette.listBackground)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// The container could not be refreshed, but messages from the database are visible.
+private struct ProblemBar: View {
+    let text: String
+    let button: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: Theme.Space.s) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(Theme.Font.smallIcon)
+                .foregroundStyle(Theme.Palette.flag)
+            Text(text)
+                .font(Theme.Font.small)
+                .foregroundStyle(Theme.Palette.textSecondary)
+                .lineLimit(1)
+                .help(text)
+            Spacer(minLength: 0)
+            Button(button, action: action)
+                .buttonStyle(.plain)
+                .font(Theme.Font.smallMedium)
+                .foregroundStyle(Theme.Palette.accentText)
+                .fixedSize()
+        }
+        .padding(.leading, MessageRowView.inset + MessageRowView.gutter)
+        .padding(.trailing, MessageRowView.inset + Theme.Space.m)
+        .frame(height: 30)
+        .background(Theme.Palette.listBackground)
+        .overlay(alignment: .bottom) { Hairline() }
+    }
+}
+
+private struct ListFooter: View {
+    let list: MessageListModel
+
+    var body: some View {
+        HStack {
+            Spacer()
+            if list.isLoadingMore {
+                ProgressView().controlSize(.small)
+            } else if let error = list.loadMoreError {
+                VStack(spacing: Theme.Space.xs) {
+                    Text(error)
+                        .font(Theme.Font.small)
+                        .foregroundStyle(Theme.Palette.textSecondary)
+                        .multilineTextAlignment(.center)
+                    Button("Try Again") { list.loadMore() }
+                        .buttonStyle(SubtleButtonStyle())
+                }
+            } else {
+                Button(list.loadsMoreByItself ? "Load More" : "Load Earlier Mail") { list.loadMore() }
+                    .buttonStyle(.plain)
+                    .font(Theme.Font.smallMedium)
+                    .foregroundStyle(Theme.Palette.accentText)
+                    .onAppear { if list.loadsMoreByItself { list.loadMore() } }
+            }
+            Spacer()
+        }
+        .padding(.vertical, Theme.Space.m)
+    }
+}

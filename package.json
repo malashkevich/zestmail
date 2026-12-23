@@ -1,0 +1,32 @@
+{
+  "name": "zestmail-tools",
+  "private": true,
+  "description": "Packages for the build tools of ZestMail: the message editor bundle and the design kit icons. The app itself needs no Node.",
+  "scripts": {
+    "editor": "node native/editor/build.mjs",
+    "design-icons": "node design/zest-mail-v3/tools/make_ui_icons.mjs"
+  },
+  "devDependencies": {
+    "@iconify-json/lucide": "1.2.150",
+    "@iconify-json/simple-icons": "1.2.101",
+    "@tiptap/core": "3.32.2",
+    "@tiptap/extension-image": "3.29.2",
+    "@tiptap/extensions": "3.32.2",
+    "@tiptap/pm": "3.32.2",
+    "@tiptap/starter-kit": "3.32.2",
+    "esbuild": "0.28.2"
+  },
+  "overrides": {
+    "@tiptap/extension-image": {
+      "@tiptap/core": "$@tiptap/core"
+    },
+    "prosemirror-view": "1.42.9",
+    "prosemirror-model": "1.25.12",
+    "prosemirror-transform": "1.12.4",
+    "prosemirror-commands": "1.7.2",
+    "prosemirror-schema-list": "1.5.1",
+    "prosemirror-history": "1.5.1",
+    "prosemirror-inputrules": "1.5.1",
+    "linkifyjs": "4.3.3"
+  }
+}

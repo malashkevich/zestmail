@@ -1,0 +1,157 @@
+import Foundation
+import ZestCore
+import ZestStore
+
+/// Engine settings. The defaults are cautious: real servers strictly limit the request rate.
+public struct EngineConfiguration: Sendable {
+    /// Messages per list page.
+    public var pageSize = 50
+    /// Containers that load by themselves on the first synchronization. The rest load on `open`.
+    public var eagerRoles: [MailboxRole] = [.inbox]
+    /// For how many of the newest Inbox messages the body is loaded in advance. 0 means none.
+    public var prefetchCount = 15
+    public var prefetchConcurrency = 1
+    /// The desired size of a `changes` batch; the backend may return more or less.
+    public var changesLimit = 100
+    /// How many pages per container to reread when the cursor is stale.
+    public var rebuildPageLimit = 6
+    /// How many identical actions to send in one request.
+    public var actionBatchSize = 100
+    /// After how many server errors in a row an action is cancelled. No network does not count.
+    public var maxActionAttempts = 5
+    /// The pause before an automatic retry; doubles up to `retryMaxDelay`.
+    public var retryBaseDelay: Duration = .seconds(2)
+    public var retryMaxDelay: Duration = .seconds(300)
+    /// If the server asks to wait no longer than this, the request waits and retries itself; otherwise it
+    /// fails.
+    public var maxInlineWait: Duration = .seconds(30)
+    /// Reread the container list for its counters no more often than this.
+    public var mailboxRefreshInterval: Duration = .seconds(15)
+    /// How long a sent message can be taken back.
+    public var undoSendDelay: Duration = .seconds(8)
+    /// How long after a dropped connection to look for the message in Sent: the server may still have been
+    /// receiving it.
+    public var sendVerifyDelay: Duration = .seconds(30)
+    /// How many times to try sending a message if each time it turns out it was not sent. After an unknown outcome
+    /// that the backend cannot clear up (`BackendCapabilities.confirmsUnsent`) there are no more attempts.
+    public var maxSendAttempts = 3
+    public init() {}
+}
+
+/// The user's intent. Messages and containers use the database's local identifiers.
+public enum MailIntent: Sendable, Equatable {
+    case setRead([MessageID], Bool)
+    case setFlagged([MessageID], Bool)
+    case archive([MessageID])
+    case trash([MessageID])
+    case move([MessageID], to: MailboxID)
+    /// Only with `capabilities.customLabels`.
+    case addLabel([MessageID], MailboxID)
+    case removeLabel([MessageID], MailboxID)
+}
+
+/// The state of the connection to the server. Lives in memory: starts from `idle` after launch.
+public struct EngineStatus: Sendable, Equatable {
+    public enum Connection: Sendable, Equatable {
+        /// No requests yet.
+        case idle
+        case online
+        /// No network. The engine retries by itself.
+        case offline
+        /// The server asks to wait. The engine will continue by itself.
+        case rateLimited
+        /// A new sign-in is needed. There are no retries: call `refresh()` after signing in.
+        case authenticationRequired
+    }
+    public var connection: Connection = .idle
+    /// A full synchronization (`refresh`) is running.
+    public var isSyncing = false
+    /// When a full synchronization last finished successfully.
+    public var lastSyncedAt: Date?
+    /// The last synchronization error, a text for display. nil after a success.
+    public var lastError: String?
+    public init() {}
+}
+
+public enum EngineError: Error, Sendable, Equatable {
+    /// The account has no container with this role (for example, an archive folder), the action is unavailable.
+    case noMailbox(MailboxRole)
+    case labelsNotSupported
+    /// The container cannot be a target: it does not exist or is computed ("All Mail").
+    case invalidTarget
+    /// The message is no longer on the server.
+    case messageUnavailable
+    /// The message was received but could not be parsed. The source is saved, `bodyState == .failed`.
+    case unreadableMessage
+    /// No recipient is specified.
+    case noRecipients
+    case invalidAddress(String)
+    /// The attachments together exceed the limit.
+    case attachmentsTooLarge(limit: Int)
+    /// The message is already being sent and cannot be changed.
+    case messageIsBeingSent
+}
+
+extension EngineError: LocalizedError {
+    public var errorDescription: String? {
+        switch self {
+        case let .noMailbox(role): "This account has no \(role.rawValue) mailbox."
+        case .labelsNotSupported: "This account doesn’t support labels."
+        case .invalidTarget: "Messages can’t be placed in this mailbox."
+        case .messageUnavailable: "This message is no longer on the server."
+        case .unreadableMessage: "This message is damaged and can’t be displayed."
+        case .noRecipients: "Add at least one recipient."
+        case let .invalidAddress(address): "“\(address)” isn’t a valid email address."
+        case let .attachmentsTooLarge(limit):
+            "Attachments can’t be larger than \(limit / 1_048_576) MB in total."
+        case .messageIsBeingSent: "This message is already being sent."
+        }
+    }
+}
+
+/// How to treat a backend error.
+enum Failure {
+    /// No network, the outcome is unknown. Retry as many times as needed.
+    case offline
+    case rateLimited(Duration?)
+    case authentication
+    case cancelled
+    /// A server failure, the outcome is unknown. Retry a limited number of times.
+    case transient
+    case permanent(ActionFailure)
+
+    init(_ error: any Error) {
+        guard let error = error as? BackendError else {
+            self = error is CancellationError ? .cancelled : .transient
+            return
+        }
+        switch error {
+        case .offline: self = .offline
+        case let .rateLimited(retryAfter): self = .rateLimited(retryAfter.map { .seconds(max($0, 0)) })
+        case .authenticationRequired: self = .authentication
+        case .notFound:
+            self = .permanent(.init(code: .notFound, message: "The message or mailbox no longer exists on the server."))
+        case .notImplemented:
+            self = .permanent(.init(code: .unsupported, message: "This mail service doesn’t support this action."))
+        case let .server(status, message):
+            // 0 means there was no response; 408 and 429 mean "try later".
+            if status >= 400, status < 500, status != 408, status != 429 {
+                let detail = message.isEmpty ? "." : ": \(message)"
+                self = .permanent(.init(code: .rejected, message: "The server refused this action\(detail)"))
+            } else {
+                self = .transient
+            }
+        }
+    }
+
+    static func describe(_ error: any Error) -> String {
+        switch Failure(error) {
+        case .offline: "No connection to the mail server."
+        case .rateLimited: "The mail server asked to slow down."
+        case .authentication: "Sign in again to continue."
+        case .cancelled: "Cancelled."
+        case .transient: "The mail server isn’t responding properly. Trying again soon."
+        case let .permanent(failure): failure.message
+        }
+    }
+}

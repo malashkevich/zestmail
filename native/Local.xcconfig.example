@@ -1,0 +1,31 @@
+// Copy to native/Local.xcconfig (it is in .gitignore) and fill in:
+//   cp Local.xcconfig.example Local.xcconfig
+// Rebuild the app after a change: the values go to Info.plist (keys GoogleClientID, HubspotClientID and so on).
+//
+// Note: "//" starts a comment in xcconfig, so don't put URLs here. Google client identifiers contain only
+// letters, digits, dots and hyphens, which is safe.
+
+// OAuth client from Google Cloud Console (type Desktop), for example
+// 1234567890-abcdefg.apps.googleusercontent.com
+GOOGLE_CLIENT_ID =
+
+// The "secret" of a Desktop client (leave empty for an iOS client).
+GOOGLE_CLIENT_SECRET =
+
+// Only for a Web application client: the redirect address
+// http://localhost:PORT/PATH must be registered for the client in Google Cloud. Leave empty for a Desktop
+// client.
+GOOGLE_REDIRECT_PORT =
+GOOGLE_REDIRECT_PATH =
+
+// The HubSpot app. Its redirect addresses must include
+// http://localhost:3000/api/hubspot/callback. Leave empty to build without HubSpot.
+// The secret ends up inside the built app: don't give the app to anyone it isn't meant for.
+HUBSPOT_CLIENT_ID =
+HUBSPOT_CLIENT_SECRET =
+
+// Signing with an Apple Development certificate, so that macOS asks for Keychain access once and not after every
+// build. The team ID is in Xcode → Settings → Accounts. Without these lines the app is signed ad hoc.
+// CODE_SIGN_STYLE = Automatic
+// CODE_SIGN_IDENTITY = Apple Development
+// DEVELOPMENT_TEAM =

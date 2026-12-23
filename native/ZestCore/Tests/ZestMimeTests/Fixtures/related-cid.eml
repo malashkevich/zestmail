@@ -1,0 +1,45 @@
+From: news@example.com
+To: anna@example.org
+Subject: Newsletter
+Date: Wed, 23 Dec 2026 12:00:00 +0100
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="OUTER"
+
+--OUTER
+Content-Type: multipart/related; boundary="REL"; type="multipart/alternative"
+
+--REL
+Content-Type: multipart/alternative; boundary="ALT"
+
+--ALT
+Content-Type: text/plain; charset=utf-8
+
+Logo: [logo] Bye
+
+--ALT
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+<html><body><p>Logo:</p><img src=3D"cid:logo@zestmail" alt=3D"logo"><p>Bye</p=
+></body></html>
+--ALT--
+
+--REL
+Content-Type: image/png; name="logo.png"
+Content-ID: <logo@zestmail>
+Content-Disposition: inline; filename="logo.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6
+kgAAAABJRU5ErkJggg==
+--REL--
+
+--OUTER
+Content-Type: image/png
+Content-ID: <unused@zestmail>
+Content-Disposition: attachment; filename="photo.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6
+kgAAAABJRU5ErkJggg==
+--OUTER--
