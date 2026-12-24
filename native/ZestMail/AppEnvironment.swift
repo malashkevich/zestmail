@@ -124,7 +124,8 @@ struct AppEnvironment {
                 signIn: .browser(connector),
                 // The same as `GmailBackend.capabilities`.
                 capabilities: BackendCapabilities(containerKind: .labels, serverThreads: true, syncScope: .account,
-                                                  keepsSentCopy: true, customLabels: true)),
+                                                  keepsSentCopy: true, customLabels: true,
+                                                  searchesFilenames: true)),
                         // The same as `ImapBackend.capabilities`.
                         otherMail(ImapConnector(), capabilities: BackendCapabilities(
                             containerKind: .folders, serverThreads: false, syncScope: .mailbox,

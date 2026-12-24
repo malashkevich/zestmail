@@ -35,6 +35,8 @@ struct MessageListView: View {
                     .accessibilityHidden(session.search.isActive)
                 if session.search.isActive {
                     SearchRows(session: session, focus: $focus)
+                } else if session.search.isShowingRecents {
+                    RecentSearches(search: session.search, focus: $focus)
                 }
             }
             .focusable(interactions: .edit)
@@ -240,10 +242,19 @@ private struct SearchRows: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if search.isShowingSuggestions {
+                    if !search.completions.isEmpty {
+                        SectionBar(title: "Filters")
+                        ForEach(Array(search.completions.enumerated()), id: \.element.id) { index, completion in
+                            SearchCompletionRow(completion: completion, isHighlighted: search.highlightedSuggestion == index) {
+                                search.choose(completion)
+                                focus.wrappedValue = .search
+                            }
+                        }
+                    }
+                    if !search.suggestions.isEmpty {
                         SectionBar(title: "People")
                         ForEach(Array(search.suggestions.enumerated()), id: \.element.id) { index, suggestion in
-                            SuggestionRow(suggestion: suggestion, isHighlighted: search.highlightedSuggestion == index,
+                            SuggestionRow(suggestion: suggestion, isHighlighted: search.highlightedSuggestion == index + search.completions.count,
                                           choose: { search.choose(suggestion); focus.wrappedValue = .search },
                                           write: { session.compose(to: suggestion.person) })
                         }
@@ -272,7 +283,7 @@ private struct SearchRows: View {
             .onChange(of: search.query) { proxy.scrollTo(Self.topID, anchor: .top) }
             .onChange(of: search.person) { proxy.scrollTo(Self.topID, anchor: .top) }
         }
-        .overlay { if search.results.isEmpty { empty(search) } }
+        .overlay { if search.results.isEmpty, search.completions.isEmpty { empty(search) } }
     }
 
     private enum Item: Identifiable {
@@ -320,6 +331,7 @@ private struct SearchRows: View {
                        showsDivider: previous != nil && previous != session.selectedMessageID)
             .onTapGesture {
                 focus.wrappedValue = .list
+                session.search.remember()
                 session.selectedMessageID = row.id
             }
     }
@@ -344,6 +356,8 @@ private struct SearchRows: View {
                     Text("Searching the mail server…").font(Theme.Font.small).foregroundStyle(Theme.Palette.textSecondary)
                 }
             }
+        } else if search.isIncomplete {
+            StateMessage(systemImage: "magnifyingglass", title: "Keep Typing", message: "The filter needs a value.")
         } else {
             switch search.serverState {
             case let .failed(message):
@@ -353,7 +367,8 @@ private struct SearchRows: View {
                 StateMessage(systemImage: "magnifyingglass", title: "No Results Yet", message: "Older mail hasn’t been searched.",
                              actionTitle: "Search Older Mail") { search.searchOlderMail() }
             case .idle, .searching, .complete:
-                StateMessage(systemImage: "magnifyingglass", title: "No Results", message: "No messages match your search.")
+                StateMessage(systemImage: "magnifyingglass", title: "No Results",
+                             message: search.filters.lazy.compactMap(\.problem).first.map { $0 + "." } ?? "No messages match your search.")
             }
         }
     }

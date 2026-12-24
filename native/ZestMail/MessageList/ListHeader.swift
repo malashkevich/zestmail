@@ -41,6 +41,7 @@ struct ListHeader: View {
                 .padding(.horizontal, Theme.Space.m)
                 .padding(.bottom, Theme.Space.s)
             }
+            if !session.search.filters.isEmpty { SearchFilterRow(search: session.search) }
         }
     }
 }
@@ -158,6 +159,7 @@ private struct SearchField: View {
                     return .handled
                 }
                 .onKeyPress(.upArrow) { search.moveSuggestion(-1) ? .handled : .ignored }
+                .onKeyPress(.tab) { search.complete() ? .handled : .ignored }
                 .onKeyPress(.escape) {
                     if search.isShowingSuggestions {
                         search.dismissSuggestions()
@@ -203,10 +205,9 @@ private struct SearchField: View {
         return title.isEmpty ? "Search" : "Search \(title)"
     }
 
-    /// Return chooses a person only if they were reached with an arrow key: what is typed is text first of all.
+    /// Return chooses a line only if it was reached with an arrow key: what is typed is text first of all.
     private func submit() {
-        if let index = session.search.highlightedSuggestion, session.search.suggestions.indices.contains(index) {
-            session.search.choose(session.search.suggestions[index])
+        if session.search.chooseHighlighted() {
             focus.wrappedValue = .search
         } else {
             goToResults()
@@ -216,6 +217,7 @@ private struct SearchField: View {
     /// Hand the keys over to the list. If the open message is not among the rows on the screen, the first one
     /// opens.
     private func goToResults() {
+        session.search.remember()
         session.search.dismissSuggestions()
         focus.wrappedValue = .list
         let order = session.displayOrder
