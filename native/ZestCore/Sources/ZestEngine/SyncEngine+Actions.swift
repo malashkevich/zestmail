@@ -30,7 +30,7 @@ extension SyncEngine {
     /// Puts the messages back where they were before the action, or gives them back their marks: at once in the database, and through the queue on the
     /// server. An action that has not been sent yet is never sent. Works offline.
     public func undo(_ undo: MailUndo) async throws {
-        try await store.undo(undo.changes, account: account)
+        try await store.undo(undo.changes, policy: undo.policy, account: account)
         kickQueue()
     }
 

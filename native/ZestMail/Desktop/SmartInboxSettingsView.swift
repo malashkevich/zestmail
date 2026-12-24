@@ -7,6 +7,7 @@ struct SmartInboxSettingsView: View {
     let sessions: [MailSession]
     /// The mailbox to start with.
     let onScreen: MailSession.ID?
+    let grantAccess: (MailSession) -> Void
 
     @State private var mailbox: AccountID?
 
@@ -32,6 +33,7 @@ struct SmartInboxSettingsView: View {
                         }
                     }
                 }
+                ScreeningSettings(session: session) { grantAccess(session) }
             }
         } else {
             SettingsPage(.smartInbox) { SettingsNote("Sign in to a mailbox to arrange its Inbox.") }

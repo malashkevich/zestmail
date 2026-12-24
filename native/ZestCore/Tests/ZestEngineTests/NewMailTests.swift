@@ -6,7 +6,7 @@ import ZestStore
 @testable import ZestEngine
 
 /// Collects announcements from the moment it is created.
-private final class Announcements: Sendable {
+final class Announcements: Sendable {
     private let state = Mutex<[[MessageID]]>([])
     private let task: Mutex<Task<Void, Never>?> = Mutex(nil)
 
@@ -21,7 +21,7 @@ private final class Announcements: Sendable {
     /// Announcements are asynchronous: a marker message shows that everything before it has been delivered.
     func subjects(_ h: Harness) async throws -> [[String]] {
         let marker = "Marker \(UUID().uuidString)"
-        try await h.backend.deliver(subject: marker, date: Date())
+        try await h.backend.deliver(from: ann, subject: marker, date: Date())
         try await h.engine.refresh()
         let id = try await h.row(marker).id
         try await eventually("the marker is announced") { portions.contains { $0.contains(id) } }

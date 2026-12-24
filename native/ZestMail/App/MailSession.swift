@@ -45,6 +45,8 @@ final class MailSession: Identifiable {
     let remoteImages: RemoteImages
     /// The addresses to write from, and the signatures.
     let senders: SendersModel
+    /// Blocked senders, muted conversations and the Screener. The actions are in `MailSession+Screening`.
+    let screening: ScreeningModel
     private let calendar: CalendarLink?
     private let notifier: MailNotifier
 
@@ -55,6 +57,7 @@ final class MailSession: Identifiable {
             selectedMessageID = nil
             resetSelection()
             if let selectedMailboxID {
+                screening.isOpen = false
                 messageList.show(selectedMailboxID)
             } else {
                 messageList.clear()
@@ -140,6 +143,7 @@ final class MailSession: Identifiable {
         self.settings = settings
         self.preferences = preferences
         senders = SendersModel(store: store, account: accountID)
+        screening = ScreeningModel(store: store, engine: engine, account: accountID)
         let remoteImages = RemoteImages(settings: settings, preferences: preferences)
         self.remoteImages = remoteImages
         self.calendar = calendar
@@ -184,6 +188,7 @@ final class MailSession: Identifiable {
         sidebar.start()
         messageList.start()
         directory.start()
+        screening.start()
         senders.start(earlier: settings.string(.signature)) { [settings] in settings.remove(.signature) }
         hubspot?.start()
         notifier.start(newMail: engine.newMail())
@@ -263,7 +268,7 @@ final class MailSession: Identifiable {
     /// - Parameter drafts: the messages that were being written.
     func resume(from previous: MailSession, drafts: [DraftID]) async {
         sidebar.expanded = previous.sidebar.expanded
-        if let mailbox = previous.selectedMailboxID { selectedMailboxID = mailbox }
+        if let mailbox = previous.selectedMailboxID { selectedMailboxID = mailbox } else if previous.isShowingScreener { openScreener() }
         selectedMessageID = previous.selectedMessageID
         toast = previous.toast
         undoable = previous.undoable
@@ -291,6 +296,8 @@ final class MailSession: Identifiable {
     /// The user has opened a conversation. When that makes it read is up to the settings.
     private func openConversationWasSeen() {
         readTask?.cancel()
+        // Looking at somebody in the Screener is not reading their mail: once allowed, it is new.
+        guard !isShowingScreener else { return }
         switch preferences.value.markAsRead {
         case .opened: markOpenConversationRead()
         case .manually: break
@@ -316,7 +323,8 @@ final class MailSession: Identifiable {
 
     /// The order of rows on the screen: search results if search is active, otherwise the container's messages.
     var displayOrder: [MessageID] {
-        search.isActive ? search.displayOrder : messageList.displayOrder
+        if isShowingScreener { return screening.waiting.map(\.latest.id) }
+        return search.isActive ? search.displayOrder : messageList.displayOrder
     }
 
     func row(for id: MessageID) -> MessageRow? {
@@ -361,7 +369,7 @@ final class MailSession: Identifiable {
     }
 
     /// - Parameter areWhole: `ids` already has all messages of the conversations.
-    private func wholeConversations(_ ids: [MessageID], areWhole: Bool = false) -> [MessageID] {
+    func wholeConversations(_ ids: [MessageID], areWhole: Bool = false) -> [MessageID] {
         if areWhole { return ids }
         var seen = Set<MessageID>()
         return ids.flatMap { id in [id] + conversationRows(of: id).map(\.id) }.filter { seen.insert($0).inserted }
@@ -650,7 +658,7 @@ final class MailSession: Identifiable {
         return key == email.lowercased() || messageList.inbox.aliases.contains(key)
     }
 
-    private func savePreference(_ write: @escaping @Sendable (Store) async throws -> Void) {
+    func savePreference(_ write: @escaping @Sendable (Store) async throws -> Void) {
         guard !isClosed else { return }
         let store = self.store
         Task {
@@ -841,7 +849,7 @@ final class MailSession: Identifiable {
         }
     }
 
-    private func showActionToast(_ text: String, canUndo: Bool) {
+    func showActionToast(_ text: String, canUndo: Bool) {
         actionToast = .init(id: (actionToast?.id ?? 0) + 1, text: text, canUndo: canUndo)
         actionToastTask?.cancel()
         actionToastTask = Task {
@@ -917,11 +925,16 @@ final class MailSession: Identifiable {
     ///   - undoTitle: the name of the action in "Undo …".
     ///   - done: the text of the banner with "Undo". It appears only if there is something to undo.
     func perform(_ intent: ZestEngine.MailIntent, undoTitle: String = "", done: String? = nil) {
+        run(undoTitle: undoTitle, done: done) { try await $0.perform(intent) }
+    }
+
+    /// The same for an action of the engine that is not a `MailIntent`.
+    func run(undoTitle: String, done: String?, _ action: @escaping @Sendable (SyncEngine) async throws -> MailUndo) {
         guard !isClosed else { return }
         let engine = self.engine
         Task {
             do {
-                let undo = try await engine.perform(intent)
+                let undo = try await action(engine)
                 guard let done, !undo.isEmpty else { return }
                 undoable = undoable.suffix(Self.undoLimit - 1) + [UndoableAction(title: undoTitle, undo: undo)]
                 showActionToast(done, canUndo: true)
@@ -934,7 +947,7 @@ final class MailSession: Identifiable {
     }
 
     /// The message is about to leave the list: open what the settings say instead.
-    private func moveSelection(awayFrom ids: [MessageID]) {
+    func moveSelection(awayFrom ids: [MessageID]) {
         if leaveSelection(with: ids) { return }
         guard let current = selectedMessageID, ids.contains(current) else { return }
         // Selecting marks as read, and nobody sees the neighbour while another mailbox is on the screen.
@@ -1012,14 +1025,19 @@ final class MailSession: Identifiable {
 
     /// Which of the new messages the user wants to hear about. Asked for every batch, so a change applies at once.
     private func worthNotifying(_ rows: [MessageRow]) async -> [MessageRow] {
-        guard preferences.value.mailNotifications else { return [] }
-        guard preferences.value.importantNotificationsOnly else { return rows }
+        let policy = try? await store.mailPolicy(of: accountID).fetch()
+        let choice = NotificationChoice(isOn: preferences.value.mailNotifications, onlyImportant: preferences.value.importantNotificationsOnly,
+                                        senders: policy?.notifications ?? .init())
+        let verdicts = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, choice.verdict(on: $0.from.first)) })
+        let rows = rows.filter { verdicts[$0.id] != .no }
+        guard verdicts.values.contains(.ifImportant) else { return rows }
         // From the database: the list may show another mailbox, or not know the new messages yet.
         guard let state = try? await store.inboxState(of: accountID).fetch() else { return rows }
         let classifier = InboxClassifier(owner: email, state: state)
         let inbox = (try? await store.mailbox(of: accountID, role: .inbox).fetch()) ?? nil
         var important: [MessageRow] = []
         for row in rows {
+            if verdicts[row.id] == .yes { important.append(row); continue }
             var messages = [row]
             // As in the list, the whole conversation counts.
             if let inbox, let thread = row.threadID,
@@ -1077,7 +1095,9 @@ final class MailSession: Identifiable {
         case (0, []) where !event.isARepeat: reply(replyKey(for: .reply) == "A" ? .reply : .replyAll)    // A
         case (3, []) where !event.isARepeat: reply(.forward)           // F
         case (16, []) where !event.isARepeat: return answerInvitation(.accepted)    // Y
-        case (46, []) where !event.isARepeat: return answerInvitation(.tentative)   // M
+        case (46, []) where !event.isARepeat:                          // M
+            if reader.invitation.invitation != nil { return answerInvitation(.tentative) }
+            toggleMuteSelected()
         case (45, []) where !event.isARepeat: return answerInvitation(.declined)    // N
         case (18, .shift) where !event.isARepeat: toggleJunkSelected()               // !
         case (9, []) where !event.isARepeat: pickMailboxForSelected(.move)           // V
@@ -1126,6 +1146,7 @@ final class MailSession: Identifiable {
         search.cancel()
         directory.cancel()
         senders.cancel()
+        screening.cancel()
         hubspot?.cancel()
     }
 

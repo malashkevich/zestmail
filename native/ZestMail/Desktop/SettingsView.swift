@@ -73,11 +73,14 @@ struct SettingsView: View {
 
     @ViewBuilder private var content: some View {
         switch model.settingsPane {
-        case .general: GeneralSettingsView(preferences: model.preferences, loginItem: model.loginItem, mailHandler: model.mailHandler)
+        case .general: GeneralSettingsView(preferences: model.preferences, loginItem: model.loginItem, mailHandler: model.mailHandler, sessions: model.sessions)
         case .accounts: AccountsSettingsView(model: model)
         case .reading: ReadingSettingsView(preferences: model.preferences, sessions: model.sessions)
         case .composing: ComposingSettingsView(preferences: model.preferences, sessions: model.sessions, contacts: model.contacts)
-        case .smartInbox: SmartInboxSettingsView(sessions: model.sessions, onScreen: model.session?.id)
+        case .smartInbox: SmartInboxSettingsView(sessions: model.sessions, onScreen: model.session?.id) {
+                model.showMainWindow()
+                model.signInAgain(to: $0)
+            }
         case .calendar:
             // There is none until the database is open.
             if let calendar = model.calendar {

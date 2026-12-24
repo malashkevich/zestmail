@@ -8,6 +8,7 @@ struct GeneralSettingsView: View {
     @Bindable var preferences: PreferencesModel
     let loginItem: LoginItem
     let mailHandler: MailHandler
+    var sessions: [MailSession] = []
 
     var body: some View {
         SettingsPage(.general) {
@@ -33,6 +34,7 @@ struct GeneralSettingsView: View {
                     Button("Notification Settings…", action: openNotificationSettings).settingsButton()
                 }
             }
+            SenderNotificationSettings(sessions: sessions)
             // Under the notifications: the self-check of the settings knows where those are.
             SettingsSection("Default Email App") {
                 SettingsRow(title: mailHandler.isThisApp ? "\(Brand.name) is your default email app" : "Open email links in \(Brand.name)",

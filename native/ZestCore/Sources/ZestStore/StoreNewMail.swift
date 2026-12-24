@@ -13,7 +13,8 @@ extension Store {
     ///
     /// Not every unknown message in Inbox is new: another client can mark an old one unread or move it back from the
     /// archive. So the message must be younger than the previous synchronization and belong to the loaded part of
-    /// the list. The user's own mail, drafts and what has already been read are left out.
+    /// the list. The user's own mail, drafts and what has already been read are left out, and so is what the policy has
+    /// dealt with (StorePolicy): mail from blocked senders and in muted conversations, senders who wait in the Screener.
     /// - Parameter since: when the scope was last read before these messages.
     package func newMail(among ids: [MessageID], since: Date, account: AccountID) async throws -> [MessageID] {
         guard !ids.isEmpty else { return [] }
@@ -26,6 +27,7 @@ extension Store {
                 """, arguments: [account]) else { return [] }
             let owner = try String.fetchOne(db, sql: "SELECT email FROM account WHERE id = ?", arguments: [account]) ?? ""
             let own = try Self.aliases(of: account, in: db).union([Self.addressKey(owner)])
+            let screened = try Self.screened(in: inbox, db)
             var found: [(id: MessageID, date: Int64)] = []
             for chunk in ids.chunks(of: 500) {
                 // A twin is the same message moved here from another folder.
@@ -36,8 +38,9 @@ extension Store {
                       AND \(Self.isLoaded("m.date", in: "mm.mailbox_id"))
                       AND NOT EXISTS (SELECT 1 FROM message_mailbox s JOIN mailbox b ON b.id = s.mailbox_id
                                       WHERE s.message_id = m.id AND b.role = 'sent')
-                      AND m.id IN (\(databaseQuestionMarks(count: chunk.count)))
-                    """, arguments: [inbox, limit] + StatementArguments(chunk))
+                      AND NOT EXISTS (SELECT 1 FROM policy_log p WHERE p.account_id = m.account_id AND p.message_key = \(Self.policyKey))
+                      AND m.id IN (\(databaseQuestionMarks(count: chunk.count))) \(screened.condition("m.id"))
+                    """, arguments: [inbox, limit] + StatementArguments(chunk) + screened.arguments)
                 for row in rows {
                     let from = try DatabaseJSON.decode([EmailAddress].self, from: row["from_json"])
                     guard !from.contains(where: { own.contains(Self.addressKey($0.email)) }) else { continue }

@@ -26,24 +26,32 @@ extension Store {
     /// `MailboxItem.unreadCount`. An account whose containers are not loaded yet has 0.
     public func inboxUnreadCounts() -> StoreQuery<[AccountID: Int]> {
         query { db in
+            let held = try Self.screenedUnread(db)
             var counts: [AccountID: Int] = [:]
             for row in try Row.fetchAll(db, sql: """
                 SELECT a.id, COALESCE((SELECT b.unread_count FROM mailbox b WHERE b.account_id = a.id AND b.role = 'inbox'
                                        ORDER BY b.position LIMIT 1), 0) AS unread
                 FROM account a
-                """) { counts[row["id"]] = row["unread"] }
+                """) { counts[row["id"]] = max(0, row["unread"] - held[row["id"], default: 0]) }
             return counts
         }
     }
 
-    /// Containers in the server's order. The tree is built by `parentID`.
+    /// Containers in the server's order. The tree is built by `parentID`. What waits in the Screener is not among the unread
+    /// messages of Inbox.
     public func mailboxes(of account: AccountID) -> StoreQuery<[MailboxItem]> {
         query { db in
-            try Row.fetchAll(db, sql: "\(MailboxItem.select) WHERE account_id = ? ORDER BY position, id",
-                             arguments: [account]).map(MailboxItem.init(row:))
+            let held = try Self.screenedUnread(db)[account, default: 0]
+            return try Row.fetchAll(db, sql: "\(MailboxItem.select) WHERE account_id = ? ORDER BY position, id",
+                                    arguments: [account]).map { row in
+                var item = MailboxItem(row: row)
+                if item.role == .inbox { item.unreadCount = max(0, item.unreadCount - held) }
+                return item
+            }
         }
     }
 
+    /// Its counters include what waits in the Screener, unlike those of `mailboxes(of:)`.
     public func mailbox(_ id: MailboxID) -> StoreQuery<MailboxItem?> {
         query(regions: [Table("mailbox").filter(key: id.rawValue)]) { db in
             try Row.fetchOne(db, sql: "\(MailboxItem.select) WHERE id = ?", arguments: [id]).map(MailboxItem.init(row:))
@@ -74,6 +82,8 @@ extension Store {
     ///
     /// For a growing list it is convenient to observe one query with an increasing `limit`. There are no
     /// messages older than the loaded pages here: there would be unnoticeable gaps between them and the rest.
+    ///
+    /// Inbox does not have the messages that wait in the Screener, see `screenedSenders(of:)`.
     public func messages(in mailbox: MailboxID, limit: Int, after: ListCursor? = nil) -> StoreQuery<[MessageRow]> {
         query { db in
             var arguments: StatementArguments = [mailbox]
@@ -82,6 +92,9 @@ extension Store {
                 condition += " AND (mm.date, mm.message_id) < (?, ?)"
                 arguments += [after.date, after.id]
             }
+            let screened = try Self.screened(in: mailbox, db)
+            condition += screened.condition("mm.message_id")
+            arguments += screened.arguments
             arguments += [limit]
             return try Row.fetchAll(db, sql: """
                 SELECT \(MessageRow.columns) FROM message_mailbox mm
@@ -95,10 +108,11 @@ extension Store {
     /// Together with `rows(_:)` it suits a table that fetches the visible rows itself.
     public func messageIDs(in mailbox: MailboxID) -> StoreQuery<[MessageID]> {
         query { db in
-            try MessageID.fetchAll(db, sql: """
+            let screened = try Self.screened(in: mailbox, db)
+            return try MessageID.fetchAll(db, sql: """
                 SELECT message_id FROM message_mailbox WHERE mailbox_id = ?1 AND \(Self.isLoaded("date", in: "?1"))
-                ORDER BY date DESC, message_id DESC
-                """, arguments: [mailbox])
+                \(screened.condition("message_id")) ORDER BY date DESC, message_id DESC
+                """, arguments: [mailbox] + screened.arguments)
         }
     }
 
@@ -237,11 +251,12 @@ extension Store {
     /// The thread's messages that are in this container, newest first, also those the list has not been scrolled to.
     public func messages(inThread id: ThreadID, mailbox: MailboxID) -> StoreQuery<[MessageRow]> {
         query { db in
-            try Row.fetchAll(db, sql: """
+            let screened = try Self.screened(in: mailbox, db)
+            return try Row.fetchAll(db, sql: """
                 SELECT \(MessageRow.columns) FROM message m JOIN message_mailbox mm ON mm.message_id = m.id AND mm.mailbox_id = ?
                 LEFT JOIN thread t ON t.id = m.thread_id
-                WHERE m.thread_id = ? AND m.detached_at IS NULL ORDER BY m.date DESC, m.id DESC
-                """, arguments: [mailbox, id]).map(MessageRow.init(row:))
+                WHERE m.thread_id = ? AND m.detached_at IS NULL \(screened.condition("m.id")) ORDER BY m.date DESC, m.id DESC
+                """, arguments: [mailbox, id] + screened.arguments).map(MessageRow.init(row:))
         }
     }
 

@@ -36,7 +36,8 @@ import Testing
             "response_type": "code",
             "scope": "openid email https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events "
                 + "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.freebusy "
-                + "https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts.other.readonly",
+                + "https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts.other.readonly "
+                + "https://www.googleapis.com/auth/gmail.settings.basic",
             "state": "st-1",
             "code_challenge": "ch+/=",
             "code_challenge_method": "S256",

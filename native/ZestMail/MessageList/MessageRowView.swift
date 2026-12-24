@@ -178,6 +178,15 @@ struct MessageRowView: View {
                     .fixedSize()
                     .accessibilityLabel("\(row.threadMessageCount) messages in conversation")
             }
+            if session.isMuted(row) {
+                Text("Muted")
+                    .font(Self.chipFont)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .padding(.horizontal, 5)
+                    .frame(height: 16)
+                    .background(RoundedRectangle(cornerRadius: Self.chipRadius).fill(Theme.Palette.pressed))
+                    .fixedSize()
+            }
             // A compact row has no third line for it.
             if isCompact { noteLabel }
         }
@@ -331,5 +340,6 @@ struct PriorityMenu: View {
             let isVIP = session.isVIP(sender)
             Button(isVIP ? "Remove Sender from VIPs" : "Make Sender a VIP") { session.setVIP(sender, !isVIP) }
         }
+        SenderPolicyMenu(session: session, row: row)
     }
 }

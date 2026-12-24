@@ -16,7 +16,8 @@ private struct Dump: Equatable {
         var tables = ["account": "id = ?1"]
         for table in ["mailbox", "thread", "thread_reference", "message", "retired_remote_id", "sync_state", "pending_action", "outbox",
                       "draft", "inbox_vip", "inbox_mark", "written_to", "crm_logged", "calendar",
-                      "signature", "identity", "contact", "contact_list", "unsubscribed_list"] { tables[table] = "account_id = ?1" }
+                      "signature", "identity", "contact", "contact_list", "unsubscribed_list",
+                      "mail_policy", "sender_rule", "sender_filter", "muted_conversation", "known_sender", "policy_log"] { tables[table] = "account_id = ?1" }
         for table in ["calendar_event", "calendar_write", "calendar_server_state"] {
             tables[table] = "calendar_id IN (SELECT id FROM calendar WHERE account_id = ?1)"
         }
@@ -89,6 +90,14 @@ private func fill(_ box: Box, word: String) async throws -> Filled {
     try await store.setUnsubscribed(.page, listOf: ids[0], account: account)
     try await store.setCrmRecord("record \(word)", for: "m1@x", account: account)
     try await store.write { db in try Store.rememberWrittenTo([bob], account: account, in: db) }
+    let blocked = SenderKey(rawValue: "offers@\(word).example")!
+    _ = try await store.decide(.blocked, about: [blocked], cleaning: false, account: account)
+    try await store.saveFilter(RemoteFilterID("f1"), for: blocked, place: .trash, account: account)
+    try await store.setScreening(true, account: account)
+    try await store.write { db in
+        try db.execute(sql: "INSERT INTO muted_conversation (account_id, key, muted_at) VALUES (?, ?, 1)", arguments: [account, "rfc:\(word)@x"])
+        try db.execute(sql: "INSERT INTO policy_log (account_id, message_key, at) VALUES (?, ?, 1)", arguments: [account, word])
+    }
     try await store.addSignature(name: "Main", html: word, account: account, isDefault: true)
     try await store.applyContacts(ContactChanges(upserts: [RemoteContact(id: .init("c1"), name: word, emails: [bob.email])]), in: .saved, isFull: true, account: account)
     try await store.saveCalendars([RemoteCalendar(id: .init("main"), name: "Main", isPrimary: true, canEdit: true)], account: account)

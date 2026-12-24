@@ -114,18 +114,20 @@ extension FakeBackend {
     ///     folder.
     ///   - parent: the message this one replies to: fills in References and the thread.
     ///   - mailbox: nil means Inbox.
+    ///   - recipients: the addresses in To. nil means only the owner.
     @discardableResult
     public func deliver(from: EmailAddress = EmailAddress(name: "New Sender", email: "new@outside.example"),
                         subject: String, text: String = "Hello", html: String? = nil,
                         attachments: [FakeAttachment] = [], date: Date? = nil,
                         isRead: Bool = false, isFlagged: Bool = false,
                         rfcMessageID: String? = nil, replyingTo parent: RemoteMessageID? = nil,
-                        to mailbox: RemoteMailboxID? = nil, headerLines: [String] = []) throws -> RemoteMessageID {
+                        to mailbox: RemoteMailboxID? = nil, recipients: [EmailAddress]? = nil, cc: [EmailAddress] = [],
+                        headerLines: [String] = []) throws -> RemoteMessageID {
         guard let target = mailbox ?? mailboxID(for: .inbox), mailboxes.contains(where: { $0.id == target }) else {
             throw BackendError.notFound
         }
         let newest = records.values.map(\.message.date).max() ?? Date()
-        let message = FakeMessage(key: takeKey(), from: from, to: [owner], subject: subject, text: text, html: html,
+        let message = FakeMessage(key: takeKey(), from: from, to: recipients ?? [owner], cc: cc, subject: subject, text: text, html: html,
                                   attachments: attachments, date: date ?? newest.addingTimeInterval(60),
                                   isRead: isRead, isFlagged: isFlagged, headerLines: headerLines)
         var record = Record(message: message, mailboxes: [target], rfcMessageID: rfcMessageID)

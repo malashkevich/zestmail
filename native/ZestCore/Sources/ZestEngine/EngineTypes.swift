@@ -67,8 +67,10 @@ public enum MailIntent: Sendable, Equatable {
 /// What `SyncEngine.undo` needs to take an action back. Lives in memory only.
 public struct MailUndo: Sendable, Equatable {
     let changes: [MessageChange]
-    /// The action has changed nothing.
-    public var isEmpty: Bool { changes.isEmpty }
+    /// What changed in the policy for arriving mail.
+    var policy: [PolicyChange] = []
+    /// The action moved nothing, changed no labels and nothing in the policy.
+    public var isEmpty: Bool { changes.isEmpty && policy.isEmpty }
     public var messages: [MessageID] { changes.map(\.id) }
 }
 

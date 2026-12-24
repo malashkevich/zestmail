@@ -50,15 +50,17 @@ public struct MailSubscription: Identifiable, Hashable, Sendable {
 extension Store {
     /// nil if the message offers no way to unsubscribe, or its body is not loaded yet.
     public func unsubscribe(of message: MessageID) -> StoreQuery<MessageUnsubscribe?> {
-        StoreQuery(reader: writer, regions: nil) { db in
-            try Row.fetchOne(db, sql: """
-                SELECT u.list_key, u.offer_json, l.at, l.way FROM unsubscribe_offer u JOIN message m ON m.id = u.message_id
-                LEFT JOIN unsubscribed_list l ON l.account_id = m.account_id AND l.list_key = u.list_key
-                WHERE u.message_id = ?
-                """, arguments: [message]).map { row in
-                MessageUnsubscribe(offer: try DatabaseJSON.decode(UnsubscribeOffer.self, from: row["offer_json"]), list: row["list_key"],
-                                   unsubscribed: Self.unsubscribed(row))
-            }
+        StoreQuery(reader: writer, regions: nil) { db in try Self.unsubscribe(of: message, in: db) }
+    }
+
+    static func unsubscribe(of message: MessageID, in db: Database) throws -> MessageUnsubscribe? {
+        try Row.fetchOne(db, sql: """
+            SELECT u.list_key, u.offer_json, l.at, l.way FROM unsubscribe_offer u JOIN message m ON m.id = u.message_id
+            LEFT JOIN unsubscribed_list l ON l.account_id = m.account_id AND l.list_key = u.list_key
+            WHERE u.message_id = ?
+            """, arguments: [message]).map { row in
+            MessageUnsubscribe(offer: try DatabaseJSON.decode(UnsubscribeOffer.self, from: row["offer_json"]), list: row["list_key"],
+                               unsubscribed: unsubscribed(row))
         }
     }
 
