@@ -8,8 +8,8 @@ import ZestStore
 //
 // To add a command, add one line to `CommandRegistry.all`:
 //
-//     .init("message.snooze", "Snooze…", .message, for: .conversations, key: "H", icon: "clock", menu: 3, isBulk: true,
-//           keywords: "later remind") { $0.session.snoozeSelected() },
+//     .init("message.labels", "Labels…", .message, for: .conversations, key: "L", icon: "tag", menu: 3, isBulk: true,
+//           keywords: "tag categorize", when: { $0.session.capabilities.customLabels }) { $0.session.pickMailboxForSelected(.labels) },
 //
 // - The id is stable: recent commands are remembered by it.
 // - `for:` says when it applies. `.conversations`: on what `MailSession.selectedTargets` gives, the selection or else the
@@ -45,6 +45,12 @@ struct CommandContext {
     /// The open mailbox, if it is Trash or Spam.
     var mailboxToEmpty: MailboxNode? {
         guard let id = session.selectedMailboxID, let node = session.sidebar.node(for: id), session.canEmpty(node) else { return nil }
+        return node
+    }
+
+    /// The open mailbox, if it is the user's own and can be renamed or deleted.
+    var mailboxToManage: MailboxNode? {
+        guard !session.search.isActive, let id = session.selectedMailboxID, let node = session.sidebar.node(for: id), session.canManage(node) else { return nil }
         return node
     }
 
@@ -140,11 +146,35 @@ enum CommandRegistry {
               name: { $0.marks.hasFlagged && !($0.session.hasSelection && $0.marks.hasUnflagged) ? "Remove Flag" : "Flag" }) { $0.session.toggleFlaggedSelected() },
         .init("message.unflag", "Remove Flag", .message, for: .conversations, icon: "flag.slash", menu: 2, isBulk: true, keywords: "unstar unflag",
               when: { $0.session.hasSelection && $0.marks.hasFlagged && $0.marks.hasUnflagged }) { $0.session.setFlaggedPicked(false) },
+        .init("message.snooze", "Snooze, or Remind If No Reply", .message, for: .conversations, key: "H", icon: "clock", menu: 3, isBulk: true,
+              keywords: "later postpone remind reminder tomorrow", name: { $0.session.remindsInsteadOfSnoozing ? "Remind If No Reply…" : "Snooze…" },
+              when: { $0.session.capabilities.managesMailboxes || $0.session.canRemindSelected },
+              isEnabled: { $0.session.canSnoozeSelected || $0.session.canRemindSelected }) { $0.session.pickLaterForSelected() },
+        .init("message.unsnooze", "Unsnooze", .message, for: .conversations, icon: "tray.and.arrow.down", menu: 3, isBulk: true, keywords: "return to inbox now wake",
+              when: { $0.session.canUnsnoozeSelected }) { $0.session.unsnoozeSelected() },
+        // Where H snoozes, a reminder is still possible.
+        .init("message.remind", "Remind If No Reply…", .message, for: .conversations, icon: "bell", menu: 3, isBulk: true, keywords: "reminder follow up later",
+              when: { $0.session.canSnoozeSelected && $0.session.canRemindSelected }) { $0.session.pickLaterForSelected(.remind) },
         .init("message.move", "Move to…", .message, for: .conversations, key: "V", icon: "folder", menu: 3, isBulk: true, keywords: "folder file mailbox",
               isEnabled: { $0.actions?.canMove == true }) { $0.session.pickMailboxForSelected(.move) },
         .init("message.labels", "Labels…", .message, for: .conversations, key: "L", icon: "tag", menu: 3, isBulk: true, keywords: "tag categorize",
               when: { $0.session.capabilities.customLabels }, isEnabled: { $0.actions?.canLabel == true }) { $0.session.pickMailboxForSelected(.labels) },
-        .init("message.createEvent", "Create Event…", .message, for: .openMessage, shortcut: .init("e", modifiers: [.command, .shift]), icon: "calendar.badge.plus", menu: 5,
+        // On an invitation M answers "maybe".
+        .init("message.mute", "Mute or Unmute", .message, for: .conversations, key: "M", icon: "bell.slash", menu: 4, isBulk: true,
+              keywords: "conversation thread silence ignore", name: { $0.session.isSelectedMuted ? "Unmute" : "Mute" },
+              isEnabled: { $0.session.canMuteSelected }) { $0.session.toggleMuteSelected() },
+        .init("message.block", "Block Sender…", .message, for: .conversations, icon: "hand.raised", menu: 4, isBulk: true, keywords: "ban address spam",
+              name: { context in
+                  let count = context.session.blockableCount
+                  return count > 1 ? "Block \(count) Senders…" : "Block Sender…"
+              }, when: { $0.session.blockableCount > 0 || !$0.session.hasBlockedSenders }, isEnabled: { $0.session.blockableCount > 0 }) { $0.session.blockSelectedSenders() },
+        .init("message.unblock", "Unblock Sender", .message, for: .conversations, icon: "hand.raised.slash", menu: 4, isBulk: true, keywords: "unban address",
+              when: { $0.session.hasBlockedSenders }) { $0.session.unblockSelectedSenders() },
+        .init("message.allow", "Allow Sender", .message, for: .openMessage, icon: "person.crop.circle.badge.checkmark", menu: 4, keywords: "screener let in accept",
+              when: { $0.session.isShowingScreener }, isEnabled: { $0.session.openScreenedSender != nil }) { context in
+                  if let sender = context.session.openScreenedSender { context.session.allowFromScreener(sender) }
+              },
+        .init("message.createEvent", "Create Event…", .message, for: .openMessage, shortcut: .init("e", modifiers: [.command, .shift]), icon: "calendar.badge.plus", menu: 6,
               keywords: "calendar meeting appointment", isEnabled: { $0.session.eventCommand == .available }) { $0.session.createEvent() },
         .init("message.print", "Print…", .message, for: .openMessage, shortcut: .init("p"), icon: "printer") { $0.inMailWindow { $0.printMessage() } },
         .init("message.printConversation", "Print Conversation…", .message, for: .openMessage, shortcut: .init("p", modifiers: [.command, .option]), icon: "printer",
@@ -158,20 +188,32 @@ enum CommandRegistry {
 
         // List
         .init("list.select", "Select Conversation", .list, for: .mail, key: "X", icon: "checkmark.circle", keywords: "choose pick toggle",
-              when: { !$0.session.displayOrder.isEmpty }) { $0.session.toggleSelectionAtCursor() },
-        .init("list.selectAll", "Select All", .list, for: .mail, key: "⌘A", icon: "checklist", menu: 4, keywords: "choose everything conversations",
-              isEnabled: { !$0.session.displayOrder.isEmpty }) { $0.session.selectAllRows() },
+              when: { $0.session.canSelectRows }) { $0.session.toggleSelectionAtCursor() },
+        .init("list.selectAll", "Select All", .list, for: .mail, key: "⌘A", icon: "checklist", menu: 5, keywords: "choose everything conversations",
+              isEnabled: { $0.session.canSelectRows }) { $0.session.selectAllRows() },
         .init("list.clearSelection", "Clear Selection", .list, for: .mail, key: "Esc", icon: "xmark.circle", keywords: "deselect none",
               when: { $0.session.hasSelection }) { $0.session.clearSelection() },
-        .init("list.markAllRead", "Mark All as Read", .list, for: .mail, icon: "envelope.open.fill", menu: 4, keywords: "seen everything clear unread",
+        .init("list.markAllRead", "Mark All as Read", .list, for: .mail, icon: "envelope.open.fill", menu: 5, keywords: "seen everything clear unread",
               isEnabled: { $0.session.canMarkAllRead }) { $0.session.markAllRead() },
-        .init("list.undo", "Undo", .list, for: .mail, key: "⌘Z", icon: "arrow.uturn.backward", menu: 4, keywords: "revert take back",
+        .init("list.undo", "Undo", .list, for: .mail, key: "⌘Z", icon: "arrow.uturn.backward", menu: 5, keywords: "revert take back",
               name: { $0.session.lastUndoTitle.map { "Undo \($0)" } ?? "Undo" }, isEnabled: { $0.session.lastUndoTitle != nil }) { $0.session.undoLastAction() },
-        .init("list.empty", "Empty Mailbox…", .list, for: .mail, icon: "trash.slash", menu: 4, keywords: "delete everything trash junk spam",
+        .init("list.empty", "Empty Mailbox…", .list, for: .mail, icon: "trash.slash", menu: 5, keywords: "delete everything trash junk spam",
               name: { "Empty \($0.session.selectedMailboxTitle)…" }, when: { $0.mailboxToEmpty != nil }) { context in
                   if let node = context.mailboxToEmpty { context.session.askToEmpty(node) }
               },
-        .init("list.search", "Search Mail", .list, for: .mail, key: "/", icon: "magnifyingglass", keywords: "find") { $0.session.focus(.search) },
+        .init("mailbox.new", "New Folder or Label…", .list, for: .mail, icon: "folder.badge.plus", keywords: "create add folder label mailbox",
+              name: { "New \($0.session.mailboxWord)…" }, when: { $0.session.capabilities.managesMailboxes }) { $0.session.askForNewMailbox() },
+        .init("mailbox.rename", "Rename Folder or Label…", .list, for: .mail, icon: "pencil", keywords: "folder label mailbox name",
+              name: { "Rename “\($0.session.selectedMailboxTitle)”…" }, when: { $0.mailboxToManage != nil }) { context in
+                  if let node = context.mailboxToManage { context.session.askToRename(node) }
+              },
+        .init("mailbox.delete", "Delete Folder or Label…", .list, for: .mail, icon: "folder.badge.minus", keywords: "remove folder label mailbox",
+              name: { "Delete “\($0.session.selectedMailboxTitle)”…" }, when: { $0.mailboxToManage != nil }) { context in
+                  if let node = context.mailboxToManage { context.session.askToDelete(node) }
+              },
+        .init("list.search", "Search Mail", .list, for: .mail, key: "/", icon: "magnifyingglass", keywords: "find",
+              // It has no field.
+              when: { !$0.session.isShowingScreener }) { $0.session.focus(.search) },
         .init("list.clearSearch", "Clear Search", .list, for: .mail, key: "Esc", icon: "xmark.circle", keywords: "close",
               when: { $0.session.search.isActive }) { $0.session.search.clear() },
 
@@ -181,6 +223,19 @@ enum CommandRegistry {
         .init("go.calendar", "Calendar", .go, for: .app, shortcut: .init("2", modifiers: [.command, .option]), icon: "calendar", keywords: "go to open events agenda schedule",
               isEnabled: { $0.isMail }) { $0.model.section = .calendar },
         .init("go.contacts", "Contacts", .go, for: .app, shortcut: .init("3", modifiers: [.command, .option]), icon: "person.crop.circle", keywords: "go to open people address book") { $0.model.openContacts() },
+        .init("go.screener", "Go to Screener", .go, for: .app, icon: "person.crop.circle.badge.questionmark", keywords: "open show new senders first time",
+              when: { $0.session.screening.policy.isScreening }, isEnabled: { !$0.isMail || !$0.session.isShowingScreener }) { context in
+                  context.model.section = .mail
+                  context.session.openScreener()
+              },
+        .init("go.snoozed", "Go to Snoozed", .go, for: .app, icon: "clock", keywords: "open show later", when: { $0.session.sidebar.snoozedID != nil },
+              isEnabled: { !$0.isMail || $0.session.search.isActive || $0.session.selectedMailboxID != $0.session.sidebar.snoozedID }) { context in
+                  context.model.section = .mail
+                  context.session.search.clear()
+                  context.session.selectedMailboxID = context.session.sidebar.snoozedID
+              },
+        place(.scheduled, keywords: "open show send later outbox"),
+        place(.reminders, keywords: "open show no reply follow up"),
 
         // App
         .init("app.palette", "Command Palette", .app, for: .app, shortcut: .init("k"), when: { !$0.model.palette.isOpen }) { $0.model.palette.toggle() },
@@ -197,6 +252,15 @@ enum CommandRegistry {
               when: { $0.session.hubspot?.isOffered == true }) { $0.session.hubspot?.toggle() },
         .init("app.addAccount", "Add Account…", .app, for: .app, icon: "plus.circle", keywords: "mailbox sign in login gmail imap", isEnabled: { !$0.model.isAddingAccount }) { $0.model.addAccount() },
     ]
+
+    /// As in the sidebar, only while there is something in the list.
+    private static func place(_ place: SchedulePlace, keywords: String) -> AppCommand {
+        .init(place == .scheduled ? "go.scheduled" : "go.reminders", "Go to \(place.title)", .go, for: .app, icon: place.systemImage, keywords: keywords,
+              when: { $0.session.isShown(place) }, isEnabled: { !$0.isMail || $0.session.search.isActive || $0.session.place != place }) { context in
+            context.model.section = .mail
+            context.session.show(place)
+        }
+    }
 
     /// Commands made from data. In the order they are shown when nothing is typed.
     static let providers: [@MainActor (CommandContext) -> [AppCommand]] = [mailboxes, accounts, settings]
@@ -255,8 +319,8 @@ private extension SettingsPane {
         case .general: "appearance theme dark light notifications badge login default"
         case .accounts: "mailbox sign out remove add"
         case .reading: "images density mark read reply"
-        case .composing: "signature send undo delay alias from"
-        case .smartInbox: "vip important priority"
+        case .composing: "signature send undo delay alias from snooze later schedule reminder morning"
+        case .smartInbox: "vip important priority screener block senders notifications"
         case .calendar: "week reminders events"
         case .shortcuts: "keys keyboard hotkeys"
         }
