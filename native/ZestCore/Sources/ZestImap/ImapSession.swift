@@ -21,6 +21,9 @@ protocol ImapSession: Sendable {
 
     func folders() async throws -> [ImapFolderInfo]
     func createFolder(_ path: String) async throws
+    /// The server renames the nested folders too (RFC 3501, 6.3.5).
+    func renameFolder(_ path: String, to newPath: String) async throws
+    func deleteFolder(_ path: String) async throws
     func status(_ path: String) async throws -> ImapFolderStatus
 
     func select(_ path: String) async throws -> ImapSelection

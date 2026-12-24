@@ -91,6 +91,7 @@ struct MainView: View {
         .animation(.easeOut(duration: 0.18), value: session.notice)
         .modifier(DeletionAlert(session: session))
         .modifier(BlockAlert(session: session))
+        .modifier(MailboxQuestionAlert(session: session))
         .overlay(alignment: .bottomLeading) {
             // A message may have been sent from another mailbox's window: it can be taken back from here too.
             VStack(alignment: .leading, spacing: Theme.Space.s) {

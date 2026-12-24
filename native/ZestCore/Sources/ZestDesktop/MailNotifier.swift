@@ -67,6 +67,20 @@ public final class MailNotifier {
         center.remove([NotificationTarget.inbox(account).identifier])
     }
 
+    /// The conversation is back at the top of the inbox.
+    public func announceReturned(_ id: MessageID, isNoReply: Bool) async {
+        guard let row = try? await store.rows([id]).fetch().first else { return }
+        await center.post(.returned(row, isNoReply: isNoReply, account: account))
+    }
+
+    /// The user has seen it.
+    public func removeReturned(_ id: MessageID) { center.remove([NotificationTarget.returned(account, id).identifier]) }
+
+    /// These scheduled messages wait for the user. None: takes the notification back.
+    public func announceUnsent(_ subjects: [String]) async {
+        if subjects.isEmpty { center.remove([NotificationTarget.unsent(account).identifier]) } else { await center.post(.unsent(subjects, account: account)) }
+    }
+
     /// The mailbox is being disconnected: takes back all its notifications, reminders of events included. Those of other mailboxes stay. Call after
     /// `stop()`.
     public func removeAll() async {
@@ -94,6 +108,8 @@ public final class MailNotifier {
             case .inbox: unread.isEmpty
             // `EventReminderNotifier` looks after these.
             case .event: false
+            // It may have been read long ago. Goes away when the user opens it, see `removeReturned`.
+            case .returned, .unsent: false
             }
         }
         if !stale.isEmpty, !Task.isCancelled { center.remove(stale) }

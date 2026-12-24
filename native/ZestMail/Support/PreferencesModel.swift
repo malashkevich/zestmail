@@ -25,6 +25,9 @@ final class PreferencesModel {
 
     var undoSendDelay: Duration { .seconds(value.undoSendDelay) }
 
+    /// With the first day of the week from the calendar's settings.
+    var calendar: Calendar { CalendarPreferences(from: settings).firstWeekday.applied(to: .current) }
+
     /// nil: as in System Settings. The colours are dynamic and the message pages follow the views, so the app's own
     /// appearance is all there is to change.
     var appearance: NSAppearance? {

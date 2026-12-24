@@ -22,7 +22,9 @@ public final class ImapBackend: MailBackend {
         capabilities = BackendCapabilities(containerKind: .folders, serverThreads: false, syncScope: .mailbox,
                                            keepsSentCopy: credentials.settings.isGmail, customLabels: false,
                                            // Even Gmail can hide its Sent folder from IMAP
-                                           confirmsUnsent: false, deletesPermanently: true)
+                                           confirmsUnsent: false, deletesPermanently: true, managesMailboxes: true,
+                                           // There folders are labels: without one the message is still in "All Mail"
+                                           keepsMailOfDeletedMailbox: credentials.settings.isGmail)
     }
 
     // MARK: - Folders
@@ -262,6 +264,11 @@ actor ImapState {
     func setFolders(_ folders: [ImapFolder]) { self.folders = folders }
     func index(_ path: String) -> FolderIndex? { indexes[path] }
     func setIndex(_ index: FolderIndex, _ path: String) { indexes[path] = index }
+    /// These folders are gone, or others have their names now.
+    func forget(_ paths: [String]) {
+        folders = nil
+        for path in paths { indexes[path] = nil }
+    }
 
     func headers(_ uids: IndexSet, folder: String, validity: UInt32) -> [Int: RemoteHeader] {
         var found: [Int: RemoteHeader] = [:]

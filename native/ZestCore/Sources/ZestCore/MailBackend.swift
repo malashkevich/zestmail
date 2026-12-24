@@ -79,6 +79,19 @@ public protocol MailBackend: Sendable {
     /// `capabilities.serverThreads`. A thread that is gone is `.notFound`.
     func messages(inThread thread: RemoteThreadID) async throws -> [RemoteMessageID]
 
+    // Containers made by the user. Only with `capabilities.managesMailboxes`. System containers are refused with a 4xx
+    // status, and so is a name that is taken or that the server cannot have.
+
+    /// A new container. Nested ones exist where the server has them; `name` is one name, not a path.
+    func createMailbox(named name: String, in parent: RemoteMailboxID?) async throws -> RemoteMailboxID
+    /// Changes the name in place; what is nested goes along. With folders the `id` of the container, of the nested ones
+    /// and of every message in them may change; `changes` does not tell about it.
+    /// - Returns: the containers whose `id` has changed, old to new. Empty if the ids are the same.
+    @discardableResult
+    func renameMailbox(_ id: RemoteMailboxID, named name: String) async throws -> [RemoteMailboxID: RemoteMailboxID]
+    /// Deletes the container with the nested ones. What happens to the messages: `keepsMailOfDeletedMailbox`.
+    /// One that is already gone is not an error.
+    func deleteMailbox(_ id: RemoteMailboxID) async throws
     /// "Something changed" signals. IDLE, polling or push is the backend's business. Every call returns a new
     /// independent stream; it lives while it is read and finishes on cancellation.
     func events() -> AsyncStream<BackendEvent>
@@ -93,6 +106,14 @@ extension MailBackend {
     public func saveSentCopy(_ rfc822: Data) async throws {}
 
     public func messages(inThread thread: RemoteThreadID) async throws -> [RemoteMessageID] { [] }
+    public func createMailbox(named name: String, in parent: RemoteMailboxID?) async throws -> RemoteMailboxID {
+        throw BackendError.notImplemented("createMailbox")
+    }
+    @discardableResult
+    public func renameMailbox(_ id: RemoteMailboxID, named name: String) async throws -> [RemoteMailboxID: RemoteMailboxID] {
+        throw BackendError.notImplemented("renameMailbox")
+    }
+    public func deleteMailbox(_ id: RemoteMailboxID) async throws { throw BackendError.notImplemented("deleteMailbox") }
 }
 
 /// Service headers of outgoing messages.
@@ -118,15 +139,24 @@ public struct BackendCapabilities: Sendable, Equatable {
     public var deletesPermanently: Bool
     /// `search` checks the names of attachments. false: only the messages whose bodies are on this Mac can be found by them.
     public var searchesFilenames: Bool
+    /// The user can create, rename and delete containers.
+    public var managesMailboxes: Bool
+    /// Deleting a container leaves its messages in the account (in All Mail). false: they are deleted with it.
+    public var keepsMailOfDeletedMailbox: Bool
 
-    /// - Parameter confirmsUnsent: nil means the same as `keepsSentCopy`.
+    /// - Parameters:
+    ///   - confirmsUnsent: nil means the same as `keepsSentCopy`.
+    ///   - keepsMailOfDeletedMailbox: nil means as usual for the kind: labels keep the messages, folders do not.
     public init(containerKind: ContainerKind, serverThreads: Bool, syncScope: SyncScopeKind,
                 keepsSentCopy: Bool, customLabels: Bool, confirmsUnsent: Bool? = nil,
-                deletesPermanently: Bool = false, searchesFilenames: Bool = false) {
+                deletesPermanently: Bool = false, searchesFilenames: Bool = false,
+                managesMailboxes: Bool = false, keepsMailOfDeletedMailbox: Bool? = nil) {
         self.containerKind = containerKind; self.serverThreads = serverThreads
         self.syncScope = syncScope; self.keepsSentCopy = keepsSentCopy; self.customLabels = customLabels
         self.confirmsUnsent = confirmsUnsent ?? keepsSentCopy
         self.deletesPermanently = deletesPermanently; self.searchesFilenames = searchesFilenames
+        self.managesMailboxes = managesMailboxes
+        self.keepsMailOfDeletedMailbox = keepsMailOfDeletedMailbox ?? (containerKind == .labels)
     }
 }
 

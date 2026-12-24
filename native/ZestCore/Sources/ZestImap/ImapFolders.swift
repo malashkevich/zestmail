@@ -134,6 +134,26 @@ enum ImapFolders {
 
 /// Folder names on the wire (RFC 3501, 5.1.3): "&BBAEQARFBDgEMg-" is "Архив".
 enum ModifiedUTF7 {
+    static func encode(_ name: String) -> String {
+        var result = "", pending = ""
+        func flush() {
+            guard !pending.isEmpty else { return }
+            let base64 = pending.data(using: .utf16BigEndian)!.base64EncodedString()
+            result += "&" + base64.replacingOccurrences(of: "/", with: ",").replacingOccurrences(of: "=", with: "") + "-"
+            pending = ""
+        }
+        for scalar in name.unicodeScalars {
+            if (0x20...0x7E).contains(scalar.value) {
+                flush()
+                result += scalar == "&" ? "&-" : String(scalar)
+            } else {
+                pending.unicodeScalars.append(scalar)
+            }
+        }
+        flush()
+        return result
+    }
+
     /// The name as is if it is not valid.
     static func decode(_ name: String) -> String {
         guard name.contains("&") else { return name }

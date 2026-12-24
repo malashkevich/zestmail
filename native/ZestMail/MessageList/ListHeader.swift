@@ -260,7 +260,7 @@ private struct ListMenu: View {
         HeaderMenu(systemImage: "checklist", title: session.search.isActive ? "Search Results" : session.selectedMailboxTitle, help: "Whole List",
                    isActive: session.hasSelection) {
             Button("Mark All as Read") { session.markAllRead() }.disabled(!session.canMarkAllRead)
-            Button("Select All") { session.selectAllRows() }.disabled(session.displayOrder.isEmpty)
+            Button("Select All") { session.selectAllRows() }.disabled(!session.canSelectRows)
             if session.hasSelection { Button("Clear Selection") { session.clearSelection() } }
         }
     }

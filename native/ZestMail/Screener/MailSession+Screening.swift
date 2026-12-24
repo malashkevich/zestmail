@@ -77,15 +77,16 @@ extension MailSession {
 
     func isMuted(_ row: MessageRow) -> Bool { row.threadID.map(screening.mutedThreads.contains) ?? false }
 
-    func mute(_ ids: [MessageID]) {
-        let count = ids.count
+    /// - Parameter conversations: how many there are, if `ids` already has all their messages.
+    func mute(_ ids: [MessageID], conversations: Int? = nil) {
+        let count = conversations ?? ids.count
         let archives = capabilities.containerKind == .labels || sidebar.roleNodes.contains { $0.role == .archive }
-        if archives, !search.isActive, selectedMailboxRole == .inbox { moveSelection(awayFrom: wholeConversations(ids)) }
+        if archives, !search.isActive, selectedMailboxRole == .inbox { moveSelection(awayFrom: wholeConversations(ids, areWhole: conversations != nil)) }
         run(undoTitle: "Mute", done: count == 1 ? "Conversation muted" : "\(count) conversations muted") { try await $0.mute(ids) }
     }
 
-    func unmute(_ ids: [MessageID]) {
-        let count = ids.count, engine = self.engine
+    func unmute(_ ids: [MessageID], conversations: Int? = nil) {
+        let count = conversations ?? ids.count, engine = self.engine
         Task {
             do {
                 try await engine.unmute(ids)
@@ -100,10 +101,56 @@ extension MailSession {
         return role != .trash && role != .junk && role != .drafts
     }
 
-    func toggleMuteSelected() {
-        guard let row = selectedRow, canMute(row) || isMuted(row) else { return }
-        if isMuted(row) { unmute([row.id]) } else { mute([row.id]) }
+    /// The chosen rows, or the open one.
+    private var decisionRows: [MessageRow] { hasSelection ? pickedRows : selectedRow.map { [$0] } ?? [] }
+
+    var canMuteSelected: Bool { decisionRows.contains { canMute($0) || isMuted($0) } }
+
+    /// All of them are muted already.
+    var isSelectedMuted: Bool {
+        let rows = decisionRows
+        return !rows.isEmpty && rows.allSatisfy(isMuted)
     }
+
+    /// Of a mixed selection, first all are muted, then all unmuted.
+    func toggleMuteSelected() {
+        guard canMuteSelected, let targets = selectedTargets else { return }
+        if isSelectedMuted { unmute(targets.messages, conversations: targets.conversations) } else { mute(targets.messages, conversations: targets.conversations) }
+    }
+
+    // MARK: - The senders of what is chosen
+
+    /// Whom the newest messages are from. Own addresses are left out.
+    private func senders(of rows: [MessageRow]) -> [SenderKey] {
+        var seen = Set<SenderKey>()
+        return rows.compactMap { senderKey($0.from.first) }.filter { seen.insert($0).inserted }
+    }
+
+    private func blockedKey(_ key: SenderKey) -> SenderKey? {
+        screening.policy.decisions(key.rawValue).flatMap { $0.value == .blocked ? $0.key : nil }
+    }
+
+    /// How many senders of the chosen rows, or of the open one, can be blocked. Rows the list has not loaded are not counted.
+    var blockableCount: Int { senders(of: decisionRows).count { blockedKey($0) == nil } }
+
+    var hasBlockedSenders: Bool { senders(of: decisionRows).contains { blockedKey($0) != nil } }
+
+    func blockSelectedSenders() {
+        let keys = selectedSenders().filter { blockedKey($0) == nil }
+        guard !keys.isEmpty else { return }
+        // As its button there: whoever waits has nothing else in Inbox.
+        if isShowingScreener { block(keys, cleaning: true) } else { askToBlock(keys) }
+    }
+
+    /// Lifts what blocks them, which may be a decision about the whole domain.
+    func unblockSelectedSenders() {
+        var seen = Set<SenderKey>()
+        let keys = selectedSenders().compactMap(blockedKey).filter { seen.insert($0).inserted }
+        if !keys.isEmpty { unblock(keys) }
+    }
+
+    /// Also of the chosen conversations that the list has not been scrolled to.
+    private func selectedSenders() -> [SenderKey] { senders(of: (try? store.rows(selectedNewest).fetchNow()) ?? []) }
 
     // MARK: - Notifications
 
@@ -136,8 +183,24 @@ extension MailSession {
 
     func openScreener() {
         search.clear()
+        guard !isShowingScreener else { return }
         selectedMailboxID = nil
+        selectedMessageID = nil
+        resetSelection()
+        place = nil
         screening.isOpen = true
+    }
+
+    /// Lets in whoever the key covers. Their messages leave the list of the Screener.
+    func allowFromScreener(_ key: SenderKey) {
+        moveSelection(awayFrom: screening.waiting.filter { key.covers($0.id) }.map(\.latest.id))
+        allowSenders([key])
+    }
+
+    /// Who is open in the Screener.
+    var openScreenedSender: SenderKey? {
+        guard isShowingScreener, let id = selectedMessageID else { return nil }
+        return screening.waiting.first { $0.latest.id == id }.flatMap { SenderKey(address: $0.id) }
     }
 
     /// Leaves the list and blocks the sender. Asks first where the reader would ask.

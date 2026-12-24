@@ -247,6 +247,20 @@ final class FakeImapServer: @unchecked Sendable {
             guard let path = arguments.first?.text, folder(path) == nil else { return no("[ALREADYEXISTS] exists") }
             folders.append(Folder(path, [], validity: UInt32(2000 + folders.count)))
             return ok()
+        case "RENAME":
+            let old = arguments[0].text, new = arguments[1].text
+            guard folder(old) != nil else { return no("[NONEXISTENT] no such mailbox") }
+            guard folder(new) == nil else { return no("[ALREADYEXISTS] exists") }
+            for folder in folders where folder.path == old || folder.path.hasPrefix(old + "/") {
+                folder.path = new + folder.path.dropFirst(old.count)
+            }
+            return ok()
+        case "DELETE":
+            let path = arguments[0].text
+            guard folder(path) != nil else { return no("[NONEXISTENT] no such mailbox") }
+            guard !folders.contains(where: { $0.path.hasPrefix(path + "/") }) else { return no("[HASCHILDREN] has folders inside") }
+            folders.removeAll { $0.path == path }
+            return ok()
         case "STATUS":
             guard let folder = folder(arguments[0].text) else { return no("[NONEXISTENT] no such mailbox") }
             let unseen = folder.messages.filter { !$0.flags.contains("\\Seen") }.count

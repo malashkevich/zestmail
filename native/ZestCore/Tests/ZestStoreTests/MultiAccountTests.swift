@@ -16,7 +16,7 @@ private struct Dump: Equatable {
         var tables = ["account": "id = ?1"]
         for table in ["mailbox", "thread", "thread_reference", "message", "retired_remote_id", "sync_state", "pending_action", "outbox",
                       "draft", "inbox_vip", "inbox_mark", "written_to", "crm_logged", "calendar",
-                      "signature", "identity", "contact", "contact_list", "unsubscribed_list",
+                      "signature", "identity", "contact", "contact_list", "unsubscribed_list", "scheduled_item",
                       "mail_policy", "sender_rule", "sender_filter", "muted_conversation", "known_sender", "policy_log"] { tables[table] = "account_id = ?1" }
         for table in ["calendar_event", "calendar_write", "calendar_server_state"] {
             tables[table] = "calendar_id IN (SELECT id FROM calendar WHERE account_id = ?1)"
@@ -88,6 +88,7 @@ private func fill(_ box: Box, word: String) async throws -> Filled {
     try await store.setVIP("ann@example.com", true, account: account)
     try await store.setImportance(true, of: ids[0])
     try await store.setUnsubscribed(.page, listOf: ids[0], account: account)
+    _ = try await store.addSnoozes([ids[0]], due: Date(timeIntervalSince1970: 5000), now: Date(timeIntervalSince1970: 0), account: account)
     try await store.setCrmRecord("record \(word)", for: "m1@x", account: account)
     try await store.write { db in try Store.rememberWrittenTo([bob], account: account, in: db) }
     let blocked = SenderKey(rawValue: "offers@\(word).example")!

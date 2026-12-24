@@ -60,19 +60,25 @@ struct LocalDraftsStrip: View {
                presenting: session.draftQuestion) { question in
             switch question {
             case let .sendAgain(id): Button(SendAgainQuestion.button) { session.sendAgain(id) }
+            case let .discardScheduled(id): Button("Delete", role: .destructive) { session.discardLocalDraft(id) }
             case let .discard(id): Button("Discard", role: .destructive) { session.discardLocalDraft(id) }
             }
             Button("Cancel", role: .cancel) {}
         } message: { question in
             switch question {
             case .sendAgain: Text(SendAgainQuestion.text)
+            case .discardScheduled: Text("It won’t be sent. You can’t undo this.")
             case .discard: Text("The message may already have been delivered. Discarding removes it only from this Mac and your drafts.")
             }
         }
     }
 
     private var title: String {
-        if case .discard = session.draftQuestion { "Discard this message?" } else { SendAgainQuestion.title }
+        switch session.draftQuestion {
+        case .discard: "Discard this message?"
+        case .discardScheduled: "Delete this scheduled message?"
+        case .sendAgain, nil: SendAgainQuestion.title
+        }
     }
 
     private func summary(_ item: DraftItem) -> some View {

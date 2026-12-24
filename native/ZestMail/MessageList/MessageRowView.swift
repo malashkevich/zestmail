@@ -106,6 +106,7 @@ struct MessageRowView: View {
         .onHover { isHovered = $0 }
         .contextMenu { menu }
         .mailboxPicker(session, at: .row(row.id), edge: .trailing)
+        .laterPicker(session, at: .row(row.id), edge: .trailing)
         .draggableToSidebar(row, session: session)
     }
 
@@ -280,6 +281,15 @@ struct MessageRowView: View {
         if actions.canMarkJunk {
             Button("Mark as Spam") { act { session.markJunk($0, conversations: $1) } }
         }
+        if isPicked ? session.canSnoozeSelected : actions.canSnooze && !isOnlyReminder {
+            Button("Snooze…") { act { session.pickLater(.snooze, for: $0, conversations: $1, at: .row(row.id)) } }
+        }
+        if isPicked ? session.canUnsnoozeSelected : session.schedule.waiting(.snooze, for: row) != nil {
+            Button("Unsnooze") { act { session.unsnooze($0, conversations: $1) } }
+        }
+        if isPicked ? session.canRemindSelected : actions.role == .sent || isOnlyReminder {
+            Button("Remind If No Reply…") { act { session.pickLater(.remind, for: $0, conversations: $1, at: .row(row.id)) } }
+        }
         if actions.canMove {
             Button("Move to…") { act { session.pickMailbox(.move, for: $0, conversations: $1, at: .row(row.id)) } }
         }
@@ -292,12 +302,15 @@ struct MessageRowView: View {
         Divider()
         Button(flagTitle) { toggleFlagged() }
         Button(readTitle) { toggleRead() }
-        // Importance and VIPs are about one sender.
-        if !isPicked { PriorityMenu(session: session, row: row) }
+        // Importance, VIPs and notifications are about one sender.
+        if isPicked { SelectionPolicyMenu(session: session) } else { PriorityMenu(session: session, row: row) }
     }
 
     /// The row is in the selection: its actions are about all of it.
     private var isPicked: Bool { session.isPicked(row.id) }
+
+    /// It is in Inbox only because nobody has replied.
+    private var isOnlyReminder: Bool { !session.search.isActive && session.messageList.isInbox && session.schedule.isOnlyReminder(row) }
 
     private func act(_ action: ([MessageID], Int?) -> Void) {
         let targets = session.targets(of: row.id)

@@ -9,6 +9,21 @@ extension Store {
     /// and this Mac's clock may be off.
     static let newMailTolerance: TimeInterval = 60 * 60
 
+    /// Some of these unread messages wait in the Screener.
+    package func screens(anyOf ids: [MessageID], account: AccountID) async throws -> Bool {
+        guard !ids.isEmpty else { return false }
+        return try await read { db in
+            guard let inbox = try Self.inbox(of: account, in: db) else { return false }
+            let held = try Self.screened(in: inbox, db)
+            guard !held.senders.isEmpty else { return false }
+            return try Bool.fetchOne(db, sql: """
+                SELECT EXISTS (SELECT 1 FROM message_mailbox mm JOIN message m ON m.id = mm.message_id
+                    WHERE mm.mailbox_id = ?1 AND mm.is_unread = 1 AND m.id IN (SELECT value FROM json_each(?2))
+                      AND NOT (1 \(held.condition("m.id"))))
+                """, arguments: [inbox, DatabaseJSON.encode(ids.map(\.rawValue))] + held.arguments) ?? false
+        }
+    }
+
     /// Which of the rows inserted by synchronization are new mail for the user, oldest first.
     ///
     /// Not every unknown message in Inbox is new: another client can mark an old one unread or move it back from the

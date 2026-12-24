@@ -3,7 +3,7 @@ import Foundation
 /// FakeBackend operations: failures are injected into them and calls are counted by them.
 public enum FakeOperation: Hashable, Sendable, CaseIterable {
     case listMailboxes, changes, page, fetchRaw, apply, send, findSent, saveDraft, deleteDraft, search,
-         fetchHeaders, saveSentCopy, thread
+         fetchHeaders, saveSentCopy, thread, createMailbox, renameMailbox, deleteMailbox
 }
 
 /// An in-memory mail backend. One set of messages is laid out in two modes: `.labels`, like Gmail (a message
@@ -132,11 +132,11 @@ public actor FakeBackend: MailBackend {
         case .labels:
             capabilities = BackendCapabilities(containerKind: .labels, serverThreads: true, syncScope: .account,
                                                keepsSentCopy: true, customLabels: true, deletesPermanently: deletesPermanently,
-                                               searchesFilenames: true)
+                                               searchesFilenames: true, managesMailboxes: true)
         case .folders:
             capabilities = BackendCapabilities(containerKind: .folders, serverThreads: false, syncScope: .mailbox,
                                                keepsSentCopy: false, customLabels: false,
-                                               deletesPermanently: deletesPermanently)
+                                               deletesPermanently: deletesPermanently, managesMailboxes: true)
         }
         let layout = Self.layout(mode: mode, dataset: dataset)
         mailboxes = layout.mailboxes
@@ -352,6 +352,28 @@ public actor FakeBackend: MailBackend {
             if let replacing { delete(replacing) }
             notify(since: start, external: false)
             return id
+        }
+    }
+
+    // MARK: - MailBackend: containers
+
+    public func createMailbox(named name: String, in parent: RemoteMailboxID?) async throws -> RemoteMailboxID {
+        try await perform(.createMailbox) {
+            guard !name.contains("/") else { throw Self.badRequest("The name can’t contain “/”.") }
+            let prefix = try parent.map { try subtree(of: $0)[0].path + "/" } ?? ""
+            return try addMailbox(path: prefix + name, external: false)
+        }
+    }
+
+    @discardableResult
+    public func renameMailbox(_ id: RemoteMailboxID, named name: String) async throws -> [RemoteMailboxID: RemoteMailboxID] {
+        try await perform(.renameMailbox) { try renameMailbox(id, to: name, external: false).filter { $0 != $1 } }
+    }
+
+    public func deleteMailbox(_ id: RemoteMailboxID) async throws {
+        try await perform(.deleteMailbox) {
+            guard mailboxes.contains(where: { $0.id == id }) else { return }
+            try removeMailbox(id, external: false)
         }
     }
 

@@ -10,10 +10,14 @@ public enum NotificationTarget: Hashable, Sendable {
     case inbox(AccountID)
     /// A reminder of an event. `Store.occurrence(_:zone:)` finds it.
     case event(AccountID, EventOccurrence.ID)
+    /// A conversation is back at the top of the inbox: from snooze, or because nobody has replied.
+    case returned(AccountID, MessageID)
+    /// Scheduled messages that were not sent.
+    case unsent(AccountID)
 
     public var account: AccountID {
         switch self {
-        case let .message(account, _), let .inbox(account), let .event(account, _): account
+        case let .message(account, _), let .inbox(account), let .event(account, _), let .returned(account, _), let .unsent(account): account
         }
     }
 
@@ -21,6 +25,8 @@ public enum NotificationTarget: Hashable, Sendable {
         switch self {
         case let .message(account, message): "message-\(account.rawValue)-\(message.rawValue)"
         case let .inbox(account): "inbox-\(account.rawValue)"
+        case let .returned(account, message): "returned-\(account.rawValue)-\(message.rawValue)"
+        case let .unsent(account): "unsent-\(account.rawValue)"
         case let .event(account, occurrence): "event-\(account.rawValue)-\(occurrence)"
         }
     }
@@ -40,6 +46,8 @@ public enum NotificationTarget: Hashable, Sendable {
         guard numbers.count == parts.count - 1 else { return nil }
         switch (parts.first, numbers.count) {
         case ("message", 2): self = .message(AccountID(rawValue: numbers[0]), MessageID(rawValue: numbers[1]))
+        case ("returned", 2): self = .returned(AccountID(rawValue: numbers[0]), MessageID(rawValue: numbers[1]))
+        case ("unsent", 1): self = .unsent(AccountID(rawValue: numbers[0]))
         case ("inbox", 1): self = .inbox(AccountID(rawValue: numbers[0]))
         default: return nil
         }
@@ -86,7 +94,7 @@ public struct MailNotification: Hashable, Sendable {
     public var actions: [NotificationAction] {
         switch target {
         case .message: NotificationAction.forMessages
-        case .inbox: []
+        case .inbox, .returned, .unsent: []
         case .event: url == nil ? [] : NotificationAction.forCalls
         }
     }
@@ -114,6 +122,19 @@ public struct MailNotification: Hashable, Sendable {
         self.init(target: .message(account, row.id), title: Self.sender(row),
                   subtitle: row.subject.isEmpty ? "(No Subject)" : row.subject, body: row.preview,
                   group: row.threadID.map { "thread-\(account.rawValue)-\($0.rawValue)" } ?? "inbox-\(account.rawValue)")
+    }
+
+    /// - Parameter isNoReply: nobody has replied to the message; otherwise it is back from snooze.
+    static func returned(_ row: MessageRow, isNoReply: Bool, account: AccountID) -> MailNotification {
+        let people = isNoReply ? row.to : row.from
+        return MailNotification(target: .returned(account, row.id), title: people.first?.displayName ?? "(No Recipient)",
+                                subtitle: isNoReply ? "No reply yet" : "Back from snooze", body: row.subject.isEmpty ? "(No Subject)" : row.subject,
+                                group: row.threadID.map { "thread-\(account.rawValue)-\($0.rawValue)" } ?? "inbox-\(account.rawValue)")
+    }
+
+    static func unsent(_ subjects: [String], account: AccountID) -> MailNotification {
+        MailNotification(target: .unsent(account), title: subjects.count == 1 ? "A Scheduled Message Was Not Sent" : "\(subjects.count) Scheduled Messages Were Not Sent",
+                         subtitle: "", body: subjects.map { $0.isEmpty ? "(No Subject)" : $0 }.joined(separator: ", "), group: "inbox-\(account.rawValue)")
     }
 
     init(target: NotificationTarget, title: String, subtitle: String, body: String, group: String, url: URL? = nil) {

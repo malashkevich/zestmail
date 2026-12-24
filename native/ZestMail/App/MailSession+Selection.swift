@@ -29,6 +29,10 @@ extension MailSession {
 
     var hasSelection: Bool { !selection.isEmpty }
 
+    /// Rows can be chosen in mailboxes and in search results. The Screener and the lists of what is planned have buttons in
+    /// every row instead.
+    var canSelectRows: Bool { (search.isActive || selectedMailboxID != nil) && !displayOrder.isEmpty }
+
     /// Something to act on.
     var hasTarget: Bool { hasSelection || selectedMessageID != nil }
 
@@ -85,6 +89,7 @@ extension MailSession {
 
     /// ⌘-click. The open conversation is the first one chosen.
     func toggleSelection(_ id: MessageID) {
+        guard canSelectRows else { return }
         if !hasSelection, let open = selectedMessageID { selection.toggle(key(of: open)) }
         selection.toggle(key(of: id))
         selectionWasMade()
@@ -92,6 +97,7 @@ extension MailSession {
 
     /// X: the conversation where the keyboard is.
     func toggleSelectionAtCursor() {
+        guard canSelectRows else { return }
         let order = displayKeys
         guard let key = (hasSelection ? nil : selectedMessageID.map(key(of:))) ?? selection.focus.flatMap({ order.contains($0) ? $0 : nil })
                 ?? order.first else { return }
@@ -101,6 +107,7 @@ extension MailSession {
 
     /// ⇧-click.
     func extendSelection(to id: MessageID) {
+        guard canSelectRows else { return }
         startFromOpenMessage()
         selection.extend(to: key(of: id), in: displayKeys)
         selectionWasMade()
@@ -108,6 +115,7 @@ extension MailSession {
 
     /// ⇧↑ and ⇧↓.
     func extendSelection(by offset: Int) {
+        guard canSelectRows else { return }
         let order = displayKeys
         startFromOpenMessage()
         selection.extend(by: offset, in: order)
@@ -133,15 +141,17 @@ extension MailSession {
 
     /// ⌘A: every row on the screen. Rows of folded sections are not there.
     func selectAllRows() {
+        guard canSelectRows else { return }
         let order = displayKeys
-        guard !order.isEmpty else { return }
         selection.select(order)
         selectionWasMade()
         guard !search.isActive, let mailbox = selectedMailboxID else { return }
         let query = store.conversationKeys(in: mailbox, byThread: messageList.groupsByThread)
         Task {
             guard let all = try? await query.fetch(), hasSelection, !search.isActive, selectedMailboxID == mailbox else { return }
-            everything = all
+            // A conversation that is in Inbox only because nobody has replied has no messages there.
+            let known = Set(all)
+            everything = order.filter { !known.contains($0) } + all
         }
     }
 
@@ -177,11 +187,12 @@ extension MailSession {
     // MARK: - The list changes
 
     /// Rows that are gone leave the selection. Those pushed out of the loaded part by new mail do not.
-    func listChanged(from old: [ListConversation]) {
+    /// - Parameter returned: those of the old ones that did not stand by their date.
+    func listChanged(from old: [ListConversation], returned: Set<ConversationKey> = []) {
         guard !search.isActive, hasSelection || selection.focus != nil else { return }
         let list = messageList
         let end = list.isCutOff ? list.rows.last?.date : nil
-        let known = old.filter { conversation in end.map { conversation.messages[0].date > $0 } ?? true }
+        let known = old.filter { conversation in returned.contains(conversation.id) || end.map { conversation.messages[0].date > $0 } ?? true }
         selection.listChanged(from: Set(known.map(\.id)), to: Set(list.conversations.map(\.id))) { key in
             // The message has become part of a conversation.
             if case let .message(id) = key { list.conversation(of: id)?.id } else { nil }
@@ -230,7 +241,12 @@ extension MailSession {
             return (try? store.marks(ofMessages: keys.compactMap { if case let .message(id) = $0 { id } else { nil } }).fetchNow()) ?? []
         }
         guard let mailbox = selectedMailboxID else { return [] }
-        return (try? store.messages(ofConversations: keys, in: mailbox).fetchNow()) ?? []
+        let found = (try? store.messages(ofConversations: keys, in: mailbox).fetchNow()) ?? []
+        guard messageList.isInbox else { return found }
+        // The sent message nobody has replied to is on the screen, but not in Inbox.
+        let ids = Set(found.map(\.id))
+        let returned = keys.flatMap { messageList.conversation(for: $0)?.messages ?? [] }.filter { !ids.contains($0.id) && schedule.isOnlyReminder($0) }
+        return found + returned.map { MessageMarks(id: $0.id, threadID: $0.threadID, isRead: $0.isRead, isFlagged: $0.isFlagged) }
     }
 
     private static func conversationCount(_ messages: [MessageMarks], byThread: Bool) -> Int {
@@ -266,6 +282,11 @@ extension MailSession {
             groups[key, default: []].append(message)
         }
         return order.compactMap { groups[$0] }.filter(condition).map { $0[0] }
+    }
+
+    /// The newest message of each chosen conversation, or the open message: whom an action on senders is about.
+    var selectedNewest: [MessageID] {
+        hasSelection ? newest(pickedMessages()) { _ in true }.map(\.id) : selectedMessageID.map { [$0] } ?? []
     }
 
     // MARK: - All as read

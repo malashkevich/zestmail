@@ -47,6 +47,15 @@ struct RowActions {
     /// Out of Junk ("not spam") and out of Trash.
     var canRestore: Bool { role == .junk || role == .trash }
 
+    /// Received mail that is not thrown away.
+    var canSnooze: Bool {
+        guard session.capabilities.managesMailboxes, session.search.isActive || (session.place == nil && !session.isShowingScreener) else { return false }
+        return switch role {
+        case .inbox, .archive, .all, .flagged, nil: true
+        case .sent, .drafts, .junk, .trash: false
+        }
+    }
+
     var canMove: Bool { role != .drafts }
 
     var canLabel: Bool {

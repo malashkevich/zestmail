@@ -288,6 +288,38 @@ private extension Harness {
         try await h.expectConverged()
     }
 
+    /// The mail came by an event, without a full pass: the server's counter is reread at once and not after the usual interval.
+    @Test(arguments: modes) func theCounterKeepsUp(_ mode: ContainerKind) async throws {
+        let h = try await Harness(mode, configure: { $0.mailboxRefreshInterval = .seconds(3600) })
+        try await h.engine.refresh()
+        try await h.engine.start()
+        let unread = try await h.unread()
+        #expect(unread > 0)
+        try await h.store.setScreening(true, account: h.account)
+        try await h.backend.deliver(from: bob, subject: "First", date: Date())
+        try await eventually { try await h.screened().count == 1 }
+        try await eventually { try await h.unread() == unread }
+        await h.engine.stop()
+    }
+
+    /// Actions on the whole list do not touch what waits.
+    @Test(arguments: modes) func bulkActionsLeaveItAlone(_ mode: ContainerKind) async throws {
+        let h = try await harness(mode), inbox = try await h.mailbox(.inbox).id
+        let keys = try await h.store.conversationKeys(in: inbox).fetch(), unread = try await h.store.unreadMessageIDs(in: inbox).fetch()
+        try await h.store.setScreening(true, account: h.account)
+        // One starts a conversation, the other is in one that is on the screen.
+        try await h.backend.deliver(from: bob, subject: "First", date: Date())
+        try await h.backend.deliver(from: bob, subject: "Re: Message 5", date: Date(), replyingTo: h.remote("Message 5"), recipients: [owner])
+        try await h.engine.refresh()
+        #expect(try await h.screened().first?.messages.count == 2)
+        #expect(try await h.store.conversationKeys(in: inbox).fetch() == keys)
+        #expect(try await h.store.unreadMessageIDs(in: inbox).fetch() == unread)
+        let found = try await h.store.messages(ofConversations: keys, in: inbox).fetch()
+        #expect(try await h.store.rows(found.map(\.id)).fetch().allSatisfy { $0.from.first?.email != bob.email })
+        try await h.store.setScreening(false, account: h.account)
+        #expect(try await h.store.unreadMessageIDs(in: inbox).fetch().count == unread.count + 2)
+    }
+
     @Test(arguments: modes) func turningItOffShowsEverything(_ mode: ContainerKind) async throws {
         let h = try await harness(mode)
         try await h.store.setScreening(true, account: h.account)

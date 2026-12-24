@@ -207,7 +207,7 @@ private struct ReaderToolbar: View {
                 act { session.toggleReadSelected() }
             }
             .keyboardShortcut("u", modifiers: [])
-            unavailable("clock", "Snooze", key: "H")
+            LaterButton(session: session, isEnabled: hasMessage)
             ToolButton(systemImage: "folder", help: ActionHint.text("Move to…", key: "V"), isEnabled: hasMessage && actions.canMove) {
                 act { session.pickMailboxForSelected(.move) }
             }
@@ -236,10 +236,19 @@ private struct ReaderToolbar: View {
         let isTyping = NSApp.currentEvent?.type == .keyDown && NSApp.keyWindow?.firstResponder is NSText
         if session.hasTarget, !isTyping { action() }
     }
+}
 
-    private func unavailable(_ icon: String, _ title: String, key: String?) -> some View {
-        ToolButton(systemImage: icon, help: ActionHint.text(title, key: key, available: false),
-                   isEnabled: false) {}
+/// Snooze; for the user's own message, a reminder if nobody replies.
+private struct LaterButton: View {
+    let session: MailSession
+    let isEnabled: Bool
+
+    var body: some View {
+        let canSnooze = isEnabled && session.canSnoozeSelected, canRemind = isEnabled && session.canRemindSelected
+        let reminds = !canSnooze && canRemind
+        ToolButton(systemImage: reminds ? "bell" : "clock", help: ActionHint.text(reminds ? "Remind If No Reply" : "Snooze", key: "H"),
+                   isEnabled: canSnooze || canRemind) { session.pickLaterForSelected() }
+            .laterPicker(session, at: .toolbar)
     }
 }
 
@@ -325,6 +334,9 @@ private struct MoreMenu: View {
             case .available: Button("Create Event…") { session.createEvent() }
             case .hasInvitation: EmptyView()
             case let .unavailable(reason): Button("Create Event…") {}.disabled(true).help(reason)
+            }
+            if session.canRemindSelected, let id = session.selectedMessageID {
+                Button("Remind If No Reply…") { session.pickLater(.remind, for: [id], at: .toolbar) }
             }
             if let sender, !reader.showsAllRemoteImages { Toggle("Always Show Images from \(sender)", isOn: $reader.alwaysShowsImagesFromSender) }
             if let row = reader.currentRow { PriorityMenu(session: session, row: row) }

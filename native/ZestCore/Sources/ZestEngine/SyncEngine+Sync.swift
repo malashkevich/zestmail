@@ -25,7 +25,7 @@ extension SyncEngine {
     func runCycle() async throws {
         broadcaster.update { $0.isSyncing = true }
         defer { broadcaster.update { $0.isSyncing = false } }
-        let started = tick(), startedDate = Date()
+        let started = tick(), startedDate = Date(), scheduleDate = configuration.now()
         // Outgoing messages don't wait for the synchronization to finish.
         kickDrafts()
 
@@ -45,6 +45,8 @@ extension SyncEngine {
         try await settle(before: started) { _ in true }
         try await store.purgeLost(before: startedDate, account: account)
         noteSuccess()
+        syncedAsOf = scheduleDate
+        kickSchedule()
         kickQueue()
         schedulePrefetch()
     }
@@ -172,7 +174,9 @@ extension SyncEngine {
             return try await refreshMailboxes()
         }
         // The scope has been read completely.
+        var isHeld = false
         if let new = newcomers.removeValue(forKey: scope) {
+            isHeld = try await store.screens(anyOf: new.ids, account: account)
             newMailBroadcaster.announce(try await store.newMail(among: new.ids, since: new.since, account: account))
         }
         try await settle(before: started) { action in
@@ -185,7 +189,11 @@ extension SyncEngine {
         // New message ids that actions were waiting for may have appeared.
         kickQueue()
         if changed {
-            requestMailboxRefresh()
+            // Somebody may have replied to a snoozed conversation.
+            kickSchedule()
+            // What waits in the Screener is subtracted from the server's counter of Inbox at once, so the counter must not
+            // be older than that mail.
+            if isHeld { background { try await $0.refreshMailboxes() } } else { requestMailboxRefresh() }
             schedulePrefetch()
         }
     }

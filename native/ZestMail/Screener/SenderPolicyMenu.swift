@@ -27,6 +27,21 @@ struct SenderPolicyMenu: View {
     }
 }
 
+/// The same for several chosen conversations.
+struct SelectionPolicyMenu: View {
+    let session: MailSession
+
+    var body: some View {
+        let blockable = session.blockableCount
+        if session.canMuteSelected || blockable > 0 || session.hasBlockedSenders { Divider() }
+        if session.canMuteSelected {
+            Button(session.isSelectedMuted ? "Unmute Conversations" : "Mute Conversations") { session.toggleMuteSelected() }
+        }
+        if blockable > 0 { Button(blockable == 1 ? "Block Sender" : "Block Senders") { session.blockSelectedSenders() } }
+        if session.hasBlockedSenders { Button("Unblock Senders") { session.unblockSelectedSenders() } }
+    }
+}
+
 /// "Notifications": as the settings say, always or never, for a sender and for everybody at their domain.
 struct NotificationMenu: View {
     /// A person is the same in all mailboxes.

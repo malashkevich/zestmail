@@ -130,11 +130,12 @@ struct AppEnvironment {
                 // The same as `GmailBackend.capabilities`.
                 capabilities: BackendCapabilities(containerKind: .labels, serverThreads: true, syncScope: .account,
                                                   keepsSentCopy: true, customLabels: true,
-                                                  searchesFilenames: true)),
+                                                  searchesFilenames: true, managesMailboxes: true)),
                         // The same as `ImapBackend.capabilities`.
                         otherMail(ImapConnector(), capabilities: BackendCapabilities(
                             containerKind: .folders, serverThreads: false, syncScope: .mailbox,
-                            keepsSentCopy: false, customLabels: false, confirmsUnsent: false, deletesPermanently: true))],
+                            keepsSentCopy: false, customLabels: false, confirmsUnsent: false, deletesPermanently: true,
+                            managesMailboxes: true))],
             storeDirectory: support.appending(path: "ZestMail", directoryHint: .isDirectory),
             settings: .standard,
             fakeConnector: nil,

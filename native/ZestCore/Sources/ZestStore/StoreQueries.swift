@@ -148,10 +148,12 @@ extension Store {
     public func conversationKeys(in mailbox: MailboxID, byThread: Bool = true) -> StoreQuery<[ConversationKey]> {
         query { db in
             var seen = Set<ConversationKey>()
+            let screened = try Self.screened(in: mailbox, db)
             return try Row.fetchAll(db, sql: """
                 SELECT m.id, m.thread_id FROM message_mailbox mm JOIN message m ON m.id = mm.message_id
-                WHERE mm.mailbox_id = ?1 AND \(Self.isLoaded("mm.date", in: "?1")) ORDER BY mm.date DESC, mm.message_id DESC
-                """, arguments: [mailbox]).compactMap { row in
+                WHERE mm.mailbox_id = ?1 AND \(Self.isLoaded("mm.date", in: "?1")) \(screened.condition("mm.message_id"))
+                ORDER BY mm.date DESC, mm.message_id DESC
+                """, arguments: [mailbox] + screened.arguments).compactMap { row in
                 let key = (byThread ? row["thread_id"] as ThreadID? : nil).map(ConversationKey.thread) ?? .message(row["id"])
                 return seen.insert(key).inserted ? key : nil
             }
@@ -169,12 +171,14 @@ extension Store {
         }
         let lists = (Self.list(threads.map(\.rawValue)), Self.list(messages.map(\.rawValue)))
         return query { db in
-            try Row.fetchAll(db, sql: """
+            let screened = try Self.screened(in: mailbox, db)
+            return try Row.fetchAll(db, sql: """
                 SELECT m.id, m.thread_id, m.is_read, m.is_flagged FROM message m
                 JOIN message_mailbox mm ON mm.message_id = m.id AND mm.mailbox_id = ?1
                 WHERE m.detached_at IS NULL AND (m.thread_id IN (SELECT value FROM json_each(?2)) OR m.id IN (SELECT value FROM json_each(?3)))
+                    \(screened.condition("m.id"))
                 ORDER BY m.date DESC, m.id DESC
-                """, arguments: [mailbox, lists.0, lists.1]).map(MessageMarks.init(row:))
+                """, arguments: [mailbox, lists.0, lists.1] + screened.arguments).map(MessageMarks.init(row:))
         }
     }
 
@@ -201,12 +205,14 @@ extension Store {
         }
     }
 
-    /// Every unread message of the container that is in the database.
+    /// Every unread message of the container that is in the database and not in the Screener.
     public func unreadMessageIDs(in mailbox: MailboxID) -> StoreQuery<[MessageID]> {
         query { db in
-            try MessageID.fetchAll(db, sql: """
-                SELECT message_id FROM message_mailbox WHERE mailbox_id = ? AND is_unread = 1 ORDER BY date DESC, message_id DESC
-                """, arguments: [mailbox])
+            let screened = try Self.screened(in: mailbox, db)
+            return try MessageID.fetchAll(db, sql: """
+                SELECT message_id FROM message_mailbox WHERE mailbox_id = ?1 AND is_unread = 1 \(screened.condition("message_id"))
+                ORDER BY date DESC, message_id DESC
+                """, arguments: [mailbox] + screened.arguments)
         }
     }
 

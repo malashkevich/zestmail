@@ -63,8 +63,30 @@ final class MailboxPicker: Identifiable {
         return found.filter(isFirst) + found.filter { !isFirst($0) }
     }
 
+    /// The name to offer to create: something is typed, and there is no such folder or label.
+    var newName: String? {
+        let name = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard session.capabilities.managesMailboxes, !name.isEmpty,
+              !all.contains(where: { $0.path.localizedCaseInsensitiveCompare(name) == .orderedSame }) else { return nil }
+        return name
+    }
+
+    /// Creates it and does with it what the popover is for.
+    func create(_ name: String) {
+        let session = self.session, messages = self.messages, conversations = self.conversations
+        // Labels ticked before are not lost.
+        kind == .labels ? apply() : session.closePicker()
+        session.createMailbox(named: name) { [kind] id in
+            switch kind {
+            case .move: session.move(messages, to: id, conversations: conversations)
+            case .labels: session.changeLabels(messages, add: [id], remove: [], conversations: conversations)
+            }
+        }
+    }
+
     func moveHighlight(_ offset: Int) {
-        let count = items.count
+        // The row that creates is the last one.
+        let count = items.count + (newName == nil ? 0 : 1)
         if count > 0 { highlighted = min(max(highlighted + offset, 0), count - 1) }
     }
 
@@ -72,12 +94,17 @@ final class MailboxPicker: Identifiable {
         if let index = items.firstIndex(of: item) { highlighted = index }
     }
 
+    func highlightNew() { highlighted = items.count }
+
     func toggle(_ item: Item) { marks[item.id] = marks[item.id] == .on ? .off : .on }
 
     /// Return: moves to the highlighted mailbox; with labels, changes the highlighted one and finishes.
     /// - Parameter stays: keep the popover open to change more labels.
     func submit(stays: Bool = false) {
-        guard items.indices.contains(highlighted) else { return }
+        guard items.indices.contains(highlighted) else {
+            if highlighted == items.count, let newName { create(newName) }
+            return
+        }
         choose(items[highlighted], stays: stays)
     }
 
@@ -109,6 +136,7 @@ struct MailboxPickerView: View {
     @FocusState private var isFocused: Bool
 
     private static let rowHeight: CGFloat = 28
+    private static let createID = "create"
 
     var body: some View {
         let items = picker.items
@@ -130,7 +158,7 @@ struct MailboxPickerView: View {
                     return .handled
                 }
             Hairline()
-            if items.isEmpty {
+            if items.isEmpty, picker.newName == nil {
                 Text(picker.query.isEmpty ? (picker.kind == .move ? "No other mailboxes" : "No labels yet") : "Nothing found")
                     .font(Theme.Font.small)
                     .foregroundStyle(Theme.Palette.textSecondary)
@@ -142,12 +170,13 @@ struct MailboxPickerView: View {
                             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                                 row(item, isHighlighted: index == picker.highlighted).id(item.id)
                             }
+                            if let name = picker.newName { createRow(name, isHighlighted: picker.highlighted == items.count).id(Self.createID) }
                         }
                         .padding(5)
                     }
-                    .frame(height: min(CGFloat(items.count) * Self.rowHeight + 10, 290))
+                    .frame(height: min(CGFloat(items.count + (picker.newName == nil ? 0 : 1)) * Self.rowHeight + 10, 290))
                     .onChange(of: picker.highlighted) { _, index in
-                        if items.indices.contains(index) { proxy.scrollTo(items[index].id) }
+                        if items.indices.contains(index) { proxy.scrollTo(items[index].id) } else { proxy.scrollTo(Self.createID) }
                     }
                 }
             }
@@ -204,6 +233,29 @@ struct MailboxPickerView: View {
         .onHover { if $0 { picker.highlight(item) } }
         .help(item.path)
         .accessibilityAddTraits(picker.marks[item.id] == .on ? .isSelected : [])
+    }
+
+    private func createRow(_ name: String, isHighlighted: Bool) -> some View {
+        Button { picker.create(name) } label: {
+            HStack(spacing: Theme.Space.s) {
+                Image(systemName: "plus")
+                    .font(Theme.Font.smallIcon)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .frame(width: 16)
+                Text("Create “\(name)”")
+                    .font(Theme.Font.body)
+                    .foregroundStyle(Theme.Palette.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Theme.Space.s)
+            .frame(height: Self.rowHeight)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(isHighlighted ? Theme.Palette.accentSoft : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { if $0 { picker.highlightNew() } }
     }
 
     private func checkmark(_ mark: MailboxPicker.Mark) -> some View {

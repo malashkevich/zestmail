@@ -38,6 +38,11 @@ public struct EngineConfiguration: Sendable {
     public var maxSendAttempts = 3
     /// Sends the one-click unsubscribe request (RFC 8058). Replaced where nothing may leave the Mac.
     public var sendOneClick: @Sendable (URL) async throws -> Void = { try await OneClickRequest.send(to: $0) }
+    /// The time by which snoozed conversations, reminders and scheduled messages come due. Replaced in tests.
+    public var now: @Sendable () -> Date = { Date() }
+    /// A scheduled message that is later than this (the Mac was asleep, or the app was not running) is not sent without
+    /// asking. nil: always sent. `SyncEngine.setLateSendLimit` changes it.
+    public var lateSendLimit: TimeInterval? = 3600
     public init() {}
 }
 
@@ -69,9 +74,18 @@ public struct MailUndo: Sendable, Equatable {
     let changes: [MessageChange]
     /// What changed in the policy for arriving mail.
     var policy: [PolicyChange] = []
-    /// The action moved nothing, changed no labels and nothing in the policy.
-    public var isEmpty: Bool { changes.isEmpty && policy.isEmpty }
+    /// What the action has put down in the schedule and what it has crossed out there.
+    var added: [Int64] = []
+    var removed: [ScheduledRecord] = []
+    /// The action moved nothing, changed no labels, and nothing in the policy or the schedule.
+    public var isEmpty: Bool { changes.isEmpty && policy.isEmpty && added.isEmpty && removed.isEmpty }
     public var messages: [MessageID] { changes.map(\.id) }
+
+    /// Two actions that are one step for the user, in the order they were performed. They must be about different messages.
+    public static func + (first: MailUndo, second: MailUndo) -> MailUndo {
+        MailUndo(changes: first.changes + second.changes, policy: first.policy + second.policy, added: first.added + second.added,
+                 removed: first.removed + second.removed)
+    }
 }
 
 /// The state of the connection to the server. Lives in memory: starts from `idle` after launch.
@@ -102,6 +116,9 @@ public enum EngineError: Error, Sendable, Equatable {
     case noMailbox(MailboxRole)
     case labelsNotSupported
     case permanentDeletionNotSupported
+    case mailboxesNotSupported
+    /// The text says what is wrong with the name.
+    case invalidMailboxName(String)
     /// The container cannot be a target: it does not exist or is computed ("All Mail").
     case invalidTarget
     /// The message is no longer on the server.
@@ -117,6 +134,12 @@ public enum EngineError: Error, Sendable, Equatable {
     case attachmentsTooLarge(limit: Int)
     /// The message is already being sent and cannot be changed.
     case messageIsBeingSent
+    /// There is nothing to snooze: only received mail that is not in Trash or Junk can be.
+    case nothingToSnooze
+    /// The latest message of the conversation is not the user's.
+    case alreadyReplied
+    /// The time has passed.
+    case timeIsPast
 }
 
 extension EngineError: LocalizedError {
@@ -125,6 +148,8 @@ extension EngineError: LocalizedError {
         case let .noMailbox(role): "This account has no \(role.rawValue) mailbox."
         case .labelsNotSupported: "This account doesn’t support labels."
         case .permanentDeletionNotSupported: "This account doesn’t support deleting messages permanently."
+        case .mailboxesNotSupported: "This account doesn’t let apps change its mailboxes."
+        case let .invalidMailboxName(problem): problem
         case .invalidTarget: "Messages can’t be placed in this mailbox."
         case .messageUnavailable: "This message is no longer on the server."
         case .unreadableMessage: "This message is damaged and can’t be displayed."
@@ -133,6 +158,9 @@ extension EngineError: LocalizedError {
         case let .identityUnavailable(address): "You can no longer send from \(address). Choose another address in From."
         case let .attachmentsTooLarge(limit):
             "Attachments can’t be larger than \(limit / 1_048_576) MB in total."
+        case .nothingToSnooze: "Only received messages can be snoozed."
+        case .alreadyReplied: "The latest message in this conversation isn’t yours, so there is no reply to wait for."
+        case .timeIsPast: "Choose a time in the future."
         case .messageIsBeingSent: "This message is already being sent."
         }
     }

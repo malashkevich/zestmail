@@ -60,23 +60,41 @@ public struct AppPreferences: Hashable, Sendable, Codable {
     public var signsReplies: Bool
     /// Sending a reply also archives the conversation, unless the user chooses the other button.
     public var sendsAndArchives: Bool
+    /// The hour of "Tomorrow", "Next week" and any day named without an hour.
+    public var morningHour: Int
+    /// The day of "This weekend": 7 is Saturday, 1 is Sunday, as in `Calendar`.
+    public var weekendDay: Int
+    /// In how many days to remind of a message without a reply, unless the user says otherwise. One of `reminderPeriods`.
+    public var reminderDays: Int
+    /// A scheduled message that is later than this, in minutes, asks before it goes out. One of `lateSendLimits`; 0: never asks.
+    public var lateSendLimit: Int
+
+    public static let morningHours = Array(5...12)
+    public static let reminderPeriods = [1, 3, 7]
+    public static let lateSendLimits = [15, 60, 240, 1440, 0]
 
     public init(appearance: Appearance = .system, mailNotifications: Bool = true, importantNotificationsOnly: Bool = false,
                 dockBadge: Bool = true, showsRemoteImages: Bool = false, markAsRead: MarkAsRead = .opened,
                 afterRemoval: AfterRemoval = .next, listDensity: ListDensity = .comfortable,
                 undoSendDelay: Int = AppPreferences.defaultUndoSendDelay, replyKey: Reply = .sender, signsReplies: Bool = true,
-                sendsAndArchives: Bool = false) {
+                sendsAndArchives: Bool = false, morningHour: Int = LaterTimes.defaultMorningHour, weekendDay: Int = 7,
+                reminderDays: Int = 3, lateSendLimit: Int = 60) {
         self.appearance = appearance; self.mailNotifications = mailNotifications
         self.importantNotificationsOnly = importantNotificationsOnly; self.dockBadge = dockBadge
         self.showsRemoteImages = showsRemoteImages; self.markAsRead = markAsRead; self.afterRemoval = afterRemoval
         self.listDensity = listDensity; self.undoSendDelay = undoSendDelay; self.replyKey = replyKey; self.signsReplies = signsReplies
-        self.sendsAndArchives = sendsAndArchives
+        self.sendsAndArchives = sendsAndArchives; self.morningHour = morningHour; self.weekendDay = weekendDay
+        self.reminderDays = reminderDays; self.lateSendLimit = lateSendLimit
     }
 
     /// A setting that is missing or unreadable (another version of the app wrote it) gets its default, the others stay.
     public init(from decoder: any Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self), standard = Self()
         func read<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T { ((try? values.decodeIfPresent(T.self, forKey: key)) ?? nil) ?? fallback }
+        func choice(_ key: CodingKeys, of choices: [Int], _ fallback: Int) -> Int {
+            let value = read(key, fallback)
+            return choices.contains(value) ? value : fallback
+        }
         let delay = read(.undoSendDelay, standard.undoSendDelay)
         self.init(appearance: read(.appearance, standard.appearance),
                   mailNotifications: read(.mailNotifications, standard.mailNotifications),
@@ -89,8 +107,15 @@ public struct AppPreferences: Hashable, Sendable, Codable {
                   undoSendDelay: Self.undoSendDelays.contains(delay) ? delay : standard.undoSendDelay,
                   replyKey: read(.replyKey, standard.replyKey),
                   signsReplies: read(.signsReplies, standard.signsReplies),
-                  sendsAndArchives: read(.sendsAndArchives, standard.sendsAndArchives))
+                  sendsAndArchives: read(.sendsAndArchives, standard.sendsAndArchives),
+                  morningHour: choice(.morningHour, of: Self.morningHours, standard.morningHour),
+                  weekendDay: choice(.weekendDay, of: [1, 7], standard.weekendDay),
+                  reminderDays: choice(.reminderDays, of: Self.reminderPeriods, standard.reminderDays),
+                  lateSendLimit: choice(.lateSendLimit, of: Self.lateSendLimits, standard.lateSendLimit))
     }
+
+    /// `lateSendLimit` in seconds; nil: never asks.
+    public var lateSendInterval: TimeInterval? { lateSendLimit == 0 ? nil : TimeInterval(lateSendLimit * 60) }
 
     // MARK: - Storage
 

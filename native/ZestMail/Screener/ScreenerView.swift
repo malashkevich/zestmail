@@ -152,11 +152,7 @@ private struct ScreenedSenderRow: View {
         }
     }
 
-    private func allow(_ key: SenderKey) {
-        // The message leaves this list.
-        session.moveSelection(awayFrom: session.screening.waiting.filter { key.covers($0.id) }.map(\.latest.id))
-        session.allowSenders([key])
-    }
+    private func allow(_ key: SenderKey) { session.allowFromScreener(key) }
 }
 
 /// The entry at the top of the sidebar.

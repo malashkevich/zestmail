@@ -38,7 +38,9 @@ extension SyncEngine {
     public func mute(_ messages: [MessageID]) async throws -> MailUndo {
         let (changes, policy) = try await store.mute(messages, account: account)
         kickQueue()
-        return MailUndo(changes: changes, policy: policy)
+        // One that had come back to the top is dealt with, as after archiving.
+        let returned = try await store.removeSchedule(of: messages, kinds: [.snooze, .reminder], account: account, onlyReturned: true)
+        return MailUndo(changes: changes, policy: policy, removed: returned)
     }
 
     /// The messages stay where they are.
@@ -49,6 +51,9 @@ extension SyncEngine {
     private func decide(_ decision: SenderDecision?, about senders: [SenderKey], cleaning: Bool) async throws -> MailUndo {
         let (changes, policy) = try await store.decide(decision, about: senders, cleaning: cleaning, account: account)
         kickQueue()
-        return MailUndo(changes: changes, policy: policy)
+        let returned = try await store.removeSchedule(of: changes.map(\.id), kinds: [.snooze, .reminder], account: account, onlyReturned: true)
+        // What the Screener has let through may be a reply to a snoozed conversation.
+        kickSchedule()
+        return MailUndo(changes: changes, policy: policy, removed: returned)
     }
 }

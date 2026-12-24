@@ -40,6 +40,8 @@ public struct DraftContent: Hashable, Sendable, Codable {
     public var signatureHTML: String?
     /// The messages that were archived together with sending this one: they come back if the sending is undone.
     public var archived: [MessageID]?
+    /// Bring the conversation back if nobody replies.
+    public var reminder: ReplyReminder?
 
     public init(kind: Kind = .new, to: [EmailAddress] = [], cc: [EmailAddress] = [], bcc: [EmailAddress] = [],
                 subject: String = "", html: String = "", quote: String? = nil, inReplyTo: String? = nil,
@@ -50,6 +52,20 @@ public struct DraftContent: Hashable, Sendable, Codable {
     }
 
     public var recipients: [EmailAddress] { to + cc + bcc }
+}
+
+/// When to remind of a message nobody has replied to.
+public enum ReplyReminder: Hashable, Sendable, Codable {
+    /// Counted from the moment the message goes out.
+    case days(Int)
+    case date(Date)
+
+    public func due(sentAt: Date, calendar: Calendar = .current) -> Date {
+        switch self {
+        case let .days(count): calendar.date(byAdding: .day, value: count, to: sentAt) ?? sentAt.addingTimeInterval(Double(count) * 86400)
+        case let .date(date): date
+        }
+    }
 }
 
 public struct DraftAttachment: Identifiable, Hashable, Sendable {
@@ -247,6 +263,7 @@ extension Store {
         try db.execute(sql: """
             DELETE FROM draft WHERE \(condition) AND is_open = 0 AND is_dirty = 0 AND is_finished = 0
               AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.draft_id = draft.id)
+              AND NOT EXISTS (SELECT 1 FROM scheduled_item s WHERE s.draft_id = draft.id)
             """, arguments: arguments)
     }
 
@@ -256,6 +273,7 @@ extension Store {
     package func finishDraft(_ id: DraftID) async throws -> Bool {
         try await write { db in
             guard try !Self.isLeaving(db, id) else { return false }
+            try Self.dropReminder(db, ofOutgoing: id)
             try Self.finish(db, id)
             return true
         }
@@ -269,6 +287,7 @@ extension Store {
     private static func finish(_ db: Database, _ id: DraftID) throws {
         try db.execute(sql: "DELETE FROM outbox WHERE draft_id = ?", arguments: [id])
         try db.execute(sql: "UPDATE draft SET is_finished = 1, is_open = 0 WHERE id = ?", arguments: [id])
+        try db.execute(sql: "DELETE FROM scheduled_item WHERE draft_id = ?", arguments: [id])
         try db.execute(sql: "DELETE FROM draft WHERE id = ? AND remote_id IS NULL", arguments: [id])
     }
 
@@ -286,10 +305,14 @@ extension Store {
     }
 
     /// Puts a built message in the queue. From this moment it survives quitting the app.
-    package func enqueueDraft(_ id: DraftID, rfc822Path: String, rfcMessageID: String, sendAfter: Date) async throws {
+    package func enqueueDraft(_ id: DraftID, rfc822Path: String, rfcMessageID: String, sendAfter: Date, isScheduled: Bool = false) async throws {
         try await write { db in
             guard let row = try Row.fetchOne(db, sql: "SELECT account_id, content_json FROM draft WHERE id = ? AND is_finished = 0",
                                              arguments: [id]) else { throw StoreError.draftNotFound }
+            // From now on it waits here and not in the schedule. In one step: a closed draft that is in neither is dropped as
+            // soon as it is saved to the server.
+            try db.execute(sql: "DELETE FROM scheduled_item WHERE draft_id = ?", arguments: [id])
+            if isScheduled, db.changesCount == 0 { return }
             // A second press of "Send" must not create a second message.
             try db.execute(sql: "DELETE FROM outbox WHERE draft_id = ? AND state IN ('failed', 'unconfirmed')", arguments: [id])
             guard try !(Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM outbox WHERE draft_id = ?)", arguments: [id]) ?? false)
@@ -319,6 +342,7 @@ extension Store {
             try db.execute(sql: "UPDATE outbox SET state = 'unconfirmed' WHERE draft_id = ? AND state = 'queued' AND error IS NOT NULL",
                            arguments: [id])
             if db.changesCount == 1 { return true }
+            try Self.dropReminder(db, ofOutgoing: id)
             try db.execute(sql: "DELETE FROM outbox WHERE draft_id = ? AND state IN ('queued', 'failed')", arguments: [id])
             return db.changesCount == 1
         }
