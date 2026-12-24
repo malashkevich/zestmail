@@ -51,6 +51,10 @@ enum Theme {
         /// Raised things: a button, the reply dock, a popover.
         static let control = Color.dynamic(light: 0xFFFFFF, dark: 0x2A2F2A)
         static let field = Color.dynamic(light: 0xE6E9E3, dark: 0x2A2F2A)
+        /// The chosen part of a segmented control, on `field`.
+        static let segment = Color.dynamic(light: 0xFFFFFF, dark: 0x474E47)
+        /// The knob of a switch that is off. On, it is `onAccent`.
+        static let switchKnob = Color.dynamic(light: 0xFFFFFF, dark: 0xB9C0B7)
         static let hover = Color.dynamic(light: 0x141814, dark: 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.07)
         static let pressed = Color.dynamic(light: 0x141814, dark: 0xFFFFFF, lightAlpha: 0.11, darkAlpha: 0.12)
 
@@ -151,6 +155,8 @@ enum Theme {
         static let caption = SwiftUI.Font.system(size: 11, weight: .medium)
         static let conversationTitle = SwiftUI.Font.system(size: 16, weight: .semibold)
         static let readerTitle = SwiftUI.Font.system(size: 23, weight: .semibold)
+        /// A heading in the settings window.
+        static let settingsHeading = SwiftUI.Font.system(size: 14, weight: .semibold)
         static let icon = SwiftUI.Font.system(size: 12.5, weight: .medium)
         static let smallIcon = SwiftUI.Font.system(size: 10.5, weight: .semibold)
     }

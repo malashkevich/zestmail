@@ -1,124 +1,123 @@
 import SwiftUI
-import ZestStore
 
-/// The settings window (⌘,). Every change is saved and takes effect at once.
+/// The sections of the settings window, in the order of its navigation.
+enum SettingsPane: String, CaseIterable, Identifiable {
+    case general, accounts, reading, composing, smartInbox, calendar, shortcuts
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .general: "General"
+        case .accounts: "Accounts"
+        case .reading: "Reading"
+        case .composing: "Composing"
+        case .smartInbox: "Smart Inbox"
+        case .calendar: "Calendar"
+        case .shortcuts: "Shortcuts"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .general: "gearshape"
+        case .accounts: "at"
+        case .reading: "envelope.open"
+        case .composing: "square.and.pencil"
+        case .smartInbox: "sparkles"
+        case .calendar: "calendar"
+        case .shortcuts: "keyboard"
+        }
+    }
+}
+
+/// The settings window (⌘,): the sections on the left, the chosen one on the right. Every change is saved and takes effect
+/// at once.
 struct SettingsView: View {
-    let model: AppModel
+    @Bindable var model: AppModel
 
     var body: some View {
-        TabView {
-            Tab("General", systemImage: "gearshape") { GeneralSettingsView(preferences: model.preferences, loginItem: model.loginItem) }
-            Tab("Accounts", systemImage: "at") { AccountsSettingsView(model: model) }
-            Tab("Reading", systemImage: "envelope.open") { ReadingSettingsView(preferences: model.preferences, sessions: model.sessions) }
-            Tab("Composing", systemImage: "square.and.pencil") { ComposingSettingsView(preferences: model.preferences, sessions: model.sessions) }
-            Tab("Smart Inbox", systemImage: "sparkles") { SmartInboxSettingsView(sessions: model.sessions, onScreen: model.session?.id) }
+        HStack(spacing: 0) {
+            navigation
+            Hairline(vertical: true)
+            VStack(spacing: 0) {
+                WindowDragArea().frame(height: SettingsLayout.titleBarHeight)
+                content
+                    // A section starts from its top.
+                    .id(model.settingsPane)
+            }
+            .background(Theme.Palette.card)
+        }
+        .ignoresSafeArea()
+        .frame(minWidth: SettingsLayout.minSize.width, maxWidth: .infinity, minHeight: SettingsLayout.minSize.height, maxHeight: .infinity)
+        .tint(Theme.Palette.accent)
+        // Not on the screen: for the Window menu and VoiceOver.
+        .navigationTitle(model.settingsPane.title)
+        .toolbar(removing: .title)
+        .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+    }
+
+    private var navigation: some View {
+        VStack(spacing: SettingsLayout.navigationSpacing) {
+            ForEach(SettingsPane.allCases) { pane in
+                NavigationRow(pane: pane, isSelected: model.settingsPane == pane) { model.settingsPane = pane }
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Theme.Space.m)
+        .padding(.top, SettingsLayout.navigationTop)
+        .frame(width: SettingsLayout.navigationWidth)
+        .background { WindowDragArea() }
+        .background(Theme.Palette.listBackground)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch model.settingsPane {
+        case .general: GeneralSettingsView(preferences: model.preferences, loginItem: model.loginItem)
+        case .accounts: AccountsSettingsView(model: model)
+        case .reading: ReadingSettingsView(preferences: model.preferences, sessions: model.sessions)
+        case .composing: ComposingSettingsView(preferences: model.preferences, sessions: model.sessions)
+        case .smartInbox: SmartInboxSettingsView(sessions: model.sessions, onScreen: model.session?.id)
+        case .calendar:
             // There is none until the database is open.
             if let calendar = model.calendar {
-                Tab("Calendar", systemImage: "calendar") { CalendarSettingsView(calendar: calendar) }
+                CalendarSettingsView(calendar: calendar)
+            } else {
+                SettingsPage(.calendar) { SettingsNote("The calendar isn’t open yet.") }
             }
-            Tab("Shortcuts", systemImage: "keyboard") { ShortcutsSettingsView(preferences: model.preferences) }
+        case .shortcuts: ShortcutsSettingsView(preferences: model.preferences)
         }
     }
 }
 
-// MARK: - The look of the tabs
+private struct NavigationRow: View {
+    let pane: SettingsPane
+    let isSelected: Bool
+    let choose: () -> Void
 
-enum SettingsLayout {
-    static let width: CGFloat = 600
-    /// A tab with more in it than fits scrolls.
-    static let maxHeight: CGFloat = 600
-}
-
-extension View {
-    /// The look of one tab.
-    /// - Parameter scrolls: there may be more in it than fits on the screen.
-    func settingsForm(scrolls: Bool = false) -> some View {
-        self
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
-            .tint(Theme.Palette.accent)
-            .background(Theme.Palette.listBackground)
-            .frame(width: SettingsLayout.width)
-            .frame(height: scrolls ? SettingsLayout.maxHeight : nil)
-            .fixedSize(horizontal: false, vertical: !scrolls)
-    }
-}
-
-/// An explanation under a section.
-struct SettingsNote: View {
-    let text: String
-    init(_ text: String) { self.text = text }
+    @State private var isHovered = false
 
     var body: some View {
-        Text(text)
-            .font(Theme.Font.small)
-            .foregroundStyle(Theme.Palette.textSecondary)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-/// Which mailbox the settings below are about. With a single one there is nothing to choose.
-struct SettingsMailboxPicker: View {
-    let sessions: [MailSession]
-    @Binding var selection: AccountID?
-
-    var body: some View {
-        if sessions.count > 1 {
-            Picker("Mailbox", selection: $selection) {
-                ForEach(sessions) { Text($0.name.text).tag(AccountID?.some($0.accountID)) }
+        Button(action: choose) {
+            HStack(spacing: Theme.Space.s + Theme.Space.xxs) {
+                Image(systemName: pane.systemImage)
+                    .font(Theme.Font.icon)
+                    .foregroundStyle(isSelected ? Theme.Palette.textPrimary : Theme.Palette.textTertiary)
+                    .frame(width: 18)
+                    .accessibilityHidden(true)
+                Text(pane.title)
+                    .font(isSelected ? Theme.Font.bodyMedium : Theme.Font.body)
+                    .foregroundStyle(isSelected ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
+                Spacer(minLength: 0)
             }
+            .padding(.horizontal, Theme.Space.s + Theme.Space.xxs)
+            .frame(height: SettingsLayout.navigationRowHeight)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+                .fill(isSelected ? Theme.Palette.field : isHovered ? Theme.Palette.hover : .clear))
+            .contentShape(Rectangle())
         }
-    }
-}
-
-extension [MailSession] {
-    /// The chosen mailbox, or the first one: the chosen one may have been signed out of.
-    @MainActor func chosen(_ id: AccountID?) -> MailSession? { first { $0.accountID == id } ?? first }
-}
-
-/// Addresses that can be removed one by one. A long list scrolls inside its section.
-struct SettingsAddressList: View {
-    let addresses: [String]
-    /// For the button of every row, such as "Remove from VIPs".
-    let removeHelp: String
-    let remove: (String) -> Void
-
-    private static let rowHeight: CGFloat = 34, visibleRows = 5
-
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                ForEach(addresses, id: \.self) { address in
-                    HStack(spacing: Theme.Space.s) {
-                        SenderAvatar(address: .init(email: address), size: 22)
-                        Text(address)
-                            .font(Theme.Font.body)
-                            .foregroundStyle(Theme.Palette.textPrimary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .help(address)
-                        Spacer(minLength: Theme.Space.s)
-                        PlainIconButton(systemImage: "minus.circle", help: "\(removeHelp): \(address)", tint: Theme.Palette.textTertiary) { remove(address) }
-                    }
-                    .frame(height: Self.rowHeight)
-                    .overlay(alignment: .top) { if address != addresses.first { Hairline() } }
-                }
-            }
-        }
-        .scrollDisabled(addresses.count <= Self.visibleRows)
-        .frame(height: Self.rowHeight * CGFloat(min(addresses.count, Self.visibleRows)))
-    }
-}
-
-/// Shown instead of the settings that need a mailbox.
-struct SettingsWithoutMailbox: View {
-    let systemImage: String
-    let message: String
-
-    var body: some View {
-        StateMessage(systemImage: systemImage, title: "No Accounts", message: message)
-            .frame(width: SettingsLayout.width, height: 220)
-            .background(Theme.Palette.listBackground)
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

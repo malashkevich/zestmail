@@ -9,50 +9,48 @@ struct CalendarSettingsView: View {
     private static let durations = [15, 30, 45, 60, 90, 120]
 
     var body: some View {
-        Form {
-            Section {
-                Picker("Week starts on", selection: $calendar.preferences.firstWeekday) {
-                    Text("System default (\(systemWeekday))").tag(CalendarPreferences.FirstWeekday.system)
-                    Divider()
-                    Text("Monday").tag(CalendarPreferences.FirstWeekday.monday)
-                    Text("Sunday").tag(CalendarPreferences.FirstWeekday.sunday)
-                    Text("Saturday").tag(CalendarPreferences.FirstWeekday.saturday)
-                }
-                LabeledContent {
-                    HStack(spacing: Theme.Space.s) {
-                        hourPicker("Start of working hours", hours.start, 0...23) { WorkingHours(start: $0, end: hours.end) }
-                        Text("to").foregroundStyle(Theme.Palette.textSecondary)
-                        hourPicker("End of working hours", hours.end, (hours.start + 1)...24) { WorkingHours(start: hours.start, end: $0) }
-                    }
-                } label: {
-                    Text("Working hours")
-                    Text("The day and week views open here and dim the rest of the day.")
-                }
-            }
-            Section {
-                Picker("Default calendar", selection: $calendar.preferences.defaultCalendar) {
-                    Text("Automatic").tag(CalendarReference?.none)
-                    if let missing { Text("Unavailable (\(missing.accountEmail))").tag(CalendarReference?.some(missing)) }
-                    ForEach(calendar.editor.editableGroups, id: \.account) { group in
-                        Section(group.email) {
-                            ForEach(group.calendars) { CalendarLabel(item: $0).tag(CalendarReference?.some($0.reference)) }
+        SettingsPage(.calendar) {
+            SettingsSection("Week") {
+                SettingsRow(title: "Week starts on") {
+                    SettingsMenu("Week starts on", selection: $calendar.preferences.firstWeekday, choices: [.system, .monday, .sunday, .saturday]) {
+                        switch $0 {
+                        case .system: "System default (\(systemWeekday))"
+                        case .monday: "Monday"
+                        case .sunday: "Sunday"
+                        case .saturday: "Saturday"
                         }
                     }
                 }
-                Picker("Default duration", selection: $calendar.preferences.eventDuration) {
-                    ForEach(Set(Self.durations + [calendar.preferences.eventDuration]).sorted(), id: \.self) { Text(Self.duration($0)).tag($0) }
+                SettingsRow(title: "Working hours", detail: "The day and week views open here and dim the rest.") {
+                    HStack(spacing: Theme.Space.s) {
+                        hourMenu("Start of working hours", hours.start, 0...23) { WorkingHours(start: $0, end: hours.end) }
+                        Text("to").font(Theme.Font.small).foregroundStyle(Theme.Palette.textSecondary)
+                        hourMenu("End of working hours", hours.end, (hours.start + 1)...24) { WorkingHours(start: hours.start, end: $0) }
+                    }
                 }
-            } header: {
-                Text("New Events")
             }
-            Section {
-                Toggle(isOn: $calendar.preferences.remindersEnabled) {
-                    Text("Event reminders")
-                    Text("Each calendar has its own default time, and an event can have another.")
+            SettingsSection("New Events") {
+                SettingsRow(title: "Default calendar") {
+                    SettingsMenu(title: "Default calendar", value: defaultCalendar, selection: $calendar.preferences.defaultCalendar) {
+                        Text("Automatic").tag(CalendarReference?.none)
+                        if let missing { Text(Self.unavailable(missing)).tag(CalendarReference?.some(missing)) }
+                        ForEach(calendar.editor.editableGroups, id: \.account) { group in
+                            Section(group.email) {
+                                ForEach(group.calendars) { CalendarLabel(item: $0).tag(CalendarReference?.some($0.reference)) }
+                            }
+                        }
+                    }
                 }
+                SettingsRow(title: "Default duration") {
+                    SettingsMenu("Default duration", selection: $calendar.preferences.eventDuration,
+                                 choices: Set(Self.durations + [calendar.preferences.eventDuration]).sorted(), name: Self.duration)
+                }
+            }
+            SettingsSection("Reminders") {
+                SettingsToggle(title: "Event reminders", detail: "Each calendar has its own default time, and an event can have another.",
+                               isOn: $calendar.preferences.remindersEnabled)
             }
         }
-        .settingsForm()
     }
 
     private var hours: WorkingHours { calendar.preferences.workingHours }
@@ -69,12 +67,16 @@ struct CalendarSettingsView: View {
         return chosen
     }
 
-    private func hourPicker(_ title: String, _ hour: Int, _ range: ClosedRange<Int>, _ change: @escaping (Int) -> WorkingHours) -> some View {
-        Picker(title, selection: Binding { hour } set: { calendar.preferences.workingHours = change($0) }) {
-            ForEach(range, id: \.self) { Text(Self.hour($0)).tag($0) }
-        }
-        .labelsHidden()
-        .fixedSize()
+    private var defaultCalendar: String {
+        if let missing { return Self.unavailable(missing) }
+        guard let chosen = calendar.preferences.defaultCalendar else { return "Automatic" }
+        return calendar.calendars.first { $0.reference == chosen }.map(EventText.name) ?? ""
+    }
+
+    private static func unavailable(_ calendar: CalendarReference) -> String { "Unavailable (\(calendar.accountEmail))" }
+
+    private func hourMenu(_ title: String, _ hour: Int, _ range: ClosedRange<Int>, _ change: @escaping (Int) -> WorkingHours) -> some View {
+        SettingsMenu(title, selection: Binding { hour } set: { calendar.preferences.workingHours = change($0) }, choices: Array(range), name: Self.hour)
     }
 
     private static func hour(_ hour: Int) -> String {

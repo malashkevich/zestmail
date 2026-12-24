@@ -33,6 +33,10 @@ final class AppModel {
     var section: Section {
         didSet { environment.settings.set(section.rawValue, forKey: Self.sectionKey) }
     }
+    /// What the settings window shows, also the next time it is opened.
+    var settingsPane: SettingsPane {
+        didSet { environment.settings.set(settingsPane.rawValue, forKey: Self.settingsPaneKey) }
+    }
     /// The calendars of every account. nil until the database is open.
     private(set) var calendar: CalendarModel?
 
@@ -83,11 +87,13 @@ final class AppModel {
     private static let activeMailboxKey = "app.activeMailbox"
     private static let inboxCollapsedKey = "sidebar.inboxCollapsed"
     private static let sectionKey = "app.section"
+    private static let settingsPaneKey = "settings.pane"
 
     init(environment: AppEnvironment) {
         self.environment = environment
         isInboxSectionCollapsed = environment.settings.bool(forKey: Self.inboxCollapsedKey)
         section = environment.settings.string(forKey: Self.sectionKey).flatMap(Section.init) ?? .mail
+        settingsPane = environment.settings.string(forKey: Self.settingsPaneKey).flatMap(SettingsPane.init) ?? .general
         signIn = AccountSignIn(providers: environment.providers)
         loginItem = LoginItem(service: environment.loginItem)
         preferences = PreferencesModel(settings: environment.settings)

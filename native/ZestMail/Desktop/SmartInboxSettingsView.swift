@@ -12,37 +12,31 @@ struct SmartInboxSettingsView: View {
 
     var body: some View {
         if let session = sessions.chosen(mailbox ?? sessions.first { $0.id == onScreen }?.accountID) {
-            Form {
-                Section {
-                    SettingsMailboxPicker(sessions: sessions, selection: Binding { session.accountID } set: { mailbox = $0 })
-                    Picker(selection: Binding { session.messageList.inbox.mode } set: { session.setInboxMode($0) }) {
-                        Text("Smart — Important, New & Seen").tag(InboxState.Mode.smart)
-                        Text("New & Seen").tag(InboxState.Mode.newest)
-                    } label: {
-                        Text("Inbox sections")
-                        Text("Important gathers unread mail that is flagged or from VIPs and people you’ve written to, and what you mark important yourself.")
-                    }
-                }
-                Section {
-                    AddVIPField(session: session)
-                        .id(session.id)
-                    if !vips(session).isEmpty {
-                        SettingsAddressList(addresses: vips(session), removeHelp: "Remove from VIPs") {
-                            session.setVIP(EmailAddress(email: $0), false)
+            SettingsPage(.smartInbox) {
+                SettingsSection {
+                    SettingsMailboxRow(sessions: sessions, selection: Binding { session.accountID } set: { mailbox = $0 })
+                    SettingsRow(title: "Inbox sections", detail: "Important gathers unread mail that is flagged or from VIPs and people "
+                                + "you’ve written to, and what you mark important yourself.") {
+                        SettingsMenu("Inbox sections", selection: Binding { session.messageList.inbox.mode } set: { session.setInboxMode($0) },
+                                     choices: [.smart, .newest]) {
+                            $0 == .smart ? "Smart — Important, New & Seen" : "New & Seen"
                         }
                     }
-                } header: {
-                    Text("VIPs")
-                    Text("Their mail is always important.")
+                }
+                SettingsSection("VIPs", detail: "Their mail is always important.") {
+                    AddVIPField(session: session)
+                        .id(session.id)
+                    ForEach(session.messageList.inbox.vips, id: \.self) { address in
+                        SettingsAddressRow(address: address, removeHelp: "Remove from VIPs") {
+                            session.setVIP(EmailAddress(email: address), false)
+                        }
+                    }
                 }
             }
-            .settingsForm()
         } else {
-            SettingsWithoutMailbox(systemImage: "sparkles", message: "Sign in to a mailbox to arrange its Inbox.")
+            SettingsPage(.smartInbox) { SettingsNote("Sign in to a mailbox to arrange its Inbox.") }
         }
     }
-
-    private func vips(_ session: MailSession) -> [String] { session.messageList.inbox.vips }
 }
 
 private struct AddVIPField: View {
@@ -50,24 +44,31 @@ private struct AddVIPField: View {
 
     @State private var text = ""
     @State private var problem: String?
+    @FocusState private var isFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.xs) {
             HStack(spacing: Theme.Space.s) {
-                TextField("Add a VIP", text: $text, prompt: Text(verbatim: "name@example.com"))
+                TextField("Add a VIP", text: $text, prompt: Text(verbatim: "name@example.com").foregroundStyle(Theme.Palette.textTertiary))
                     .labelsHidden()
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .font(Theme.Font.body)
+                    .focused($isFocused)
+                    .padding(.horizontal, Theme.Space.s + Theme.Space.xxs)
+                    .frame(height: SettingsLayout.controlHeight)
+                    .settingsField(isFocused: isFocused)
                     .onSubmit(add)
                     .onChange(of: text) { problem = nil }
                     .accessibilityLabel("Address of a new VIP")
                 Button("Add", action: add)
-                    .buttonStyle(SubtleButtonStyle())
+                    .settingsButton()
                     .disabled(text.allSatisfy(\.isWhitespace))
             }
             if let problem {
                 Text(problem).font(Theme.Font.small).foregroundStyle(Theme.Palette.danger)
             }
         }
+        .settingsRow()
     }
 
     private func add() {

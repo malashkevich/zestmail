@@ -5,7 +5,7 @@ import ZestDesktop
 import ZestEngine
 import ZestStore
 
-// `-debug-settings`: what the settings change in the app, then the settings window itself, every tab in both themes.
+// `-debug-settings`: what the settings change in the app, then the settings window itself, every section in both themes.
 // Meant for the demo: with `-fake` one mailbox, with `-fake-accounts` two.
 extension DebugSupport {
     static func settingsScenario(model: AppModel) async {
@@ -20,7 +20,7 @@ extension DebugSupport {
         // Before the messages are archived: one of them is needed for a reply to everyone.
         await settingsComposing(model: model, session: session)
         await settingsReading(model: model, session: session, fake: fake)
-        await settingsWindow(model: model, session: session, fake: fake)
+        await settingsSections(model: model, session: session, fake: fake)
         check("settings: they are saved", AppPreferences(from: model.environment.settings) == model.preferences.value
               && session.settings.string(.signature) == session.signature)
         log("DONE")
@@ -243,25 +243,87 @@ extension DebugSupport {
         preferences.value.undoSendDelay = AppPreferences.defaultUndoSendDelay
     }
 
+    static var settingsWindow: NSWindow? { NSApp.windows.first { $0.isVisible && $0.identifier?.rawValue.contains("Settings") == true } }
+
+    /// A click in the navigation of the settings window, which is named after the section it shows.
+    static func openSettings(_ pane: SettingsPane, in window: NSWindow) async -> Bool {
+        let index = CGFloat(SettingsPane.allCases.firstIndex(of: pane) ?? 0), row = SettingsLayout.navigationRowHeight
+        let depth = SettingsLayout.navigationTop + index * (row + SettingsLayout.navigationSpacing) + row / 2
+        await click(x: 80, depth: depth, in: window)
+        return await wait(seconds: 3) { window.title == pane.title }
+    }
+
+    private static func click(x: CGFloat, depth: CGFloat, in window: NSWindow) async {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            guard let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: window.frame.height - depth), modifierFlags: [],
+                                                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                                 eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0) else { return }
+            NSApp.postEvent(event, atStart: false)
+            try? await Task.sleep(for: .milliseconds(60))
+        }
+    }
+
+    /// The controls are drawn by the app: a switch, a choice of two and a menu, clicked where the pages have them.
+    private static func settingsControls(preferences: PreferencesModel, in window: NSWindow) async {
+        let x: CGFloat = 790
+        _ = await openSettings(.general, in: window)
+        await pause()
+        await click(x: x, depth: 306, in: window)
+        let isOff = await wait(seconds: 3) { !preferences.value.mailNotifications }
+        await pause()
+        // Turned off with it.
+        await click(x: x, depth: 367, in: window)
+        await pause()
+        let isDisabled = !preferences.value.importantNotificationsOnly
+        snapshotWindows(named: "settings-disabled")
+        await click(x: x, depth: 306, in: window)
+        let isOn = await wait(seconds: 3) { preferences.value.mailNotifications }
+        check("settings: a switch", isOff && isDisabled && isOn, "off=\(isOff) disabled=\(isDisabled) on=\(isOn)")
+
+        _ = await openSettings(.reading, in: window)
+        await pause()
+        await click(x: x - 20, depth: 150, in: window)
+        let isCompact = await wait(seconds: 3) { preferences.value.listDensity == .compact }
+        await click(x: x - 120, depth: 150, in: window)
+        let isComfortable = await wait(seconds: 3) { preferences.value.listDensity == .comfortable }
+        check("settings: a choice of two", isCompact && isComfortable)
+
+        _ = await openSettings(.composing, in: window)
+        await pause()
+        // An open menu runs its own loop, so the item is chosen from inside it.
+        var titles: [String] = []
+        let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+            nonisolated(unsafe) let object = note.object
+            MainActor.assumeIsolated {
+                guard let menu = object as? NSMenu else { return }
+                titles = menu.items.map(\.title)
+                if let index = menu.items.firstIndex(where: { $0.title == "20 seconds" }) { menu.performActionForItem(at: index) }
+                // Not before the loop has begun: the menu would stay open.
+                menu.perform(#selector(NSMenu.cancelTrackingWithoutAnimation), with: nil, afterDelay: 0.1, inModes: [.eventTracking])
+            }
+        }
+        await click(x: x, depth: 150, in: window)
+        let isChosen = await wait(seconds: 3) { preferences.value.undoSendDelay == 20 }
+        NotificationCenter.default.removeObserver(observer)
+        check("settings: a menu", isChosen, "\(titles)")
+        preferences.value.undoSendDelay = AppPreferences.defaultUndoSendDelay
+    }
+
     /// The real window, opened with its key.
-    private static func settingsWindow(model: AppModel, session: MailSession, fake: FakeBackend) async {
+    private static func settingsSections(model: AppModel, session: MailSession, fake: FakeBackend) async {
         // Something to show in every list.
         for sender in ["news@harbor.example", "hello@studio-north.example"] { session.remoteImages.setTrusted(sender, true) }
         session.signature = "Alex Morgan\nProduct, Northwind\n+1 555 010 0199"
         guard let main = mainWindow, let comma = key(43, ",", .command, in: main) else { return check("settings: open", false) }
-        let before = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
+        model.settingsPane = .general
         _ = NSApp.mainMenu?.performKeyEquivalent(with: comma)
-        func found() -> NSWindow? { NSApp.windows.first { $0.isVisible && !before.contains(ObjectIdentifier($0)) && $0.toolbar != nil } }
-        guard await wait(seconds: 5, { found() != nil }), let settings = found() else { return check("settings: open", false) }
+        guard await wait(seconds: 5, { settingsWindow != nil }), let settings = settingsWindow else { return check("settings: open", false) }
         await pause()
-        let items = settings.toolbar?.items ?? []
-        let tabs = ["General", "Accounts", "Reading", "Composing", "Smart Inbox", "Calendar", "Shortcuts"]
-        check("settings: the tabs", items.map(\.label).filter { !$0.isEmpty } == tabs && settings.toolbar?.visibleItems?.count == items.count,
-              "\(items.map(\.label)), \(settings.toolbar?.visibleItems?.count ?? 0) visible")
-        func open(_ tab: String) async -> Bool {
-            if let item = items.first(where: { $0.label == tab }), let action = item.action { NSApp.sendAction(action, to: item.target, from: item) }
-            return await wait(seconds: 3) { settings.title == tab }
-        }
+        let size = settings.frame.size
+        check("settings: opens on the last section, without a toolbar", settings.title == SettingsPane.general.title && settings.toolbar == nil,
+              "\(settings.title), \(Int(size.width))×\(Int(size.height))")
+
+        await settingsControls(preferences: model.preferences, in: settings)
 
         // A VIP typed in the window.
         let sender = EmailAddress(name: "Debug Newcomer", email: "newcomer@debug.example"), list = session.messageList
@@ -269,7 +331,7 @@ extension DebugSupport {
         _ = await wait(seconds: 20) { list.rows.contains { $0.subject == "Debug newcomer" } }
         func section() -> ListSection.Kind? { list.sections.first { $0.rows.contains { $0.subject == "Debug newcomer" } }?.kind }
         let wasNew = section() == .new
-        _ = await open("Smart Inbox")
+        _ = await openSettings(.smartInbox, in: settings)
         await pause()
         settings.makeKeyAndOrderFront(nil)
         if let field = views(NSTextField.self, in: settings.contentView).first(where: \.isEditable) {
@@ -281,16 +343,18 @@ extension DebugSupport {
         let isImportant = await wait(seconds: 5) { section() == .important }
         check("settings: a VIP added in the window is important", wasNew && isImportant && session.isVIP(sender), "\(list.inbox.vips)")
 
-        for tab in tabs {
-            let isShown = await open(tab)
+        for pane in SettingsPane.allCases {
+            let isShown = await openSettings(pane, in: settings)
             await pause()
-            let name = tab.lowercased().replacingOccurrences(of: " ", with: "-"), size = settings.frame.size
-            check("settings: the tab \(tab)", isShown && size.height <= (settings.screen?.visibleFrame.height ?? 0), "\(Int(size.width))×\(Int(size.height))")
+            let name = pane.title.lowercased().replacingOccurrences(of: " ", with: "-")
+            check("settings: the section \(pane.title)", isShown && settings.frame.size == size,
+                  "size=\(settings.frame.size) key=\(settings.isKeyWindow)")
             NSApp.appearance = NSAppearance(named: .aqua)
             await pause()
             snapshotWindows(named: "settings-\(name)-light")
             await snapshotDark(named: "settings-\(name)-dark")
         }
+        check("settings: the last section is remembered", model.environment.settings.string(forKey: "settings.pane") == SettingsPane.shortcuts.rawValue)
         NSApp.appearance = nil
 
         session.setVIP(sender, false)

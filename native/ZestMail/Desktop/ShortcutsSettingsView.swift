@@ -16,20 +16,18 @@ struct ShortcutsSettingsView: View {
     }
 
     var body: some View {
-        HStack(alignment: .top, spacing: Theme.Space.l) {
-            VStack(spacing: Theme.Space.l) {
-                group("Mail", mail)
-                group("Writing", Self.writing)
-            }
-            VStack(spacing: Theme.Space.l) {
-                group("Everywhere", Self.everywhere)
-                group("Calendar", Self.calendar)
+        SettingsPage(.shortcuts) {
+            HStack(alignment: .top, spacing: SettingsLayout.contentPadding) {
+                VStack(spacing: SettingsLayout.sectionSpacing) {
+                    group("Mail", mail)
+                    group("Writing", Self.writing)
+                }
+                VStack(spacing: SettingsLayout.sectionSpacing) {
+                    group("Everywhere", Self.everywhere)
+                    group("Calendar", Self.calendar)
+                }
             }
         }
-        .padding(Theme.Space.xl)
-        .frame(width: SettingsLayout.width)
-        .fixedSize(horizontal: false, vertical: true)
-        .background(Theme.Palette.listBackground)
     }
 
     private var mail: [Shortcut] {
@@ -61,31 +59,19 @@ struct ShortcutsSettingsView: View {
     ]
 
     private func group(_ title: String, _ shortcuts: [Shortcut]) -> some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            Text(title)
-                .font(Theme.Font.columnTitle)
-                .foregroundStyle(Theme.Palette.textPrimary)
-                .accessibilityAddTraits(.isHeader)
-            VStack(spacing: 0) {
-                ForEach(shortcuts) { shortcut in
-                    HStack(spacing: Theme.Space.xs) {
-                        Text(shortcut.title)
-                            .font(Theme.Font.small)
-                            .foregroundStyle(Theme.Palette.textPrimary)
-                            .lineLimit(1)
-                        Spacer(minLength: Theme.Space.s)
-                        ForEach(shortcut.keys, id: \.self) { KeyCap(text: $0) }
-                    }
-                    .padding(.horizontal, Theme.Space.m)
-                    .frame(height: 26)
-                    .overlay(alignment: .top) {
-                        if shortcut.id != shortcuts.first?.id { Hairline().padding(.horizontal, Theme.Space.m) }
-                    }
-                    .accessibilityElement(children: .combine)
+        SettingsSection(title) {
+            ForEach(shortcuts) { shortcut in
+                HStack(spacing: Theme.Space.xs) {
+                    Text(shortcut.title)
+                        .font(Theme.Font.body)
+                        .foregroundStyle(Theme.Palette.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: Theme.Space.s)
+                    ForEach(shortcut.keys, id: \.self) { KeyCap(text: $0) }
                 }
+                .frame(height: 38)
+                .accessibilityElement(children: .combine)
             }
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.canvas))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(Theme.Palette.hairline, lineWidth: 1))
         }
     }
 }
@@ -97,9 +83,10 @@ private struct KeyCap: View {
         Text(text)
             .font(Theme.Font.caption)
             .foregroundStyle(Theme.Palette.textSecondary)
-            .padding(.horizontal, 5)
-            .frame(minWidth: 20, minHeight: 18)
-            .background(RoundedRectangle(cornerRadius: 5).fill(Theme.Palette.field))
+            .padding(.horizontal, 6)
+            .frame(minWidth: 22, minHeight: 22)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(Theme.Palette.listBackground))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.small).strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 1))
             .fixedSize()
     }
 }

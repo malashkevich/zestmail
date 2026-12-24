@@ -104,13 +104,14 @@ struct PlainIconButton: View {
 /// A small button with a border and text ("Try Again", "Show Images").
 struct SubtleButtonStyle: ButtonStyle {
     var tint: Color = Theme.Palette.textPrimary
+    var height: CGFloat = 24
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(Theme.Font.smallMedium)
             .foregroundStyle(tint)
             .padding(.horizontal, 10)
-            .frame(height: 24)
+            .frame(height: height)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
                 .fill(configuration.isPressed ? Theme.Palette.hover : Theme.Palette.control))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)

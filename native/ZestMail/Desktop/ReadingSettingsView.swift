@@ -6,54 +6,55 @@ struct ReadingSettingsView: View {
     let sessions: [MailSession]
 
     var body: some View {
-        Form {
-            Section("Message List") {
-                Picker(selection: $preferences.value.listDensity) {
-                    Text("Comfortable").tag(AppPreferences.ListDensity.comfortable)
-                    Text("Compact").tag(AppPreferences.ListDensity.compact)
-                } label: {
-                    Text("Density")
-                    Text("Compact fits more messages by leaving out the preview.")
+        SettingsPage(.reading) {
+            SettingsSection("Message List") {
+                SettingsRow(title: "Density", detail: "Compact fits more messages by leaving out the preview.") {
+                    SettingsSegments(title: "Density", selection: $preferences.value.listDensity, choices: [.comfortable, .compact]) {
+                        $0 == .compact ? "Compact" : "Comfortable"
+                    }
                 }
-                .pickerStyle(.segmented)
-                Picker("Mark messages as read", selection: $preferences.value.markAsRead) {
-                    Text("When opened").tag(AppPreferences.MarkAsRead.opened)
-                    Text("After \(AppPreferences.markAsReadDelay.components.seconds) seconds").tag(AppPreferences.MarkAsRead.delayed)
-                    Text("Only manually").tag(AppPreferences.MarkAsRead.manually)
+                SettingsRow(title: "Mark messages as read") {
+                    SettingsMenu("Mark messages as read", selection: $preferences.value.markAsRead, choices: [.opened, .delayed, .manually]) {
+                        switch $0 {
+                        case .opened: "When opened"
+                        case .delayed: "After \(AppPreferences.markAsReadDelay.components.seconds) seconds"
+                        case .manually: "Only manually"
+                        }
+                    }
                 }
-                Picker("After archiving or deleting, open", selection: $preferences.value.afterRemoval) {
-                    Text("The message below").tag(AppPreferences.AfterRemoval.next)
-                    Text("The message above").tag(AppPreferences.AfterRemoval.previous)
-                    Text("Nothing").tag(AppPreferences.AfterRemoval.nothing)
+                SettingsRow(title: "After archiving or deleting, open") {
+                    SettingsMenu("After archiving or deleting, open", selection: $preferences.value.afterRemoval, choices: [.next, .previous, .nothing]) {
+                        switch $0 {
+                        case .next: "The message below"
+                        case .previous: "The message above"
+                        case .nothing: "Nothing"
+                        }
+                    }
                 }
             }
-            Section("Remote Images") {
-                Picker(selection: $preferences.value.showsRemoteImages) {
-                    Text("Ask before showing").tag(false)
-                    Text("Always show").tag(true)
-                } label: {
-                    Text("Images in messages")
-                    Text("Loading them can tell the sender when and where you read a message. In Junk they are never loaded without asking.")
+            SettingsSection("Remote Images") {
+                SettingsRow(title: "Images in messages",
+                            detail: "Loading them can tell the sender when and where you read a message. In Junk they are never loaded without asking.") {
+                    SettingsMenu("Images in messages", selection: $preferences.value.showsRemoteImages, choices: [false, true]) {
+                        $0 ? "Always show" : "Ask before showing"
+                    }
                 }
             }
             if trusting.isEmpty {
-                Section("Always Show Images From") {
+                SettingsSection("Always Show Images From") {
                     SettingsNote("No senders yet. To add one, choose “Always from Sender” above a message with hidden images.")
                 }
-            } else {
-                ForEach(trusting) { session in
-                    Section {
-                        SettingsAddressList(addresses: session.remoteImages.senders, removeHelp: "Ask before showing images again") {
-                            session.remoteImages.setTrusted($0, false)
+            }
+            ForEach(trusting) { session in
+                SettingsSection("Always Show Images From", detail: sessions.count > 1 ? "In \(session.name.text)" : nil) {
+                    ForEach(session.remoteImages.senders, id: \.self) { sender in
+                        SettingsAddressRow(address: sender, removeHelp: "Ask before showing images again") {
+                            session.remoteImages.setTrusted(sender, false)
                         }
-                    } header: {
-                        Text("Always Show Images From")
-                        if sessions.count > 1 { Text("In \(session.name.text)") }
                     }
                 }
             }
         }
-        .settingsForm(scrolls: trusting.count > 2)
     }
 
     private var trusting: [MailSession] { sessions.filter { !$0.remoteImages.senders.isEmpty } }

@@ -9,32 +9,26 @@ struct ComposingSettingsView: View {
     @State private var mailbox: AccountID?
 
     var body: some View {
-        Form {
-            Section("Sending") {
-                Picker(selection: $preferences.value.undoSendDelay) {
-                    ForEach(AppPreferences.undoSendDelays, id: \.self) { Text("\($0) seconds").tag($0) }
-                } label: {
-                    Text("Undo Send")
-                    Text("How long a message waits before it goes out.")
+        SettingsPage(.composing) {
+            SettingsSection("Sending") {
+                SettingsRow(title: "Undo Send", detail: "How long a message waits before it goes out.") {
+                    SettingsMenu("Undo Send", selection: $preferences.value.undoSendDelay, choices: AppPreferences.undoSendDelays) { "\($0) seconds" }
                 }
-                Picker(selection: $preferences.value.replyKey) {
-                    Text("Reply").tag(AppPreferences.Reply.sender)
-                    Text("Reply All").tag(AppPreferences.Reply.everyone)
-                } label: {
-                    Text("The R key")
-                    Text("The A key does the other one.")
+                SettingsRow(title: "The R key", detail: "The A key does the other one.") {
+                    SettingsMenu("The R key", selection: $preferences.value.replyKey, choices: [.sender, .everyone]) {
+                        $0 == .sender ? "Reply" : "Reply All"
+                    }
                 }
             }
             if let session = sessions.chosen(mailbox) {
-                Section("Signature") {
-                    SettingsMailboxPicker(sessions: sessions, selection: Binding { session.accountID } set: { mailbox = $0 })
+                SettingsSection("Signature", detail: "Plain text, added to new messages. In a message you can change or remove it.") {
+                    SettingsMailboxRow(sessions: sessions, selection: Binding { session.accountID } set: { mailbox = $0 })
                     SignatureField(session: session)
                         .id(session.id)
-                    Toggle("Add to replies and forwards", isOn: $preferences.value.signsReplies)
+                    SettingsToggle(title: "Add to replies and forwards", isOn: $preferences.value.signsReplies)
                 }
             }
         }
-        .settingsForm()
     }
 }
 
@@ -43,31 +37,29 @@ private struct SignatureField: View {
     @FocusState private var isFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: Theme.Space.s) {
-            TextEditor(text: $session.signature)
-                .font(Theme.Font.body)
-                .foregroundStyle(Theme.Palette.textPrimary)
-                .scrollContentBackground(.hidden)
-                .focused($isFocused)
-                .padding(.horizontal, Theme.Space.xs)
-                .padding(.vertical, Theme.Space.s)
-                .frame(height: 104)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.canvas))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                    .strokeBorder(isFocused ? Theme.Palette.accent : Theme.Palette.hairlineStrong, lineWidth: 1))
-                .overlay(alignment: .topLeading) {
-                    if session.signature.isEmpty {
-                        Text("No signature")
-                            .font(Theme.Font.body)
-                            .foregroundStyle(Theme.Palette.textTertiary)
-                            .padding(.horizontal, Theme.Space.xs + 5)
-                            .padding(.vertical, Theme.Space.s)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
+        TextEditor(text: $session.signature)
+            .font(Theme.Font.body)
+            .foregroundStyle(Theme.Palette.textPrimary)
+            .scrollContentBackground(.hidden)
+            .focused($isFocused)
+            .padding(.horizontal, Theme.Space.s)
+            .padding(.vertical, Theme.Space.m)
+            .frame(height: 116)
+            .settingsField(isFocused: isFocused)
+            .overlay(alignment: .topLeading) {
+                if session.signature.isEmpty {
+                    Text("No signature")
+                        .font(Theme.Font.body)
+                        .foregroundStyle(Theme.Palette.textTertiary)
+                        // The text view insets its text by 5.
+                        .padding(.horizontal, Theme.Space.s + 5)
+                        .padding(.vertical, Theme.Space.m)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                .accessibilityLabel("Signature of \(session.name.text)")
-            SettingsNote("Plain text, added to messages from \(session.name.text). In a message you can change or remove it.")
-        }
+            }
+            .accessibilityLabel("Signature of \(session.name.text)")
+            .padding(.top, Theme.Space.m)
+            .padding(.bottom, Theme.Space.l)
     }
 }

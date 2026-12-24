@@ -9,8 +9,8 @@ struct GeneralSettingsView: View {
     let loginItem: LoginItem
 
     var body: some View {
-        Form {
-            Section("Appearance") {
+        SettingsPage(.general) {
+            SettingsSection("Appearance") {
                 HStack(spacing: Theme.Space.l) {
                     ForEach(AppPreferences.Appearance.allCases, id: \.self) { appearance in
                         AppearanceTile(appearance: appearance, isSelected: preferences.value.appearance == appearance) {
@@ -18,46 +18,35 @@ struct GeneralSettingsView: View {
                         }
                     }
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, Theme.Space.xs)
+                .padding(.top, Theme.Space.s)
             }
-            Section("Notifications") {
-                Toggle(isOn: $preferences.value.mailNotifications) {
-                    Text("Notify about new mail")
-                    Text("Event reminders are turned on and off in Calendar.")
-                }
-                Toggle(isOn: $preferences.value.importantNotificationsOnly) {
-                    Text("Only for important mail")
-                    Text("Mail that Smart Inbox puts in Important, such as from VIPs and people you’ve written to.")
-                }
-                .disabled(!preferences.value.mailNotifications)
-                Toggle("Show the unread count on the Dock icon", isOn: $preferences.value.dockBadge)
-                LabeledContent {
-                    Button("Notification Settings…", action: openNotificationSettings)
-                        .buttonStyle(SubtleButtonStyle())
-                } label: {
-                    Text("Banners and sound")
-                    Text("How notifications look is set in System Settings.")
+            SettingsSection("Notifications") {
+                SettingsToggle(title: "Notify about new mail", detail: "Event reminders are turned on and off in Calendar.",
+                               isOn: $preferences.value.mailNotifications)
+                SettingsToggle(title: "Only for important mail",
+                               detail: "What Smart Inbox puts in Important, such as mail from VIPs.",
+                               isOn: $preferences.value.importantNotificationsOnly)
+                    .disabled(!preferences.value.mailNotifications)
+                SettingsToggle(title: "Show the unread count on the Dock icon", isOn: $preferences.value.dockBadge)
+                SettingsRow(title: "Banners and sound", detail: "How notifications look is set in System Settings.") {
+                    Button("Notification Settings…", action: openNotificationSettings).settingsButton()
                 }
             }
-            Section("Startup") {
-                Toggle("Open \(Brand.name) at login", isOn: Binding { loginItem.isOn } set: { loginItem.setOn($0) })
+            SettingsSection("Startup") {
+                SettingsToggle(title: "Open \(Brand.name) at login", isOn: Binding { loginItem.isOn } set: { loginItem.setOn($0) })
                 if loginItem.status == .needsApproval {
-                    LabeledContent {
-                        Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }
-                            .buttonStyle(SubtleButtonStyle())
-                    } label: {
-                        Text("Allow \(Brand.name) in System Settings to finish turning this on.")
-                            .foregroundStyle(Theme.Palette.textSecondary)
+                    SettingsRow(title: "Waiting for your approval", detail: "Allow \(Brand.name) in System Settings to finish turning this on.") {
+                        Button("Open Login Items…") { SMAppService.openSystemSettingsLoginItems() }.settingsButton()
                     }
                 }
                 if let error = loginItem.error {
                     Text("Couldn’t change this setting. \(error)")
+                        .font(Theme.Font.small)
                         .foregroundStyle(Theme.Palette.danger)
+                        .settingsRow()
                 }
             }
         }
-        .settingsForm()
         .onAppear { loginItem.refresh() }
         // The user may be coming back from System Settings.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -78,7 +67,7 @@ private struct AppearanceTile: View {
     let isSelected: Bool
     let choose: () -> Void
 
-    private static let size = CGSize(width: 132, height: 84)
+    private static let size = CGSize(width: 116, height: 72)
 
     private var title: String {
         switch appearance {
@@ -101,7 +90,7 @@ private struct AppearanceTile: View {
                         }
                     }
                 Text(title)
-                    .font(isSelected ? Theme.Font.bodyMedium : Theme.Font.body)
+                    .font(isSelected ? Theme.Font.smallMedium : Theme.Font.small)
                     .foregroundStyle(isSelected ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
             }
             .contentShape(Rectangle())
@@ -136,7 +125,7 @@ private struct AppearanceTile: View {
             .frame(width: 32, alignment: .leading)
             .background(Theme.Palette.sidebarBackground)
             VStack(alignment: .leading, spacing: 4) {
-                ForEach(0..<4, id: \.self) { index in
+                ForEach(0..<3, id: \.self) { index in
                     VStack(alignment: .leading, spacing: 3) {
                         Capsule().fill(Theme.Palette.textPrimary).frame(width: 20, height: 3)
                         Capsule().fill(Theme.Palette.textTertiary).frame(width: 27, height: 2)
@@ -150,8 +139,8 @@ private struct AppearanceTile: View {
             .padding(3)
             .background(Theme.Palette.listBackground)
             VStack(alignment: .leading, spacing: 4) {
-                Capsule().fill(Theme.Palette.textPrimary).frame(width: 30, height: 4)
-                ForEach([38, 42, 34, 40, 24], id: \.self) { Capsule().fill(Theme.Palette.textTertiary).frame(width: $0, height: 2) }
+                Capsule().fill(Theme.Palette.textPrimary).frame(width: 22, height: 4)
+                ForEach([28, 30, 24, 29, 18], id: \.self) { Capsule().fill(Theme.Palette.textTertiary).frame(width: $0, height: 2) }
                 Spacer(minLength: 0)
             }
             .padding(6)

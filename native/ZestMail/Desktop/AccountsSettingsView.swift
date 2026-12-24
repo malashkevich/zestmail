@@ -5,25 +5,24 @@ import ZestCore
 struct AccountsSettingsView: View {
     let model: AppModel
 
+    /// The column of the avatars, and of the mark under each.
+    fileprivate static let iconSize: CGFloat = 36
+
     var body: some View {
-        Form {
+        SettingsPage(.accounts) {
             ForEach(model.sessions) { AccountSection(model: model, session: $0) }
-            Section {
-                LabeledContent {
+            SettingsSection("Add an Account") {
+                SettingsRow(title: model.sessions.isEmpty ? "No accounts yet" : "Another mailbox", detail: model.providers) {
                     Button(model.sessions.isEmpty ? "Sign In…" : "Add Account…") {
                         // Adding goes on in the main window. Without mailboxes the sign-in screen is already there.
                         model.showMainWindow()
                         if !model.sessions.isEmpty { model.addAccount() }
                     }
-                    .buttonStyle(SubtleButtonStyle())
+                    .settingsButton()
                     .disabled(model.isAddingAccount)
-                } label: {
-                    Text(model.sessions.isEmpty ? "No accounts yet" : "Another account")
-                    Text(model.providers)
                 }
             }
         }
-        .settingsForm(scrolls: model.sessions.count > 4)
     }
 }
 
@@ -39,12 +38,12 @@ private struct AccountSection: View {
     @State private var isLeaving = false
 
     var body: some View {
-        Section {
+        SettingsSection {
             HStack(spacing: Theme.Space.m) {
-                SenderAvatar(address: EmailAddress(email: session.email), size: 34)
-                VStack(alignment: .leading, spacing: Theme.Space.xxs) {
+                SenderAvatar(address: EmailAddress(email: session.email), size: AccountsSettingsView.iconSize)
+                VStack(alignment: .leading, spacing: 3) {
                     Text(session.email)
-                        .font(Theme.Font.columnTitle)
+                        .font(Theme.Font.settingsHeading)
                         .foregroundStyle(Theme.Palette.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -59,13 +58,13 @@ private struct AccountSection: View {
                         model.showMainWindow()
                         model.signInAgain(to: session)
                     }
-                    .buttonStyle(SubtleButtonStyle(tint: Theme.Palette.accentText))
+                    .settingsButton(tint: Theme.Palette.accentText)
                     .disabled(model.isAddingAccount)
                 }
                 Button("Sign Out…") { isLeaving = true }
-                    .buttonStyle(SubtleButtonStyle())
+                    .settingsButton(tint: Theme.Palette.danger)
             }
-            .padding(.vertical, Theme.Space.xs)
+            .settingsRow(hasDetail: true)
             if let hubspot = session.hubspot { HubspotRow(hubspot: hubspot) }
         }
         .confirmationDialog("Sign out of \(session.name.text)?", isPresented: $isLeaving) {
@@ -88,16 +87,16 @@ private struct HubspotRow: View {
     let hubspot: HubspotModel
 
     var body: some View {
-        LabeledContent {
+        HStack(spacing: Theme.Space.m) {
+            HubspotMark(size: 17)
+                .foregroundStyle(Theme.Palette.hubspot)
+                .frame(width: AccountsSettingsView.iconSize)
+            SettingsRowLabel(title: "HubSpot", detail: detail,
+                             detailColor: hubspot.connectError == nil ? Theme.Palette.textSecondary : Theme.Palette.danger)
+            Spacer(minLength: Theme.Space.s)
             button
-        } label: {
-            HStack(spacing: Theme.Space.s) {
-                HubspotMark(size: 15).foregroundStyle(Theme.Palette.hubspot)
-                Text("HubSpot")
-            }
-            Text(detail)
-                .foregroundStyle(hubspot.connectError == nil ? Theme.Palette.textSecondary : Theme.Palette.danger)
         }
+        .settingsRow(hasDetail: true)
     }
 
     private var detail: String {
@@ -112,14 +111,14 @@ private struct HubspotRow: View {
 
     @ViewBuilder private var button: some View {
         if hubspot.isConnecting {
-            Button("Cancel") { hubspot.cancelConnecting() }.buttonStyle(SubtleButtonStyle())
+            Button("Cancel") { hubspot.cancelConnecting() }.settingsButton()
         } else if let status = hubspot.status {
             HStack(spacing: Theme.Space.s) {
                 if !status.isReady {
-                    Button(status.isConnected ? "Reconnect…" : "Connect…") { hubspot.connect() }.buttonStyle(SubtleButtonStyle())
+                    Button(status.isConnected ? "Reconnect…" : "Connect…") { hubspot.connect() }.settingsButton()
                 }
                 if status.isConnected {
-                    Button("Disconnect") { Task { await hubspot.disconnect() } }.buttonStyle(SubtleButtonStyle())
+                    Button("Disconnect") { Task { await hubspot.disconnect() } }.settingsButton()
                 }
             }
         }

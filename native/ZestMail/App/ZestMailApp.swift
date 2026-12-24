@@ -41,6 +41,9 @@ struct ZestMailApp: App {
         Settings {
             SettingsView(model: model)
         }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(SettingsLayout.size)
     }
 }
 

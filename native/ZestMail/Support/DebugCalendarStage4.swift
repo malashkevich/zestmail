@@ -109,17 +109,13 @@ extension DebugSupport {
     /// The real window, opened with its key.
     private static func calendarSettings(model: AppModel, calendar: CalendarModel) async {
         guard let window = mainWindow, let comma = key(43, ",", .command, in: window) else { return check("settings: open", false) }
-        let before = Set(NSApp.windows.filter(\.isVisible).map(ObjectIdentifier.init))
         _ = NSApp.mainMenu?.performKeyEquivalent(with: comma)
-        func settings() -> NSWindow? { NSApp.windows.first { $0.isVisible && !before.contains(ObjectIdentifier($0)) && $0.toolbar != nil } }
-        guard await wait(seconds: 5, { settings() != nil }), let settings = settings() else { return check("settings: open", false) }
+        guard await wait(seconds: 5, { settingsWindow != nil }), let settings = settingsWindow else { return check("settings: open", false) }
         await pause()
         snapshotWindows(named: "stage4-settings-general")
-        let items = settings.toolbar?.items ?? []
-        if let tab = items.first(where: { $0.label == "Calendar" }), let action = tab.action { NSApp.sendAction(action, to: tab.target, from: tab) }
-        // The window is named after the tab it shows.
-        let isShown = await wait(seconds: 3) { settings.title == "Calendar" }
-        check("settings: the calendar tab", isShown, "\(items.map(\.label)), \(settings.title)")
+        // The window is named after the section it shows.
+        let isShown = await openSettings(.calendar, in: settings)
+        check("settings: the calendar section", isShown, settings.title)
         await pause()
         snapshotWindows(named: "stage4-settings-calendar-light")
         await snapshotDark(named: "stage4-settings-calendar-dark")
