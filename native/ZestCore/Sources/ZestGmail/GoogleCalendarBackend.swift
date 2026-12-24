@@ -74,6 +74,18 @@ public final class GoogleCalendarBackend: CalendarBackend {
         return changes
     }
 
+    public func events(withUID uid: String, in calendar: RemoteCalendarID) async throws -> [RemoteEvent] {
+        let path = "calendars/\(URLEncoding.escape(calendar.rawValue))/events"
+        var found: [RemoteEvent] = []
+        var page: String?
+        repeat {
+            let list: GoogleEventList = try await get(path, query: [("iCalUID", uid)] + (page.map { [("pageToken", $0)] } ?? []))
+            found += (list.items ?? []).compactMap(Self.event)
+            page = list.nextPageToken
+        } while page != nil
+        return found
+    }
+
     // MARK: - Writing
 
     public func apply(_ write: CalendarWrite, in calendar: RemoteCalendarID) async throws -> RemoteEvent? {
@@ -118,7 +130,10 @@ public final class GoogleCalendarBackend: CalendarBackend {
             let id = try await self.id(of: target, in: events)
             let body = try GoogleCalendarBody.patch(patch, conferenceRequest: write.requestID)
             do {
-                return Self.event(try decode(try await send("\(events)/\(URLEncoding.escape(id))", query: query, method: "PATCH", body: body)))
+                let saved: GoogleEvent = try decode(try await send("\(events)/\(URLEncoding.escape(id))", query: query, method: "PATCH", body: body))
+                // Only one guest was sent, and the response may have no others either.
+                if saved.attendeesOmitted == true { return try await existing(.init(id), in: events) }
+                return Self.event(saved)
             } catch BackendError.server(status: 410, _) {
                 throw BackendError.notFound
             }
@@ -302,6 +317,13 @@ enum GoogleCalendarBody {
         }
         body["recurrence"] = patch.recurrence
         body["attendees"] = patch.attendees?.map(attendee)
+        if let answer = patch.answer {
+            // Says that the list is not complete: without it the other guests would be removed.
+            body["attendeesOmitted"] = true
+            var me: [String: Any] = ["email": answer.email, "responseStatus": answer.response.rawValue]
+            me["comment"] = answer.comment
+            body["attendees"] = [me]
+        }
         body["transparency"] = patch.isTransparent.map(transparency)
         switch patch.conference {
         case .add: body["conferenceData"] = meet(conferenceRequest)
@@ -333,6 +355,7 @@ enum GoogleCalendarBody {
         value["displayName"] = guest.name
         if guest.isOptional { value["optional"] = true }
         if guest.isResource { value["resource"] = true }
+        value["comment"] = guest.comment
         return value
     }
 
@@ -386,6 +409,7 @@ struct GoogleEvent: Decodable, Sendable {
         var `self`: Bool?
         var optional: Bool?
         var resource: Bool?
+        var comment: String?
     }
     struct Conference: Decodable, Sendable {
         struct EntryPoint: Decodable, Sendable { var entryPointType: String?; var uri: String? }
@@ -404,6 +428,9 @@ struct GoogleEvent: Decodable, Sendable {
     var originalStartTime: Moment?
     var organizer: Person?
     var attendees: [Attendee]?
+    var attendeesOmitted: Bool?
+    var iCalUID: String?
+    var sequence: Int?
     var hangoutLink: String?
     var conferenceData: Conference?
     var htmlLink: String?
@@ -520,7 +547,8 @@ enum GoogleCalendarMapper {
             case let .day(day): .allDay(start: day, end: day.adding(days: 1))
             case let .instant(date): .timed(start: date, end: date, timeZone: item.originalStartTime?.timeZone)
             }
-            return .event(RemoteEvent(id: id, time: time, masterID: .init(master), originalStart: original, status: .cancelled))
+            return .event(RemoteEvent(id: id, time: time, masterID: .init(master), originalStart: original, status: .cancelled,
+                                      iCalUID: item.iCalUID, sequence: item.sequence))
         }
         // "Working from home" and the like are not events.
         guard item.eventType != "workingLocation", let time = time(start: item.start, end: item.end) else { return nil }
@@ -529,7 +557,8 @@ enum GoogleCalendarMapper {
             return EventAttendee(email: email, name: guest.displayName,
                                  response: guest.responseStatus.flatMap(AttendeeResponse.init) ?? .needsAction,
                                  isSelf: guest.`self` == true, isOrganizer: guest.organizer == true,
-                                 isOptional: guest.optional == true, isResource: guest.resource == true)
+                                 isOptional: guest.optional == true, isResource: guest.resource == true,
+                                 comment: guest.comment.flatMap { $0.isEmpty ? nil : $0 })
         }
         let video = item.conferenceData?.entryPoints?.first { $0.entryPointType == "video" }?.uri
         return .event(RemoteEvent(
@@ -541,7 +570,7 @@ enum GoogleCalendarMapper {
             organizer: item.organizer?.email.map { EmailAddress(name: item.organizer?.displayName, email: $0) },
             attendees: attendees, conferenceURL: item.hangoutLink ?? video, webURL: item.htmlLink,
             isTransparent: item.transparency == "transparent", updatedAt: item.updated.flatMap(instant),
-            providerData: GoogleCarried.text(item)))
+            providerData: GoogleCarried.text(item), iCalUID: item.iCalUID, sequence: item.sequence))
     }
 
     static func time(start: GoogleEvent.Moment?, end: GoogleEvent.Moment?) -> EventTime? {

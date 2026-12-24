@@ -57,6 +57,11 @@ public struct EventDetails: Hashable, Sendable, Identifiable {
     public var isTransparent: Bool
     /// One occurrence of a series that was changed on its own.
     public var isException: Bool
+    /// For an exception: the start the occurrence had in its series before it was changed.
+    public var originalStart: OccurrenceKey?
+    /// The owner of the calendar organizes the event, so everything about it can be changed. Otherwise only the owner's
+    /// answer and what is private to their copy can. Says nothing about a read-only calendar: see `calendar.canEdit`.
+    public var isOrganizedHere: Bool
     /// The series this event is or belongs to; its `recurrence` is what "all events" repeats by. nil for a single event
     /// and for an invitation to one occurrence of a series that is not in the calendar: "all events" makes no sense then.
     public var series: Series?
@@ -147,28 +152,34 @@ extension Store {
             var lines = try (row["recurrence_json"] as String?).map { try DatabaseJSON.decode([String].self, from: $0) } ?? []
             var series = lines.isEmpty ? nil : EventDetails.Series(time: Self.time(row), recurrence: lines)
             let masterID = row["master_remote_id"] as String?
+            var isAllDaySeries: Bool = row["is_all_day"]
             // An exception repeats the way its series does.
             if let masterID, let master = try Row.fetchOne(db, sql: "SELECT * FROM calendar_event WHERE calendar_id = ? AND remote_id = ?",
                                                            arguments: [row["calendar_id"] as Int64, masterID]),
                let json = master["recurrence_json"] as String? {
                 lines = try DatabaseJSON.decode([String].self, from: json)
                 series = EventDetails.Series(time: Self.time(master), recurrence: lines)
+                isAllDaySeries = master["is_all_day"]
             }
+            let organizer = try (row["organizer_json"] as String?).map { try DatabaseJSON.decode(EmailAddress.self, from: $0) }
+            let attendees = try DatabaseJSON.decode([EventAttendee].self, from: row["attendees_json"])
+            let owner = CalendarOwner(account: calendarRow["account_id"], email: calendarRow["account_email"], calendar: calendarRow["remote_id"])
             return EventDetails(
                 id: id, calendar: Self.calendar(calendarRow), title: row["title"], location: row["location"], notes: row["notes"],
                 time: Self.time(row), recurrence: lines,
-                organizer: try (row["organizer_json"] as String?).map { try DatabaseJSON.decode(EmailAddress.self, from: $0) },
-                attendees: try DatabaseJSON.decode([EventAttendee].self, from: row["attendees_json"]),
+                organizer: organizer, attendees: attendees,
                 conferenceURL: row["conference_url"], webURL: row["web_url"], isTransparent: row["is_transparent"],
-                isException: masterID != nil, series: series)
+                isException: masterID != nil,
+                originalStart: (row["original_start"] as Int64?).map { Self.key($0, isAllDay: isAllDaySeries) },
+                isOrganizedHere: owner.organized(organizer, attendees), series: series)
         }
     }
 
-    private static let calendarSQL = """
+    static let calendarSQL = """
         SELECT c.*, a.email AS account_email FROM calendar c JOIN account a ON a.id = c.account_id
         """
 
-    private static func calendar(_ row: Row) -> CalendarInfo {
+    static func calendar(_ row: Row) -> CalendarInfo {
         CalendarInfo(id: row["id"], account: row["account_id"], accountEmail: row["account_email"], name: row["name"],
                      colorHex: (row["custom_color"] as String?) ?? row["color"], isPrimary: row["is_primary"],
                      canEdit: row["can_edit"], isVisible: row["is_visible"])
@@ -178,6 +189,12 @@ extension Store {
         let start = Date(databaseMillis: row["start_at"]), end = Date(databaseMillis: row["end_at"])
         if row["is_all_day"] as Bool { return .allDay(start: CalendarDay(start, in: .gmt), end: CalendarDay(end, in: .gmt)) }
         return .timed(start: start, end: end, timeZone: row["time_zone"])
+    }
+
+    /// The occurrence `original_start` names. The series decides whether by a day or by a moment.
+    static func key(_ millis: Int64, isAllDay: Bool) -> OccurrenceKey {
+        let date = Date(databaseMillis: millis)
+        return isAllDay ? .day(CalendarDay(date, in: .gmt)) : .instant(date)
     }
 
     /// The form of `original_start`.
@@ -247,39 +264,48 @@ extension Store {
     /// - Parameter replacing: the batch is the whole calendar (a first load or a reload): what is not in it goes.
     package func apply(_ changes: CalendarChanges, to calendar: CalendarID, replacing: Bool) async throws {
         try await write { db in
-            let states = try Self.serverStates(in: calendar, db)
-            var pending = states
-            if replacing {
-                // Row by row: an event that stays keeps its local id.
-                let kept = Set(changes.upserts.map(\.id.rawValue))
-                for row in try Row.fetchAll(db, sql: "SELECT id, remote_id, master_remote_id FROM calendar_event WHERE calendar_id = ?",
-                                            arguments: [calendar]) {
-                    let id: String = row["remote_id"]
-                    let root = (row["master_remote_id"] as String?) ?? id
-                    guard !kept.contains(id), states[RemoteEventID(root)] == nil else { continue }
-                    try db.execute(sql: "DELETE FROM calendar_event WHERE id = ?", arguments: [row["id"] as Int64])
-                }
-                pending = pending.mapValues { _ in EventSeries() }
-            }
-            for id in changes.removals {
-                if let root = pending.first(where: { $0.key == id || $0.value.events.contains { $0.id == id } })?.key {
-                    pending[root]?.remove(id)
-                } else {
-                    // A deleted series takes its exceptions with it.
-                    try db.execute(sql: "DELETE FROM calendar_event WHERE calendar_id = ? AND (remote_id = ? OR master_remote_id = ?)",
-                                   arguments: [calendar, id.rawValue, id.rawValue])
-                }
-            }
-            for event in changes.upserts {
-                let root = event.masterID ?? event.id
-                if pending[root] != nil { pending[root]?.upsert(event) } else { try Self.save(event, in: calendar, db) }
-            }
-            for (root, series) in pending where series != states[root] {
-                let place = SeriesPlace(calendar: calendar, root: root)
-                try Self.saveServerState(series, at: place, db)
-                try Self.recompute(place, db)
-            }
+            try Self.merge(changes.upserts, removals: changes.removals, to: calendar, replacing: replacing, db)
             try db.execute(sql: "UPDATE calendar SET cursor = ? WHERE id = ?", arguments: [changes.nextCursor.rawValue, calendar])
+        }
+    }
+
+    /// Writes events that were asked for one by one: the calendar's cursor stays where it is.
+    package func apply(fetched events: [RemoteEvent], to calendar: CalendarID) async throws {
+        try await write { db in try Self.merge(events, removals: [], to: calendar, replacing: false, db) }
+    }
+
+    private static func merge(_ upserts: [RemoteEvent], removals: [RemoteEventID], to calendar: CalendarID, replacing: Bool, _ db: Database) throws {
+        let states = try Self.serverStates(in: calendar, db)
+        var pending = states
+        if replacing {
+            // Row by row: an event that stays keeps its local id.
+            let kept = Set(upserts.map(\.id.rawValue))
+            for row in try Row.fetchAll(db, sql: "SELECT id, remote_id, master_remote_id FROM calendar_event WHERE calendar_id = ?",
+                                        arguments: [calendar]) {
+                let id: String = row["remote_id"]
+                let root = (row["master_remote_id"] as String?) ?? id
+                guard !kept.contains(id), states[RemoteEventID(root)] == nil else { continue }
+                try db.execute(sql: "DELETE FROM calendar_event WHERE id = ?", arguments: [row["id"] as Int64])
+            }
+            pending = pending.mapValues { _ in EventSeries() }
+        }
+        for id in removals {
+            if let root = pending.first(where: { $0.key == id || $0.value.events.contains { $0.id == id } })?.key {
+                pending[root]?.remove(id)
+            } else {
+                // A deleted series takes its exceptions with it.
+                try db.execute(sql: "DELETE FROM calendar_event WHERE calendar_id = ? AND (remote_id = ? OR master_remote_id = ?)",
+                               arguments: [calendar, id.rawValue, id.rawValue])
+            }
+        }
+        for event in upserts {
+            let root = event.masterID ?? event.id
+            if pending[root] != nil { pending[root]?.upsert(event) } else { try Self.save(event, in: calendar, db) }
+        }
+        for (root, series) in pending where series != states[root] {
+            let place = SeriesPlace(calendar: calendar, root: root)
+            try Self.saveServerState(series, at: place, db)
+            try Self.recompute(place, db)
         }
     }
 
@@ -298,8 +324,8 @@ extension Store {
         try db.execute(sql: """
             INSERT INTO calendar_event (calendar_id, remote_id, title, location, notes, is_all_day, start_at, end_at,
                 time_zone, recurrence_json, master_remote_id, original_start, status, my_response, organizer_json,
-                attendees_json, conference_url, web_url, is_transparent, updated_at, provider_data)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                attendees_json, conference_url, web_url, is_transparent, updated_at, provider_data, ical_uid, sequence)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (calendar_id, remote_id) DO UPDATE SET
                 title = excluded.title, location = excluded.location, notes = excluded.notes,
                 is_all_day = excluded.is_all_day, start_at = excluded.start_at, end_at = excluded.end_at,
@@ -308,7 +334,7 @@ extension Store {
                 status = excluded.status, my_response = excluded.my_response, organizer_json = excluded.organizer_json,
                 attendees_json = excluded.attendees_json, conference_url = excluded.conference_url,
                 web_url = excluded.web_url, is_transparent = excluded.is_transparent, updated_at = excluded.updated_at,
-                provider_data = excluded.provider_data
+                provider_data = excluded.provider_data, ical_uid = excluded.ical_uid, sequence = excluded.sequence
             """, arguments: [
                 calendar, event.id.rawValue, event.title, event.location, event.notes, isAllDay,
                 span.start.databaseMillis, span.end.databaseMillis, zone,
@@ -316,7 +342,7 @@ extension Store {
                 event.masterID?.rawValue, event.originalStart.map(Self.millis), event.status.rawValue,
                 event.myResponse?.rawValue, try event.organizer.map(DatabaseJSON.encode),
                 try DatabaseJSON.encode(event.attendees), event.conferenceURL, event.webURL, event.isTransparent,
-                event.updatedAt?.databaseMillis, event.providerData,
+                event.updatedAt?.databaseMillis, event.providerData, event.iCalUID, event.sequence,
             ])
     }
 

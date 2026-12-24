@@ -19,7 +19,7 @@ private struct Dump: Equatable {
         for table in ["calendar_event", "calendar_write", "calendar_server_state"] {
             tables[table] = "calendar_id IN (SELECT id FROM calendar WHERE account_id = ?1)"
         }
-        for table in ["message_mailbox", "server_state", "body", "attachment"] {
+        for table in ["message_mailbox", "server_state", "body", "attachment", "invitation"] {
             tables[table] = "message_id IN (SELECT id FROM message WHERE account_id = ?1)"
         }
         tables["message_fts"] = "rowid IN (SELECT id FROM message WHERE account_id = ?1)"
@@ -67,7 +67,8 @@ private func fill(_ box: Box, word: String) async throws -> Filled {
     let ids = try await store.localIDs(["1", "2", "3"].map { .init($0) }, account: account)
     try await store.saveBody(raw: Data(word.utf8), content: BodyContent(
         html: nil, text: word, searchText: word, preview: word,
-        parts: [.init(id: "1", filename: "\(word).txt", mimeType: "text/plain", contentID: nil, isInline: false, data: Data(word.utf8))]),
+        parts: [.init(id: "1", filename: "\(word).txt", mimeType: "text/plain", contentID: nil, isInline: false, data: Data(word.utf8))],
+        calendar: "BEGIN:VCALENDAR \(word)"),
         message: ids[0], account: account)
     try await store.enqueue(.setRead(true), messages: [ids[1]], account: account)
 

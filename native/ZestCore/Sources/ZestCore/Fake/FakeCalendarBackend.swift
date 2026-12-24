@@ -22,6 +22,8 @@ public actor FakeCalendarBackend: CalendarBackend {
     private let delay: Duration
     /// How many times `changes` was called.
     public private(set) var changeRequests = 0
+    /// How many times `events(withUID:in:)` was called.
+    public private(set) var lookups = 0
     /// The writes that were performed, in order.
     public private(set) var writes: [CalendarWrite] = []
 
@@ -36,6 +38,8 @@ public actor FakeCalendarBackend: CalendarBackend {
     private static func complete(_ event: RemoteEvent) -> RemoteEvent {
         var event = event
         event.providerData = event.providerData ?? "{}"
+        event.iCalUID = event.iCalUID ?? "\((event.masterID ?? event.id).rawValue)@calendar.example"
+        event.sequence = event.sequence ?? 0
         return event
     }
 
@@ -106,6 +110,13 @@ public actor FakeCalendarBackend: CalendarBackend {
                                nextCursor: next)
     }
 
+    public func events(withUID uid: String, in calendar: RemoteCalendarID) async throws -> [RemoteEvent] {
+        lookups += 1
+        try await pause()
+        guard calendars.contains(where: { $0.id == calendar }) else { throw BackendError.notFound }
+        return events(in: calendar).filter { $0.iCalUID == uid }
+    }
+
     public func apply(_ write: CalendarWrite, in calendar: RemoteCalendarID) async throws -> RemoteEvent? {
         try await pause()
         if let writeFailure, writeCondition(write) { throw writeFailure }
@@ -129,8 +140,9 @@ public actor FakeCalendarBackend: CalendarBackend {
             }
         case let .restore(event, _):
             guard entries[event.id]?.event != nil || (!forgetsDeleted && entries[event.id]?.deleted != nil) else { throw BackendError.notFound }
-        case let .patch(.event(id), _):
-            guard before.contains(where: { $0.id == id }) else { throw BackendError.notFound }
+        case let .patch(.event(id), patch):
+            guard let event = before.first(where: { $0.id == id }) else { throw BackendError.notFound }
+            if patch.answer != nil, event.myResponse == nil { throw BackendError.server(status: 400, message: "Not a guest of this event.") }
         case let .patch(.occurrence(_, key), _):
             guard series.occurrence(at: key) != nil else { throw BackendError.notFound }
         case .delete, .move, .receive:
@@ -162,7 +174,7 @@ public actor FakeCalendarBackend: CalendarBackend {
         for event in series.events where !before.contains(event) { put(event, in: calendar) }
         for event in before where !series.events.contains(where: { $0.id == event.id }) { remove(event.id, from: calendar) }
         writes.append(write)
-        return series.events.first { $0.id == written }
+        return series.events.first { $0.id == written }.map(Self.complete)
     }
 
     private func move(_ id: RemoteEventID, from source: RemoteCalendarID, to target: RemoteCalendarID, _ write: CalendarWrite) throws -> RemoteEvent {

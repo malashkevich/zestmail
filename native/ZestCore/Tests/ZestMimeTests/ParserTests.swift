@@ -35,6 +35,36 @@ struct ParserTests {
         #expect(m.attachments.isEmpty)
     }
 
+    /// Parts of a message with a calendar among the alternatives, and of one with a file.
+    private func message(_ type: String, _ parts: [String]) throws -> ParsedMessage {
+        let text = "From: ann@example.com\nSubject: x\nMIME-Version: 1.0\nContent-Type: \(type); boundary=B\n\n"
+            + parts.map { "--B\n\($0)\n" }.joined() + "--B--\n"
+        return try MimeParser.parse(Data(text.replacingOccurrences(of: "\n", with: "\r\n").utf8))
+    }
+
+    @Test func theCalendarPartIsFoundWhereverItIs() throws {
+        let plain = "Content-Type: text/plain\n\nJoin us"
+        let ics = "BEGIN:VCALENDAR\nMETHOD:REQUEST\nSUMMARY:Встреча\nEND:VCALENDAR"
+        let part = "Content-Type: text/calendar; charset=utf-8; method=REQUEST\nContent-Transfer-Encoding: base64\n\n" + Data(ics.utf8).base64EncodedString()
+        let file = "Content-Type: application/ics; name=invite.ics\nContent-Disposition: attachment; filename=invite.ics\nContent-Transfer-Encoding: base64\n\n"
+            + Data("BEGIN:VCALENDAR\nEND:VCALENDAR".utf8).base64EncodedString()
+
+        // Among the alternatives it is not an attachment.
+        var m = try message("multipart/alternative", [plain, part])
+        #expect(m.calendar == ics && m.attachments.isEmpty && m.text?.contains("Join us") == true)
+        // The part of the body wins over the file.
+        m = try message("multipart/mixed", [file, part])
+        #expect(m.calendar == ics && m.attachments.count == 2)
+        m = try message("multipart/mixed", [plain, file])
+        #expect(m.calendar == "BEGIN:VCALENDAR\nEND:VCALENDAR" && m.attachments.map(\.filename) == ["invite.ics"])
+        m = try message("multipart/mixed", ["Content-Type: multipart/alternative; boundary=C\n\n--C\n\(plain)\n--C\n\(part)\n--C--", file])
+        #expect(m.calendar == ics && m.attachments.map(\.filename) == ["invite.ics"])
+        // Neither other files nor an empty part count.
+        m = try message("multipart/mixed", [plain, "Content-Type: application/octet-stream; name=a.ics\n\nnothing", "Content-Type: text/plain; name=a.txt\n\n" + ics])
+        #expect(m.calendar == nil)
+        #expect(try MimeParser.parse(Data("Content-Type: text/calendar\r\n\r\nBEGIN:VCALENDAR\r\nEND:VCALENDAR".utf8)).calendar?.hasPrefix("BEGIN:VCALENDAR") == true)
+    }
+
     @Test func mixedWithAttachments() throws {
         let m = try parseFixture("mixed-attachments")
         #expect(m.text?.contains("Please find the invoice attached.") == true)

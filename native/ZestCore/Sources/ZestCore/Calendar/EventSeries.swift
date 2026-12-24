@@ -72,7 +72,8 @@ package struct EventSeries: Sendable, Equatable {
         case let .delete(target):
             guard let event = find(target) else { return }
             guard let master = event.masterID, let key = event.originalStart else { return remove(event.id) }
-            upsert(RemoteEvent(id: event.id, time: event.time, masterID: master, originalStart: key, status: .cancelled))
+            upsert(RemoteEvent(id: event.id, time: event.time, masterID: master, originalStart: key, status: .cancelled,
+                               iCalUID: event.iCalUID, sequence: event.sequence))
         }
     }
 
@@ -156,7 +157,7 @@ extension CalendarWrite.Action {
             var event = event
             event.apply(patch)
             return .insert(event, addsConference: patch.conference.map { $0 == .add } ?? addsConference)
-        case let (.patch(target, first), .patch(other, second)) where target == other:
+        case let (.patch(target, first), .patch(other, second)) where target == other && (first.answer == nil) == (second.answer == nil):
             var patch = EventPatch(
                 title: second.title ?? first.title, location: second.location ?? first.location, notes: second.notes ?? first.notes,
                 time: second.time ?? first.time, recurrence: second.recurrence ?? first.recurrence,
@@ -164,6 +165,7 @@ extension CalendarWrite.Action {
                 isTransparent: second.isTransparent ?? first.isTransparent)
             patch.restores = first.restores || second.restores
             patch.providerData = second.providerData ?? first.providerData
+            patch.answer = second.answer ?? first.answer
             return .patch(target, patch)
         default:
             return nil
@@ -205,19 +207,27 @@ extension RemoteEvent {
         if let isTransparent = patch.isTransparent { self.isTransparent = isTransparent }
         if patch.restores { status = .confirmed }
         if let providerData = patch.providerData { self.providerData = providerData }
+        if let answer = patch.answer, let index = attendees.firstIndex(where: \.isSelf) {
+            attendees[index].response = answer.response
+            if let comment = answer.comment { attendees[index].comment = comment.isEmpty ? nil : comment }
+        }
     }
 
     /// The present values of the fields `patch` changes.
     fileprivate func values(replacedBy patch: EventPatch) -> EventPatch {
-        EventPatch(title: patch.title.map { _ in title }, location: patch.location.map { _ in location ?? "" },
-                   notes: patch.notes.map { _ in notes ?? "" }, time: patch.time.map { _ in time },
-                   recurrence: patch.recurrence.map { _ in recurrence }, attendees: patch.attendees.map { _ in attendees },
-                   conference: patch.conference.flatMap {
-                       switch $0 {
-                       case .add: conferenceURL == nil ? .remove : nil
-                       case .remove: conferenceURL == nil ? nil : .add
-                       }
-                   }, isTransparent: patch.isTransparent.map { _ in isTransparent })
+        var old = EventPatch(title: patch.title.map { _ in title }, location: patch.location.map { _ in location ?? "" },
+                             notes: patch.notes.map { _ in notes ?? "" }, time: patch.time.map { _ in time },
+                             recurrence: patch.recurrence.map { _ in recurrence }, attendees: patch.attendees.map { _ in attendees },
+                             conference: patch.conference.flatMap {
+                                 switch $0 {
+                                 case .add: conferenceURL == nil ? .remove : nil
+                                 case .remove: conferenceURL == nil ? nil : .add
+                                 }
+                             }, isTransparent: patch.isTransparent.map { _ in isTransparent })
+        if let answer = patch.answer, let me = attendees.first(where: \.isSelf) {
+            old.answer = .init(email: me.email, response: me.response, comment: me.comment ?? answer.comment.map { _ in "" })
+        }
+        return old
     }
 
     /// What this exception did not have of its own follows the change of the series.
@@ -254,6 +264,7 @@ extension RemoteEvent {
         var event = self
         event.id = .new()
         event.conferenceURL = nil; event.webURL = nil; event.updatedAt = nil
+        event.iCalUID = nil; event.sequence = nil
         return event
     }
 }
@@ -322,6 +333,60 @@ extension EventSeries {
             return .patch(.occurrence(of: next.id, at: start), all)
         }
         return end(master, before: key) + [.insert(next, addsConference: addsConference)] + carried
+    }
+
+    /// The owner's answer to an invitation.
+    /// - Parameters:
+    ///   - comment: nil keeps the earlier one, an empty string clears it.
+    ///   - now: exceptions that are over are not answered.
+    package func answer(_ response: AttendeeResponse, comment: String?, at key: OccurrenceKey?, wholeSeries: Bool, now: Date) throws -> [CalendarWrite.Action] {
+        func patch(_ event: RemoteEvent) -> EventPatch? {
+            event.attendees.first(where: \.isSelf).map { me in
+                var patch = EventPatch()
+                patch.answer = .init(email: me.email, response: response, comment: comment ?? me.comment)
+                return patch
+            }
+        }
+        guard let key else {
+            guard let event = main else { throw CalendarEditError.eventNotFound }
+            guard let patch = patch(event) else { throw CalendarEditError.notInvited }
+            return [.patch(.event(event.id), patch)]
+        }
+        guard let current = occurrence(at: key), current.status != .cancelled, let masterID = current.masterID else {
+            throw CalendarEditError.eventNotFound
+        }
+        guard wholeSeries, let master = main, let whole = patch(master) else {
+            guard let patch = patch(current) else { throw CalendarEditError.notInvited }
+            return [.patch(.occurrence(of: masterID, at: key), patch)]
+        }
+        // A server may leave the exceptions as they are, so they are answered one by one. Those the owner has answered
+        // differently from the series keep their answer, unless it is the very one being looked at.
+        let old = master.myResponse
+        let others = exceptions.compactMap { exception -> CalendarWrite.Action? in
+            guard exception.status != .cancelled, let start = exception.originalStart, let mine = exception.myResponse, let patch = patch(exception),
+                  start == key || (exception.time.interval(in: .current).end > now && (mine == old || mine == .needsAction)) else { return nil }
+            return .patch(.occurrence(of: masterID, at: start), patch)
+        }
+        // The exceptions go first: undoing then ends with their own earlier answers.
+        return others + [.patch(.event(master.id), whole)]
+    }
+
+    /// Whether the write leaves everything as it is.
+    package func isAnswered(_ action: CalendarWrite.Action) -> Bool { inverse(of: action) { _ in false } == [action] }
+
+    /// The first ordinary occurrence that is not over and every such exception, by start.
+    package func upcoming(after now: Date, zone: TimeZone) -> [RemoteEvent] {
+        func isAhead(_ time: EventTime) -> Bool { time.interval(in: zone).end > now }
+        var found = exceptions.filter { $0.status != .cancelled && isAhead($0.time) }
+        if let main, main.status != .cancelled {
+            // A series that pauses for longer than this does not exist in practice.
+            let window = DateInterval(start: max(now, main.time.interval(in: zone).start), duration: 800 * 86_400)
+            let regular = main.recurrence.isEmpty ? [main.time] : Recurrence.occurrences(of: main.time, lines: main.recurrence, overlapping: window, displayZone: zone)
+            if let next = regular.first(where: { isAhead($0) && exception(at: $0.key) == nil }) {
+                found.append(main.recurrence.isEmpty ? main : plain(next.key, of: main))
+            }
+        }
+        return found.sorted { $0.time.interval(in: zone).start < $1.time.interval(in: zone).start }
     }
 
     /// When a whole series is edited from an exception, the exception has to change as well, even where it differs

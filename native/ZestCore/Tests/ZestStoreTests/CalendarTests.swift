@@ -149,6 +149,71 @@ struct CalendarTests {
         #expect(found["Invited once"]?.isException == true && found["Invited once"]?.series == nil)
     }
 
+    @Test func detailsTellWhoOrganizesAndWhereAnExceptionCameFrom() async throws {
+        let (store, account, calendar) = try await make()
+        func save(_ events: [RemoteEvent]) async throws { try await store.apply(CalendarChanges(upserts: events, nextCursor: cursor()), to: calendar, replacing: true) }
+        let me = EmailAddress(email: "Me@example.com"), ann = EmailAddress(email: "ann@example.com")
+        let day = CalendarDay(year: 2026, month: 12, day: 22)
+        try await save([
+            RemoteEvent(id: .init("mine"), title: "1", time: timed(21, 9), organizer: me),
+            RemoteEvent(id: .init("nobody"), title: "2", time: timed(21, 10)),
+            RemoteEvent(id: .init("main"), title: "3", time: timed(21, 11), organizer: EmailAddress(email: "main")),
+            RemoteEvent(id: .init("ann"), title: "4", time: timed(21, 12), organizer: ann, attendees: [EventAttendee(email: "me@example.com", isSelf: true)]),
+            RemoteEvent(id: .init("s"), title: "5", time: timed(21, 13), recurrence: ["RRULE:FREQ=DAILY;COUNT=2"], organizer: ann),
+            RemoteEvent(id: .init("s1"), title: "6", time: timed(22, 15), masterID: .init("s"), originalStart: .instant(date(22, 13)), organizer: ann),
+            RemoteEvent(id: .init("d"), title: "7", time: .allDay(start: day.adding(days: -1), end: day), recurrence: ["RRULE:FREQ=DAILY;COUNT=2"]),
+            // An exception that got hours in a series of days.
+            RemoteEvent(id: .init("d1"), title: "8", time: timed(22, 16), masterID: .init("d"), originalStart: .day(day)),
+        ])
+        var found: [String: EventDetails] = [:]
+        for event in try await store.occurrences(in: week(), zone: .gmt).fetch() { found[event.title] = try await store.eventDetails(event.event).fetch() }
+        #expect(["1", "2", "3", "4", "5", "6"].map { found[$0]?.isOrganizedHere } == [true, true, true, false, false, false])
+        #expect(["1", "5", "6", "7", "8"].map { found[$0]?.originalStart } == [nil, nil, .instant(date(22, 13)), nil, .day(day)])
+        #expect(account == found["1"]?.calendar.account)
+    }
+
+    @Test func anOldDatabaseLearnsAboutInvitations() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "zest-upgrade-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        do {
+            let old = try DatabaseQueue(path: directory.appending(path: "mail.sqlite").path(percentEncoded: false))
+            try Schema.migrator.migrate(old, upTo: "v7-calendar-copies")
+            try await old.write { db in
+                try db.execute(sql: """
+                    INSERT INTO account (id, kind, email, created_at) VALUES (1, 'test', 'me@example.com', 0);
+                    INSERT INTO calendar (id, account_id, remote_id, name, is_primary, can_edit, cursor) VALUES (1, 1, 'main', 'Main', 1, 1, x'01');
+                    INSERT INTO calendar_event (id, calendar_id, remote_id, title, is_all_day, start_at, end_at) VALUES (7, 1, 'a', 'A', 0, 0, 1000);
+                    INSERT INTO calendar_server_state (calendar_id, root_remote_id, events_json) VALUES (1, 'a',
+                        '[{"id":"a","title":"A","time":{"timed":{"start":0,"end":1}},"recurrence":[],"status":"confirmed","attendees":[{"email":"b@example.com","response":"accepted","isSelf":false,"isOrganizer":false,"isOptional":false,"isResource":false}],"isTransparent":false}]');
+                    INSERT INTO message (id, account_id, remote_id, date, discovered_at, body_state) VALUES (1, 1, 'm1', 1, 0, 'loaded'), (2, 1, 'm2', 2, 0, 'loaded'), (3, 1, 'm3', 3, 0, 'none');
+                    INSERT INTO body (message_id, directory, raw_path, fetched_at) VALUES (1, '1/1', '1/1/message.eml', 0), (2, '1/2', '1/2/message.eml', 0);
+                    """)
+            }
+            try old.close()
+        }
+        let store = try Store.open(directory: directory)
+        let account = AccountID(rawValue: 1)
+        #expect(try await store.calendarsToSync(of: account).map(\.cursor) == [nil])
+        #expect(try await store.eventDetails(EventID(rawValue: 7)).fetch()?.title == "A")
+        #expect(try await store.read { db in try Store.serverStates(in: CalendarID(rawValue: 1), db) }.first?.value.main?.iCalUID == nil)
+        // The loaded messages are still to be looked through, newest first.
+        #expect(try await store.unexaminedBodies(account: account, limit: 10).map(\.0.rawValue) == [2, 1])
+        try await store.saveInvitation("BEGIN:VCALENDAR", message: MessageID(rawValue: 2), account: account)
+        try await store.saveInvitation(nil, message: MessageID(rawValue: 1), account: account)
+        #expect(try await store.unexaminedBodies(account: account, limit: 10).isEmpty)
+        #expect(try await store.message(MessageID(rawValue: 2)).fetch()?.row.hasInvitation == true)
+        #expect(try await store.message(MessageID(rawValue: 1)).fetch()?.row.hasInvitation == false)
+
+        // The next synchronization fills in the UID of the event that stays.
+        let time = EventTime.timed(start: Date(timeIntervalSince1970: 0), end: Date(timeIntervalSince1970: 1), timeZone: nil)
+        try await store.write { db in try db.execute(sql: "DELETE FROM calendar_server_state") }
+        try await store.apply(CalendarChanges(upserts: [RemoteEvent(id: .init("a"), title: "A", time: time, iCalUID: "u", sequence: 2)], nextCursor: cursor()),
+                              to: CalendarID(rawValue: 1), replacing: true)
+        let row = try await store.read { db in try String.fetchAll(db, sql: "SELECT id || ical_uid || sequence FROM calendar_event") }
+        #expect(row == ["7u2"])
+    }
+
     @Test func anUnsentWriteSurvivesTheUpgradeOfTheQueue() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "zest-upgrade-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

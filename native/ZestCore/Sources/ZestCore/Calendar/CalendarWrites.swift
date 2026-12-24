@@ -49,6 +49,17 @@ public struct EventPatch: Hashable, Sendable, Codable {
     package var restores = false
     /// See `RemoteEvent.providerData`.
     package var providerData: String?
+    /// The owner's answer to an invitation. Someone else's event accepts nothing but this, so it is never sent together
+    /// with other changes.
+    package var answer: Answer?
+
+    package struct Answer: Hashable, Sendable, Codable {
+        /// The guest's address as the event has it.
+        package var email: String
+        package var response: AttendeeResponse
+        /// nil: there is no comment and there was none; an empty string clears it.
+        package var comment: String?
+    }
 
     public init(title: String? = nil, location: String? = nil, notes: String? = nil, time: EventTime? = nil,
                 recurrence: [String]? = nil, attendees: [EventAttendee]? = nil, conference: Conference? = nil,
@@ -121,6 +132,8 @@ public enum CalendarEditError: Error, Sendable, Equatable {
     case seriesDayIsFixed
     /// Only an event organized by the calendar's owner can be moved to another calendar.
     case notOrganizer
+    /// The owner of the calendar is not among the guests, so there is nothing to answer.
+    case notInvited
     /// The calendar has not been read since the app was updated, and the edit needs details that are still missing.
     case notLoadedYet
 }
@@ -134,6 +147,7 @@ extension CalendarEditError: LocalizedError {
         case let .invalidGuest(address): "“\(address)” isn’t a valid email address."
         case .seriesDayIsFixed: "To move this series to another day, change how it repeats."
         case .notOrganizer: "Only the organizer can move this event to another calendar."
+        case .notInvited: "You’re not on the guest list of this event."
         case .notLoadedYet: "This calendar is still loading. Try again in a moment."
         }
     }

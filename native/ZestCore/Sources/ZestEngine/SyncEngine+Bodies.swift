@@ -104,7 +104,27 @@ extension SyncEngine {
             parts: parsed.attachments.map {
                 .init(id: $0.id, filename: $0.filename, mimeType: $0.mimeType, contentID: $0.contentID,
                       isInline: $0.isInline, data: $0.data)
-            })
+            }, calendar: parsed.calendar)
+    }
+
+    /// Bodies loaded by a version that did not look for invitations are looked through once, newest first.
+    private func examineOldBodies() async {
+        while !Task.isCancelled, let batch = try? await store.unexaminedBodies(account: account, limit: 50), !batch.isEmpty {
+            for (message, file) in batch {
+                guard !Task.isCancelled else { return }
+                let calendar = await Self.calendarPart(of: file)
+                do { try await store.saveInvitation(calendar, message: message, account: account) } catch { return }
+            }
+        }
+    }
+
+    @concurrent
+    private static func calendarPart(of file: URL) async -> String? {
+        guard let raw = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
+        // Parsing takes much longer than this search, and few messages pass it.
+        let marks = ["text/calendar", "TEXT/CALENDAR", "Text/Calendar", "application/ics", ".ics", ".ICS"]
+        guard marks.contains(where: { raw.range(of: Data($0.utf8)) != nil }) else { return nil }
+        return (try? MimeParser.parse(raw))?.calendar
     }
 
     // MARK: - Loading in advance
@@ -119,6 +139,7 @@ extension SyncEngine {
         prefetchAgain = false
         prefetchTask = Task(priority: .utility) {
             await prefetch()
+            await examineOldBodies()
             prefetchTask = nil
             if prefetchAgain { schedulePrefetch() }
         }

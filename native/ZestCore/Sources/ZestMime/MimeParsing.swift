@@ -45,6 +45,7 @@ enum MimeParsing {
             attachments: attachments)
         parsed.bcc = addresses(message.bcc)
         parsed.replyTo = addresses(message.replyTo)
+        parsed.calendar = collector.calendar ?? collector.calendarFile
         return parsed
     }
 
@@ -107,6 +108,9 @@ private struct BodyCollector {
     var html: String?
     var text: String?
     var attachments: [ParsedAttachment] = []
+    /// The iCalendar part of the body, and the one attached as a file: often a copy of the first without the method.
+    var calendar: String?
+    var calendarFile: String?
 
     mutating func walk(_ entity: MimeEntity, path: String) {
         switch entity {
@@ -177,12 +181,15 @@ private struct BodyCollector {
                 if index == htmlIndex, let value = sub.html { appendHTML(value) }
                 if index == textIndex, let value = sub.text { appendText(value) }
                 // Attachments from inside the chosen alternative (for example, related images) are kept.
+                calendar = calendar ?? sub.calendar
+                calendarFile = calendarFile ?? sub.calendarFile
                 for attachment in sub.attachments where !attachments.contains(where: { $0.id == attachment.id }) {
                     attachments.append(attachment)
                 }
-            } else if !(child is TextPart), !(child is Multipart) {
-                // An unusual alternative (text/calendar and the like): let it be available as a file.
-                walk(child, path: childPath)
+            } else if let part = child as? MimePart {
+                noteCalendar(part)
+                // An unusual alternative: let it be available as a file.
+                if !(child is TextPart) { walk(child, path: childPath) }
             }
         }
     }
@@ -250,7 +257,21 @@ private struct BodyCollector {
         }
     }
 
+    /// A calendar export of a whole year is not an invitation.
+    private static let maxCalendarSize = 1_000_000
+
+    private mutating func noteCalendar(_ part: MimePart) {
+        let type = part.contentType.mimeType.lowercased()
+        guard ["text/calendar", "application/ics"].contains(type) || part.fileName?.lowercased().hasSuffix(".ics") == true else { return }
+        let isFile = type != "text/calendar" || Self.isAttachmentPart(part)
+        guard (isFile ? calendarFile : calendar) == nil else { return }
+        let text = (part as? TextPart)?.text ?? String(decoding: Self.decodedData(part), as: UTF8.self)
+        guard text.utf8.count <= Self.maxCalendarSize, text.range(of: "BEGIN:VCALENDAR", options: .caseInsensitive) != nil else { return }
+        if isFile { calendarFile = text } else { calendar = text }
+    }
+
     private mutating func addAttachment(_ part: MimePart, path: String) {
+        noteCalendar(part)
         let data = Self.decodedData(part)
         let mimeType = part.contentType.mimeType.lowercased()
         let filename = Self.cleanFilename(part.fileName) ?? Self.fallbackFilename(path: path, mimeType: mimeType)

@@ -29,8 +29,11 @@ package struct BodyContent: Sendable {
     /// A preview from the body; used only if the server did not provide its own.
     package var preview: String
     package var parts: [Part]
-    package init(html: String?, text: String?, searchText: String, preview: String, parts: [Part]) {
+    /// The text of the iCalendar part.
+    package var calendar: String?
+    package init(html: String?, text: String?, searchText: String, preview: String, parts: [Part], calendar: String? = nil) {
         self.html = html; self.text = text; self.searchText = searchText; self.preview = preview; self.parts = parts
+        self.calendar = calendar
     }
 }
 
@@ -75,6 +78,7 @@ extension Store {
             """, arguments: [message, content?.html, content?.text,
                              content?.searchText == content?.text ? nil : content?.searchText, directory, rawPath, Date().databaseMillis])
         try db.execute(sql: "DELETE FROM attachment WHERE message_id = ?", arguments: [message])
+        try insertInvitation(content?.calendar, message: message, db)
         guard let content else { return }
         for (part, path) in zip(content.parts, partPaths) {
             try db.execute(sql: """

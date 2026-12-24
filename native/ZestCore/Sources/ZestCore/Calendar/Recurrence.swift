@@ -48,7 +48,7 @@ public struct RecurrenceRule: Hashable, Sendable {
         }
         guard let frequency = fields["FREQ"].flatMap(Frequency.init), Self.unsupported.isDisjoint(with: fields.keys) else { return nil }
         self.frequency = frequency
-        if let value = fields["INTERVAL"].flatMap({ Int($0) }), value > 0 { interval = value }
+        if let value = fields["INTERVAL"].flatMap({ Int($0) }), value > 0 { interval = min(value, 10_000) }
         if let value = fields["COUNT"].flatMap({ Int($0) }), value > 0 { count = value }
         if let value = fields["UNTIL"] {
             if value.contains("T"), let date = ICalDate.instant(value, zone: .gmt) { until = .instant(date) }

@@ -119,11 +119,14 @@ public struct EventAttendee: Hashable, Sendable, Codable {
     public var isOptional: Bool
     /// A room or equipment, not a person.
     public var isResource: Bool
+    /// What the guest wrote along with the answer.
+    public var comment: String?
 
     public init(email: String, name: String? = nil, response: AttendeeResponse = .needsAction, isSelf: Bool = false,
-                isOrganizer: Bool = false, isOptional: Bool = false, isResource: Bool = false) {
+                isOrganizer: Bool = false, isOptional: Bool = false, isResource: Bool = false, comment: String? = nil) {
         self.email = email; self.name = name; self.response = response; self.isSelf = isSelf
         self.isOrganizer = isOrganizer; self.isOptional = isOptional; self.isResource = isResource
+        self.comment = comment
     }
 
     public var displayName: String { (name?.isEmpty == false ? name : nil) ?? email }
@@ -178,17 +181,23 @@ public struct RemoteEvent: Hashable, Sendable, Codable, Identifiable {
     /// form only the backend reads. A copy of the event has to carry it. nil: not known yet, so the event must not be
     /// copied, or a private one could become visible.
     public var providerData: String?
+    /// The UID of iCalendar: the same in every calendar and in the invitations sent by mail. A series and its exceptions
+    /// share it. nil: not known yet.
+    public var iCalUID: String?
+    /// The version of the event as iCalendar counts it: the organizer raises it with every important change.
+    public var sequence: Int?
 
     public init(id: RemoteEventID, title: String = "", location: String? = nil, notes: String? = nil, time: EventTime,
                 recurrence: [String] = [], masterID: RemoteEventID? = nil, originalStart: OccurrenceKey? = nil,
                 status: EventStatus = .confirmed, organizer: EmailAddress? = nil, attendees: [EventAttendee] = [],
                 conferenceURL: String? = nil, webURL: String? = nil, isTransparent: Bool = false, updatedAt: Date? = nil,
-                providerData: String? = nil) {
+                providerData: String? = nil, iCalUID: String? = nil, sequence: Int? = nil) {
         self.id = id; self.title = title; self.location = location; self.notes = notes; self.time = time
         self.recurrence = recurrence; self.masterID = masterID; self.originalStart = originalStart
         self.status = status; self.organizer = organizer; self.attendees = attendees
         self.conferenceURL = conferenceURL; self.webURL = webURL; self.isTransparent = isTransparent
         self.updatedAt = updatedAt; self.providerData = providerData
+        self.iCalUID = iCalUID; self.sequence = sequence
     }
 
     /// How the owner of the calendar answered. nil: they are not among the guests (their own event, or no guests).
@@ -223,6 +232,10 @@ public protocol CalendarBackend: Sendable {
     /// - Otherwise: what changed since the cursor, without regard to `start`.
     /// - The backend reads all pages itself: a calendar is small next to a mailbox.
     func changes(in calendar: RemoteCalendarID, since cursor: SyncCursor?, from start: Date) async throws -> CalendarChanges
+
+    /// The event with this iCalendar UID as it is now: a single event, or a series with its exceptions. Empty: the
+    /// calendar does not have it.
+    func events(withUID uid: String, in calendar: RemoteCalendarID) async throws -> [RemoteEvent]
 
     /// Performs one write and returns the event as the server has it afterwards; nil after a deletion.
     ///

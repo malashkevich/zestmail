@@ -45,6 +45,9 @@ public struct ParsedMessage: Sendable {
     /// All parts with data: both ordinary attachments and inline images. An attached message (message/rfc822)
     /// is one attachment with the .eml extension.
     public var attachments: [ParsedAttachment]
+    /// The text of the iCalendar part, if the message has one: an invitation, an answer to one, or an attached event.
+    /// Many senders put it among the alternatives of the body, where it is not an attachment.
+    public var calendar: String?
 
     public init(subject: String = "", from: [ParsedAddress] = [], to: [ParsedAddress] = [],
                 cc: [ParsedAddress] = [], date: Date? = nil, messageID: String? = nil,

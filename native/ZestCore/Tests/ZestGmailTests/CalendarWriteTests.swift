@@ -75,6 +75,58 @@ struct CalendarWriteTests {
         }
     }
 
+    private func answer(_ response: AttendeeResponse, comment: String? = nil) throws -> EventPatch {
+        let event = RemoteEvent(id: .init("e1"), time: hour, attendees: [EventAttendee(email: "ann@example.com"), EventAttendee(email: "owner@example.com", isSelf: true)])
+        let action = try EventSeries([event]).answer(response, comment: comment, at: nil, wholeSeries: false, now: start)[0]
+        guard case let .patch(_, patch) = action else { throw BackendError.notFound }
+        return patch
+    }
+
+    @Test func anAnswerSendsOnlyTheOwnersEntry() async throws {
+        let (backend, transport) = make { _ in .json(reply) }
+        let bodies = [(try answer(.accepted), #"{"attendees":[{"email":"owner@example.com","responseStatus":"accepted"}],"attendeesOmitted":true}"#),
+                      (try answer(.declined, comment: "On holiday"), #"{"attendees":[{"comment":"On holiday","email":"owner@example.com","responseStatus":"declined"}],"attendeesOmitted":true}"#),
+                      (try answer(.tentative, comment: ""), #"{"attendees":[{"comment":"","email":"owner@example.com","responseStatus":"tentative"}],"attendeesOmitted":true}"#)]
+        for (patch, body) in bodies {
+            _ = try await backend.apply(write(.patch(.event(.init("e1")), patch), notify: .all), in: main)
+            let request = try #require(transport.requests.last)
+            #expect(request.httpMethod == "PATCH" && request.path == events + "/e1" && request.bodyText == body && request.query("sendUpdates") == ["all"])
+        }
+        #expect(transport.requests.count == 3)
+    }
+
+    @Test func anAnswerToOneOccurrenceGoesToItsInstance() async throws {
+        let instance = #"{"items":[{"id":"s_1","originalStartTime":{"dateTime":"2026-12-22T10:00:00+01:00"}}]}"#
+        let (backend, transport) = make { $0.path.hasSuffix("/instances") ? .json(instance) : .json(reply) }
+        _ = try await backend.apply(write(.patch(.occurrence(of: .init("s"), at: .instant(start)), try answer(.declined))), in: main)
+        #expect(transport.requests.map(\.path) == [events + "/s/instances", events + "/s_1"])
+        #expect(transport.requests[1].bodyText == #"{"attendees":[{"email":"owner@example.com","responseStatus":"declined"}],"attendeesOmitted":true}"#)
+    }
+
+    /// Otherwise the other guests would disappear from the event until the next change.
+    @Test func aResponseWithoutTheOtherGuestsIsReadAgain() async throws {
+        let time = #""start":{"dateTime":"2026-12-22T09:00:00Z"},"end":{"dateTime":"2026-12-22T10:00:00Z"}"#
+        let (backend, transport) = make { request in
+            request.httpMethod == "PATCH"
+                ? .json(#"{"id":"e1",\#(time),"attendeesOmitted":true,"attendees":[{"email":"owner@example.com","self":true,"responseStatus":"accepted"}]}"#)
+                : .json(#"{"id":"e1",\#(time),"attendees":[{"email":"ann@example.com"},{"email":"owner@example.com","self":true,"responseStatus":"accepted","comment":"Fine"}]}"#)
+        }
+        let saved = try await backend.apply(write(.patch(.event(.init("e1")), try answer(.accepted))), in: main)
+        #expect(saved?.attendees.map(\.comment) == [nil, "Fine"] && transport.requests.map(\.httpMethod) == ["PATCH", "GET"])
+    }
+
+    @Test func anEventIsLookedUpByItsUID() async throws {
+        let (backend, transport) = make { request in
+            request.query("pageToken").isEmpty
+                ? .json(#"{"nextPageToken":"p2","items":[{"id":"s","iCalUID":"u@calendar.example","sequence":3,"recurrence":["RRULE:FREQ=DAILY"],"start":{"date":"2026-12-22"},"end":{"date":"2026-12-23"}}]}"#)
+                : .json(#"{"items":[{"id":"s_1","status":"cancelled","recurringEventId":"s","originalStartTime":{"date":"2026-12-24"},"iCalUID":"u@calendar.example"},{"id":"gone","status":"cancelled"}]}"#)
+        }
+        let found = try await backend.events(withUID: "u@calendar.example", in: main)
+        #expect(found.map(\.id.rawValue) == ["s", "s_1"] && found.map(\.iCalUID) == ["u@calendar.example", "u@calendar.example"] && found.map(\.sequence) == [3, nil])
+        #expect(transport.requests.allSatisfy { $0.path == events && $0.query("iCalUID") == ["u@calendar.example"] })
+        #expect(HTTPLogEntry.target(transport.requests[0]) == "GET calendar/calendars/…/events?iCalUID=…")
+    }
+
     @Test func anOccurrenceIsFoundAmongTheInstances() async throws {
         let instance = #"{"items":[{"id":"s_other","originalStartTime":{"dateTime":"2026-12-21T10:00:00+01:00"}},{"id":"s_1","status":"cancelled","originalStartTime":{"dateTime":"2026-12-22T10:00:00+01:00"}}]}"#
         let (backend, transport) = make { $0.path.hasSuffix("/instances") ? .json(instance) : .json(reply) }

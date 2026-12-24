@@ -52,7 +52,7 @@ public struct CalendarWriteFailure: Sendable, Equatable, Identifiable {
 /// Keeps the calendars of one account in the database up to date and sends the user's edits. The interface learns
 /// about events from `Store`, and about trouble from `statuses()`.
 ///
-/// An edit (`create`, `update`, `delete`, `undo`) is in the database when the method returns; sending goes on in the
+/// An edit (`create`, `update`, `delete`, `move`, `respond`, `undo`) is in the database when the method returns; sending goes on in the
 /// background and survives a restart. Without a network it waits for the next synchronization. If the server refuses
 /// it, the edit is taken back and the reason appears in `CalendarStatus.lastWriteFailure`.
 ///
@@ -171,6 +171,69 @@ public actor CalendarEngine {
         let undo = try await store.moveEvent(occurrence, to: calendar, notify: notify, account: account)
         sendSoon()
         return undo
+    }
+
+    /// Answers an invitation. The organizer sees the answer; nothing else about the event changes.
+    /// - Parameters:
+    ///   - occurrence: from the grid or from `MessageInvitation.occurrence`.
+    ///   - comment: a note to the organizer. nil keeps the earlier one, an empty string clears it.
+    ///   - wholeSeries: answers every occurrence, except for those already answered differently one by one. Means nothing
+    ///     for a single event and for an invitation to one occurrence.
+    ///   - notify: whether the organizer gets a mail as well. One whose calendar is with another provider learns about the
+    ///     answer only from that mail.
+    /// - Throws: `CalendarEditError.notInvited` if the calendar's owner is not a guest.
+    @discardableResult
+    public func respond(to occurrence: EventOccurrence, _ response: AttendeeResponse, comment: String? = nil, wholeSeries: Bool = false,
+                        notify: GuestNotification = .all) async throws -> CalendarUndo {
+        let undo = try await store.answerEvent(occurrence, response, comment: comment, wholeSeries: wholeSeries, notify: notify, account: account, now: now())
+        sendSoon()
+        return undo
+    }
+
+    /// Asks the server for the event of the invitation in a message, for when the calendar does not have it yet or has an
+    /// older version (`MessageInvitation.Standing.notInCalendar`, `.calendarIsBehind`). `Store.invitation(of:)` then
+    /// reports the result. One request per editable calendar until the event is found, none if a synchronization has
+    /// brought it meanwhile. Call it once per opened message: a second call right after gets the same answer.
+    /// - Returns: false if the event is in none of the calendars: it was deleted, or never got there.
+    /// - Throws: an error of the backend, or `StoreError.messageNotFound` for a message of another account.
+    @discardableResult
+    public func fetchInvitedEvent(of message: MessageID) async throws -> Bool {
+        let epoch = epoch
+        _ = try await store.bodyTarget(message, account: account)
+        // Not at the same time as a pass, see `running`.
+        while let running {
+            await running.value
+            if self.epoch != epoch { throw CancellationError() }
+        }
+        isReading = false
+        let lookup = Task {
+            defer { self.running = nil }
+            return try await self.lookUp(message)
+        }
+        running = Task { await withTaskCancellationHandler { _ = await lookup.result } onCancel: { lookup.cancel() } }
+        return try await lookup.value
+    }
+
+    private func lookUp(_ message: MessageID) async throws -> Bool {
+        guard let invitation = try await store.invitation(of: message).fetch(), let uid = invitation.event.iCalUID else { return false }
+        switch invitation.standing {
+        case .current, .outdated, .cancelled: return true
+        case .notInCalendar, .calendarIsBehind: break
+        }
+        var calendars = try await store.editableCalendars(of: account)
+        if calendars.isEmpty {
+            // The first synchronization has not got that far.
+            try await store.saveCalendars(try await backend.listCalendars(), account: account)
+            calendars = try await store.editableCalendars(of: account)
+        }
+        for calendar in calendars {
+            try Task.checkCancellation()
+            let events = try await backend.events(withUID: uid, in: calendar.remoteID)
+            guard events.contains(where: { $0.status != .cancelled }) else { continue }
+            try await store.apply(fetched: events, to: calendar.id)
+            return true
+        }
+        return false
     }
 
     /// Reverts an edit made by this engine. Guests are notified the way they were about the edit itself. Does

@@ -55,6 +55,9 @@ public struct MessageRow: Identifiable, Hashable, Sendable {
     public var isAnswered: Bool
     public var isDraft: Bool
     public var hasAttachments: Bool
+    /// The message carries an iCalendar part: an invitation, an answer to one, or just an event. Known once the body is
+    /// loaded, false until then. See `Store.invitation(of:)`.
+    public var hasInvitation = false
     public var threadID: ThreadID?
     /// How many messages of this thread are in the database, in all containers.
     public var threadMessageCount: Int

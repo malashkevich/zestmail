@@ -15,6 +15,7 @@ public struct ListConversation: Identifiable, Hashable, Sendable {
         row.isRead = messages.allSatisfy(\.isRead)
         row.isFlagged = messages.contains(where: \.isFlagged)
         row.hasAttachments = messages.contains(where: \.hasAttachments)
+        row.hasInvitation = messages.contains(where: \.hasInvitation)
         return row
     }
 

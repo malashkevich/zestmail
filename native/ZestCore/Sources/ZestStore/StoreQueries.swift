@@ -270,7 +270,7 @@ extension MailboxItem {
 extension MessageRow {
     static let columns = """
         m.id, m.from_json, m.to_json, m.subject, m.preview, m.date, m.is_read, m.is_flagged, m.is_answered,
-        m.is_draft, m.has_attachments, m.thread_id, COALESCE(t.message_count, 1) AS thread_count
+        m.is_draft, m.has_attachments, COALESCE(m.has_invitation, 0) AS has_invitation, m.thread_id, COALESCE(t.message_count, 1) AS thread_count
         """
 
     init(row: Row) throws {
@@ -279,7 +279,7 @@ extension MessageRow {
                   to: try DatabaseJSON.decode([EmailAddress].self, from: row["to_json"]),
                   subject: row["subject"], preview: row["preview"], date: Date(databaseMillis: row["date"]),
                   isRead: row["is_read"], isFlagged: row["is_flagged"], isAnswered: row["is_answered"],
-                  isDraft: row["is_draft"], hasAttachments: row["has_attachments"],
+                  isDraft: row["is_draft"], hasAttachments: row["has_attachments"], hasInvitation: row["has_invitation"],
                   threadID: row["thread_id"], threadMessageCount: row["thread_count"])
     }
 }

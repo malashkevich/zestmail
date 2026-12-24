@@ -33,6 +33,23 @@ struct CalendarStep: Equatable, Sendable, Codable {
     var place: SeriesPlace { SeriesPlace(calendar: calendar, root: action.root) }
 }
 
+/// Whose calendar it is.
+struct CalendarOwner {
+    var account: AccountID
+    var email: String
+    /// The calendar's remote id.
+    var calendar: String
+
+    func organized(_ event: RemoteEvent) -> Bool { organized(event.organizer, event.attendees) }
+
+    func organized(_ organizer: EmailAddress?, _ attendees: [EventAttendee]) -> Bool {
+        guard let organizer = organizer?.email.lowercased() else { return true }
+        // Events of a secondary calendar are organized by the calendar itself.
+        return organizer == email.lowercased() || organizer == calendar.lowercased()
+            || attendees.contains { $0.isSelf && $0.isOrganizer }
+    }
+}
+
 /// Where a single event or a series is.
 struct SeriesPlace: Hashable, Sendable {
     var calendar: CalendarID
@@ -187,33 +204,32 @@ extension Store {
         }
     }
 
-    private struct Owner {
-        var account: AccountID
-        var email: String
-        /// The calendar's remote id.
-        var calendar: String
-
-        func organized(_ event: RemoteEvent) -> Bool {
-            guard let organizer = event.organizer?.email.lowercased() else { return true }
-            // Events of a secondary calendar are organized by the calendar itself.
-            return organizer == email.lowercased() || organizer == calendar.lowercased()
-                || event.attendees.contains { $0.isSelf && $0.isOrganizer }
+    /// Answers an invitation.
+    package func answerEvent(_ occurrence: EventOccurrence, _ response: AttendeeResponse, comment: String?, wholeSeries: Bool, notify: GuestNotification,
+                             account: AccountID, now: Date) async throws -> CalendarUndo {
+        try await write { db in
+            let place = try Self.locate(occurrence, account: account, db)
+            let actions = try place.series.answer(response, comment: comment, at: place.key, wholeSeries: wholeSeries, now: now)
+                // The same answer again would only bother the organizer.
+                .filter { !place.series.isAnswered($0) }
+            guard !actions.isEmpty else { return CalendarUndo(id: UUID(), event: occurrence.event, writes: 0, inverse: [], notify: notify) }
+            return try Self.enqueue(actions.map { CalendarStep(calendar: place.calendar, action: $0) }, kind: .update, notify: notify, db)
         }
     }
 
     /// - Parameter account: the account the calendar has to belong to; nil for any.
-    private static func requireEditable(_ calendar: CalendarID, account: AccountID?, _ db: Database) throws -> Owner {
+    private static func requireEditable(_ calendar: CalendarID, account: AccountID?, _ db: Database) throws -> CalendarOwner {
         guard let row = try Row.fetchOne(db, sql: """
             SELECT c.can_edit, c.remote_id, c.account_id, a.email FROM calendar c JOIN account a ON a.id = c.account_id WHERE c.id = ?
             """, arguments: [calendar]), account == nil || row["account_id"] == account else { throw CalendarEditError.eventNotFound }
         guard row["can_edit"] as Bool else { throw CalendarEditError.readOnlyCalendar }
-        return Owner(account: row["account_id"], email: row["email"], calendar: row["remote_id"])
+        return CalendarOwner(account: row["account_id"], email: row["email"], calendar: row["remote_id"])
     }
 
     /// The series of an occurrence and its place there. The occurrence may be older than the database: one that
     /// has become an exception since is found by its start.
     private static func locate(_ occurrence: EventOccurrence, account: AccountID, _ db: Database) throws
-        -> (series: EventSeries, key: OccurrenceKey?, calendar: CalendarID, owner: Owner) {
+        -> (series: EventSeries, key: OccurrenceKey?, calendar: CalendarID, owner: CalendarOwner) {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM calendar_event WHERE id = ?", arguments: [occurrence.event]) else {
             throw CalendarEditError.eventNotFound
         }
@@ -337,7 +353,9 @@ extension Store {
         func changesOnly(_ items: some Sequence<QueuedWrite>) -> Bool {
             items.allSatisfy { switch $0.step.action { case .patch, .delete: true; default: false } }
         }
-        if let end = next.firstIndex(where: isDeletion), changesOnly(next[...end]) {
+        // An answer is for the organizer, who has to get it even if the event is deleted right after.
+        func answers(_ item: QueuedWrite) -> Bool { if case let .patch(_, patch) = item.step.action { patch.answer != nil } else { false } }
+        if let end = next.firstIndex(where: isDeletion), changesOnly(next[...end]), first.step.action.isCreating || !(writes + next[...end]).contains(where: answers) {
             let all = writes + next[...end]
             if case .insert = first.step.action, !all.contains(where: \.mayHaveRun) { return (all, nil) }
             // What is about to be deleted does not have to be changed first.
@@ -605,7 +623,7 @@ extension Store {
         }
     }
 
-    private static func visibleSeries(_ place: SeriesPlace, _ db: Database) throws -> EventSeries {
+    static func visibleSeries(_ place: SeriesPlace, _ db: Database) throws -> EventSeries {
         let rows = try Row.fetchAll(db, sql: "SELECT * FROM calendar_event WHERE calendar_id = ? AND (remote_id = ? OR master_remote_id = ?) ORDER BY id",
                                     arguments: [place.calendar, place.root.rawValue, place.root.rawValue])
         // An exception can be all-day in a series with hours, and the other way round: the series decides how its
@@ -620,14 +638,12 @@ extension Store {
             id: .init(row["remote_id"] as String), title: row["title"], location: row["location"], notes: row["notes"], time: time,
             recurrence: try (row["recurrence_json"] as String?).map { try DatabaseJSON.decode([String].self, from: $0) } ?? [],
             masterID: (row["master_remote_id"] as String?).map { .init($0) },
-            originalStart: (row["original_start"] as Int64?).map {
-                let date = Date(databaseMillis: $0)
-                return inAllDaySeries ? .day(CalendarDay(date, in: .gmt)) : .instant(date)
-            },
+            originalStart: (row["original_start"] as Int64?).map { Self.key($0, isAllDay: inAllDaySeries) },
             status: EventStatus(rawValue: row["status"]) ?? .confirmed,
             organizer: try (row["organizer_json"] as String?).map { try DatabaseJSON.decode(EmailAddress.self, from: $0) },
             attendees: try DatabaseJSON.decode([EventAttendee].self, from: row["attendees_json"]),
             conferenceURL: row["conference_url"], webURL: row["web_url"], isTransparent: row["is_transparent"],
-            updatedAt: (row["updated_at"] as Int64?).map(Date.init(databaseMillis:)), providerData: row["provider_data"])
+            updatedAt: (row["updated_at"] as Int64?).map(Date.init(databaseMillis:)), providerData: row["provider_data"],
+            iCalUID: row["ical_uid"], sequence: row["sequence"])
     }
 }

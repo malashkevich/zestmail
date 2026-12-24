@@ -11,6 +11,7 @@ enum Schema {
         migrator.registerMigration("v5-calendar") { db in try db.execute(sql: v5) }
         migrator.registerMigration("v6-calendar-writes") { db in try db.execute(sql: v6) }
         migrator.registerMigration("v7-calendar-copies") { db in try db.execute(sql: v7) }
+        migrator.registerMigration("v8-invitations") { db in try db.execute(sql: v8) }
         return migrator
     }
 
@@ -428,5 +429,25 @@ enum Schema {
     -- How many earlier writes of the same edit are not confirmed. More than there are rows: the calendar they were for
     -- was removed, and this one must not be sent (it may delete the event that was to be created there).
     ALTER TABLE calendar_write ADD COLUMN waits_for INTEGER NOT NULL DEFAULT 0;
+    """
+
+    // Invitations in messages, see StoreInvitations.
+    private static let v8 = """
+    -- The UID and the SEQUENCE of iCalendar: a message is matched to an event by them. NULL: not read yet; as in v7, the
+    -- next synchronization reads every calendar again.
+    ALTER TABLE calendar_event ADD COLUMN ical_uid TEXT;
+    ALTER TABLE calendar_event ADD COLUMN sequence INTEGER;
+    CREATE INDEX calendar_event_uid ON calendar_event(ical_uid);
+    CREATE INDEX calendar_event_unanswered ON calendar_event(calendar_id) WHERE my_response = 'needsAction';
+    UPDATE calendar SET cursor = NULL;
+
+    -- Whether the message has an iCalendar part. NULL: not known, because the body is not loaded or was loaded before
+    -- this column existed; the engine looks through the latter ones.
+    ALTER TABLE message ADD COLUMN has_invitation INTEGER;
+    CREATE INDEX message_unexamined ON message(account_id, date) WHERE body_state = 'loaded' AND has_invitation IS NULL;
+    CREATE TABLE invitation (
+        message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+        ics TEXT NOT NULL
+    );
     """
 }

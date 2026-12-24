@@ -115,7 +115,7 @@ extension Store {
         // SQLite does not report changes of a virtual table, but the index is always written in one transaction
         // with message (the header) or body (the text).
         let columns = ["account_id", "from_json", "to_json", "cc_json", "subject", "preview", "date", "is_read", "is_flagged",
-                       "is_answered", "is_draft", "has_attachments", "thread_id", "rfc_message_id", "detached_at"]
+                       "is_answered", "is_draft", "has_attachments", "has_invitation", "thread_id", "rfc_message_id", "detached_at"]
         let regions: [any DatabaseRegionConvertible & Sendable] = [
             Table("message").select(columns.map { Column($0) }),
             Table("body").select(Column("text"), Column("search_text")),

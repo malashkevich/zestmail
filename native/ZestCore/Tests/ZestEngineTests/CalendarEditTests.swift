@@ -244,6 +244,8 @@ struct CalendarEditTests {
         var event = single(); event.conferenceURL = "https://meet.example/a"; event.providerData = #"{"visibility":"private"}"#
         var invitation = single(); invitation.id = .init("b"); invitation.title = "B"; invitation.organizer = EmailAddress(email: "ann@example.com")
         invitation.providerData = "{}"
+        event.iCalUID = "a@example.com"; event.sequence = 1
+        invitation.iCalUID = "b@example.com"; invitation.sequence = 2
         let app = try await make([event, invitation])
         for title in ["A", "B"] {
             let token = try await app.engine.delete(try await app.find(title, 22))
