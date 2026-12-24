@@ -7,6 +7,7 @@ import ZestDesktop
 struct GeneralSettingsView: View {
     @Bindable var preferences: PreferencesModel
     let loginItem: LoginItem
+    let mailHandler: MailHandler
 
     var body: some View {
         SettingsPage(.general) {
@@ -32,6 +33,17 @@ struct GeneralSettingsView: View {
                     Button("Notification Settings…", action: openNotificationSettings).settingsButton()
                 }
             }
+            // Under the notifications: the self-check of the settings knows where those are.
+            SettingsSection("Default Email App") {
+                SettingsRow(title: mailHandler.isThisApp ? "\(Brand.name) is your default email app" : "Open email links in \(Brand.name)",
+                            detail: mailHandlerDetail, detailColor: mailHandler.error == nil ? Theme.Palette.textSecondary : Theme.Palette.danger) {
+                    if !mailHandler.isThisApp {
+                        Button("Make Default…") { Task { await mailHandler.makeDefault() } }
+                            .settingsButton()
+                            .disabled(mailHandler.isChanging)
+                    }
+                }
+            }
             SettingsSection("Startup") {
                 SettingsToggle(title: "Open \(Brand.name) at login", isOn: Binding { loginItem.isOn } set: { loginItem.setOn($0) })
                 if loginItem.status == .needsApproval {
@@ -47,11 +59,21 @@ struct GeneralSettingsView: View {
                 }
             }
         }
-        .onAppear { loginItem.refresh() }
+        .onAppear {
+            loginItem.refresh()
+            mailHandler.refresh()
+        }
         // The user may be coming back from System Settings.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginItem.refresh()
+            mailHandler.refresh()
         }
+    }
+
+    private var mailHandlerDetail: String {
+        if let error = mailHandler.error { return "Couldn’t change this setting. \(error)" }
+        if mailHandler.isThisApp { return "Links to email addresses open a new message here." }
+        return mailHandler.appName.map { "Now they open in \($0)." } ?? "No app is chosen for them now."
     }
 
     private func openNotificationSettings() {

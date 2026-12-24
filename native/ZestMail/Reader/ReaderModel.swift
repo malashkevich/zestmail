@@ -84,6 +84,8 @@ final class ReaderModel {
 
     /// The invitation the message carries.
     let invitation: InvitationModel
+    /// The mailing list the message came from.
+    let unsubscribe: UnsubscribeModel
 
     private let store: Store
     private let engine: SyncEngine
@@ -108,6 +110,7 @@ final class ReaderModel {
         self.engine = engine
         self.images = images
         invitation = InvitationModel(store: store, link: calendar)
+        unsubscribe = UnsubscribeModel(store: store, engine: engine)
     }
 
     var header: Header? {
@@ -132,6 +135,7 @@ final class ReaderModel {
         showsQuote = false
         followsEarlier = false
         invitation.show(id)
+        unsubscribe.show(id)
         guard let id else {
             state = .empty
             return
@@ -177,6 +181,7 @@ final class ReaderModel {
         bodyTask?.cancel(); bodyTask = nil
         renderTask?.cancel(); renderTask = nil
         invitation.cancel()
+        unsubscribe.cancel()
     }
 
     // MARK: - Remote images

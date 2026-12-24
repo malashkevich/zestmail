@@ -19,6 +19,7 @@ struct ZestMailApp: App {
                 NewItemCommand(model: model)
                 QuickAddCommand(model: model)
             }
+            CommandGroup(replacing: .printItem) { DocumentCommands(model: model) }
             CommandMenu("Message") {
                 Button("Reply") { model.session?.reply(.reply) }
                 Button("Reply All") { model.session?.reply(.replyAll) }
@@ -125,8 +126,20 @@ private struct SectionCommands: View {
 /// mail keeps coming, with notifications and the number in the Dock.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    weak var model: AppModel?
+    weak var model: AppModel? {
+        didSet {
+            guard let model, !early.isEmpty else { return }
+            model.open(early)
+            early = []
+        }
+    }
+    /// Links that came before the window: opening one can launch the app.
+    private var early: [URL] = []
     private var isFinishing = false
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let model { model.open(urls) } else { early += urls }
+    }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 

@@ -383,6 +383,21 @@ final class MailSession: Identifiable {
         openComposer { try await $0.createDraft(DraftContent(to: [address]), signature: signature) }
     }
 
+    /// A `mailto:` link: from a message or from another app.
+    func compose(_ link: MailtoURL) {
+        func addresses(_ list: [ParsedAddress]) -> [EmailAddress] { list.map { EmailAddress(name: $0.name, email: $0.email) } }
+        var content = DraftContent(to: addresses(link.to), cc: addresses(link.cc), bcc: addresses(link.bcc), subject: link.subject)
+        let signature = signature
+        guard let text = link.html else { return openComposer { [content] in try await $0.createDraft(content, signature: signature) } }
+        // The engine signs only an empty message: this one gets the signature under its text here.
+        content.html = text
+        if let html = MessageSignature.html(signature) {
+            content.html += "<p></p>" + html
+            content.signature = signature
+        }
+        openComposer { [content] in try await $0.createDraft(content) }
+    }
+
     /// Reply to the open message or forward it. The draft opens for editing.
     func reply(_ kind: ReplyKind) {
         guard let row = reader.currentRow ?? selectedMessageID.flatMap(row(for:)) else { return }

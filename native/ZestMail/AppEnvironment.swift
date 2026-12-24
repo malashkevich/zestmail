@@ -32,6 +32,9 @@ struct AppEnvironment {
     var fakeHubspot: FakeHubspot?
     var notifications: any NotificationCenterClient
     var loginItem: any LoginItemService
+    var mailHandler: any MailHandlerService
+    /// The demo sends no requests to unsubscribe.
+    var demoUnsubscribe: DemoUnsubscribe?
 
     /// Chosen by launch arguments: `-fake` is the demo mailbox in label mode, `-fake-folders` in folder mode. Adding
     /// an account connects the next demo mailbox; with `-fake-accounts` two are connected from the start.
@@ -90,7 +93,9 @@ struct AppEnvironment {
             fakeHubspot: hubspot,
             // The demo shows nothing to the user and does not change the system.
             notifications: FakeNotificationCenter(),
-            loginItem: FakeLoginItemService())
+            loginItem: FakeLoginItemService(),
+            mailHandler: FakeMailHandler(),
+            demoUnsubscribe: DemoUnsubscribe())
     }
 
     private static func real(info: [String: Any]) -> AppEnvironment {
@@ -135,7 +140,8 @@ struct AppEnvironment {
             fakeConnector: nil,
             makeHubspot: hubspot(info: info),
             notifications: SystemNotifications(),
-            loginItem: SystemLoginItem())
+            loginItem: SystemLoginItem(),
+            mailHandler: SystemMailHandler())
     }
 
     private static func otherMail(_ connector: any PasswordSignInConnector, capabilities: BackendCapabilities) -> AccountProvider {

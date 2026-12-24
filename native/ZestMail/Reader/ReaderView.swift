@@ -291,6 +291,9 @@ private struct MoreMenu: View {
             }
             if let sender, !reader.showsAllRemoteImages { Toggle("Always Show Images from \(sender)", isOn: $reader.alwaysShowsImagesFromSender) }
             if let row = reader.currentRow { PriorityMenu(session: session, row: row) }
+            if reader.unsubscribe.isUnsubscribed { Button("Offer to Unsubscribe Again") { reader.unsubscribe.offerAgain() } }
+            Divider()
+            DocumentMenuItems(session: session)
         } label: {
             ToolIcon(systemImage: "ellipsis",
                      foreground: isHovered && isEnabled ? Theme.Palette.textPrimary : Theme.Palette.textSecondary,
@@ -449,11 +452,22 @@ struct MessageBody: View {
         return content.rendered.blockedRemoteImages || reader.showsQuote && content.quote?.blockedRemoteImages == true
     }
 
+    /// Not in Junk: an answer would tell the sender that somebody reads the address.
+    private var showsUnsubscribe: Bool { reader.unsubscribe.method != nil && !isIn(.junk) }
+
+    private func isIn(_ role: MailboxRole) -> Bool {
+        header.mailboxIDs.contains { session?.sidebar.node(for: $0)?.role == role }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let invitation = reader.invitation.invitation, let session, let state = reader.invitation.state(isOwn: { session.isOwn($0) }) {
                 InvitationCard(model: reader.invitation, invitation: invitation, state: state, hasKeys: reader === session.reader)
                     .padding(.top, Theme.Space.m)
+            }
+            if showsUnsubscribe, let session {
+                UnsubscribeBar(model: reader.unsubscribe, archive: isIn(.inbox) ? { session.archive([header.id]) } : nil)
+                    .padding(.top, Theme.Space.s)
             }
             if hasBlockedImages {
                 RemoteImagesBar(sender: reader.remoteImagesSender, showOnce: { reader.allowRemoteImages() },
@@ -493,6 +507,7 @@ private struct MessagePage: View {
     var placeholder = ""
     var onDrawn: () -> Void = {}
 
+    @Environment(\.mailSession) private var session
     @State private var height: CGFloat?
     /// The HTML the web view really shows now.
     @State private var displayedHTML: String?
@@ -503,7 +518,7 @@ private struct MessagePage: View {
 
     var body: some View {
         ZStack(alignment: .topLeading) {
-            MessageWebView(html: rendered?.html, allowRemoteImages: allowRemoteImages) { new, html in
+            MessageWebView(html: rendered?.html, allowRemoteImages: allowRemoteImages, openMailLink: { session?.compose($0) }) { new, html in
                 if height.map({ abs(new - $0) >= 1 }) ?? true { height = new }
                 if displayedHTML != html { displayedHTML = html }
                 PageHeights.shared[id, html] = new
