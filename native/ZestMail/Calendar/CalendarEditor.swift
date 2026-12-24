@@ -33,10 +33,22 @@ final class CalendarEditor {
     struct Toast: Equatable, Identifiable {
         let id = UUID()
         var text: String
-        var canUndo: Bool
+        /// What its button takes back: an `Action`. nil: nothing.
+        var action: UUID?
+        var canUndo: Bool { action != nil }
     }
 
-    enum Change { case update, move, delete }
+    /// What the user did in one go: a few edits, if an event was changed and moved to another calendar.
+    private struct Action {
+        let id = UUID()
+        var edits: [(account: AccountID, undo: CalendarUndo)]
+    }
+
+    enum Change {
+        case update, move, delete
+        /// The event also goes to another calendar.
+        case updateAndTransfer
+    }
 
     /// The open editor.
     var form: EventForm?
@@ -58,8 +70,10 @@ final class CalendarEditor {
     @ObservationIgnored var suggestPeople: (AccountID, String) -> [EmailAddress] = { _, _ in [] }
 
     @ObservationIgnored private unowned let calendar: CalendarModel
-    /// The latest edits, for ⌘Z.
-    @ObservationIgnored private var history: [(account: AccountID, undo: CalendarUndo)] = []
+    /// The mouse over the day and week views.
+    @ObservationIgnored private(set) lazy var mouse = GridDrag(editor: self, calendar: calendar)
+    /// The latest actions, for ⌘Z.
+    @ObservationIgnored private var history: [Action] = []
     /// Esc was pressed, but the mouse is still down.
     @ObservationIgnored private var isIgnoringDrag = false
     @ObservationIgnored private var toastTask: Task<Void, Never>?
@@ -149,16 +163,9 @@ final class CalendarEditor {
         defer { form.isSaving = false }
         do {
             try form.validate()
-            let owner = calendar.calendar(form.calendar)?.accountEmail ?? ""
+            let owner = calendar.calendar(form.occurrence?.calendar ?? form.calendar)?.accountEmail ?? ""
             if let occurrence = form.occurrence {
-                let patch = form.patch
-                guard patch != EventPatch() else { return self.form = nil }
-                let isMove = patch == EventPatch(time: patch.time)
-                guard let answer = await questions(isMove ? .move : .update, occurrence, scopes: form.scopes,
-                                                   hasGuests: form.hasGuests(owner: owner)) else { return }
-                try await perform(in: occurrence.calendar, isMove ? "Event moved" : "Event updated") {
-                    try await $0.update(occurrence, patch, scope: answer.scope, notify: answer.notify)
-                }
+                guard try await saveChanges(of: form, to: occurrence, owner: owner) else { return }
             } else {
                 var notify = GuestNotification.none
                 if form.hasGuests(owner: owner) {
@@ -166,10 +173,11 @@ final class CalendarEditor {
                     notify = answer
                 }
                 let draft = form.draft
-                try await perform(in: form.calendar, "Event created") { try await $0.create(draft, in: form.calendar, notify: notify) }
-                // Otherwise the new event would be nowhere to be seen.
-                if let target = calendar.calendar(form.calendar), !target.isVisible { calendar.setVisible(target, true) }
+                let target = form.calendar
+                try await perform(in: target, "Event created") { try await $0.create(draft, in: target, notify: notify) }
             }
+            // Otherwise the event would be nowhere to be seen.
+            if form.isNew || form.changesCalendar, let target = calendar.calendar(form.calendar), !target.isVisible { calendar.setVisible(target, true) }
             self.form = nil
             let start = form.time.interval(in: calendar.zone).start
             if start < calendar.window.start || start >= calendar.window.end { calendar.show(start) }
@@ -178,13 +186,49 @@ final class CalendarEditor {
         }
     }
 
+    /// The changed fields first, then the move to another calendar: one action, taken back as one.
+    /// - Returns: false if the user cancelled a question.
+    private func saveChanges(of form: EventForm, to occurrence: EventOccurrence, owner: String) async throws -> Bool {
+        let patch = form.patch, target = form.calendar, isTransfer = form.changesCalendar
+        guard patch != EventPatch() || isTransfer else { return true }
+        // Before anything is saved, or the guests could hear of a change that is taken back at once.
+        if isTransfer, form.isSomeoneElses { throw CalendarEditError.notOrganizer }
+        let isMove = patch == EventPatch(time: patch.time)
+        // A series goes to another calendar as a whole, so there is nothing to ask about that.
+        let scopes = patch == EventPatch() ? [.this] : form.scopes
+        guard let answer = await questions(isTransfer ? .updateAndTransfer : isMove ? .move : .update, occurrence, scopes: scopes,
+                                           hasGuests: form.hasGuests(owner: owner)) else { return false }
+        let (source, engine) = try engine(of: occurrence.calendar)
+        var edits: [(account: AccountID, undo: CalendarUndo)] = []
+        if patch != EventPatch() {
+            edits.append((source, try await engine.update(occurrence, patch, scope: answer.scope, notify: answer.notify)))
+        }
+        if isTransfer {
+            // "This and following" has made a series of its own, and that is the one to move.
+            var moved = occurrence
+            if let event = edits.first?.undo.event { moved.event = event }
+            // Within an account the guests have already had a letter about the changes.
+            let isSameAccount = calendar.calendar(target)?.account == source
+            do {
+                edits.append((source, try await engine.move(moved, to: target, notify: edits.isEmpty || !isSameAccount ? answer.notify : .none)))
+            } catch {
+                // All or nothing: the editor stays open with everything still to save.
+                for edit in edits { try? await engine.undo(edit.undo) }
+                throw error
+            }
+        }
+        remember(edits, patch == EventPatch() || (isMove && !isTransfer) ? "Event moved" : isTransfer ? "Event updated and moved" : "Event updated")
+        return true
+    }
+
     // MARK: - Deleting
 
     func delete(_ occurrence: EventOccurrence) async {
         calendar.selection = nil
         do {
             guard canEdit(occurrence) else { throw CalendarEditError.readOnlyCalendar }
-            guard let answer = await questions(.delete, occurrence, hasGuests: try await hasGuests(occurrence)) else { return }
+            let details = try await details(of: occurrence)
+            guard let answer = await questions(.delete, occurrence, scopes: Self.scopes(details), hasGuests: Self.hasGuests(details)) else { return }
             try await perform(in: occurrence.calendar, "Event deleted") {
                 try await $0.delete(occurrence, scope: answer.scope, notify: answer.notify)
             }
@@ -224,6 +268,20 @@ final class CalendarEditor {
         }
     }
 
+    /// An all-day event goes to the hours and lasts one of them.
+    func moveToHours(_ occurrence: EventOccurrence, on day: Date, minute: Double) {
+        guard canDrag(occurrence) else { return }
+        let start = date(on: day, minute: min(max(0, Self.floor(minute)), 24 * 60 - Self.step))
+        set(Drag(kind: .move, occurrence: occurrence, time: .timed(start: start, end: start.addingTimeInterval(3600), timeZone: calendar.zone.identifier)))
+    }
+
+    /// An event with hours takes the whole day instead.
+    func moveToAllDay(_ occurrence: EventOccurrence, on day: Date) {
+        guard canDrag(occurrence) else { return }
+        let day = CalendarDay(day, in: calendar.zone)
+        set(Drag(kind: .move, occurrence: occurrence, time: .allDay(start: day, end: day.adding(days: 1))))
+    }
+
     /// Moves the end of an event.
     /// - Parameter day: the day whose column the end is in: an event that ends at midnight ends there, not on the next.
     func resize(_ occurrence: EventOccurrence, on day: Date, minutes: Double) {
@@ -251,7 +309,10 @@ final class CalendarEditor {
         guard drag.time != occurrence.time else { return self.drag = nil }
         self.drag?.isDropped = true
         do {
-            guard let answer = await questions(.move, occurrence, hasGuests: try await hasGuests(occurrence)) else { return self.drag = nil }
+            let details = try await details(of: occurrence)
+            guard let answer = await questions(.move, occurrence, scopes: Self.scopes(details), hasGuests: Self.hasGuests(details)) else {
+                return self.drag = nil
+            }
             try await perform(in: occurrence.calendar, drag.kind == .resize ? "Event resized" : "Event moved") {
                 try await $0.update(occurrence, EventPatch(time: drag.time), scope: answer.scope, notify: answer.notify)
             }
@@ -285,6 +346,7 @@ final class CalendarEditor {
 
     /// The view under the mouse is gone, and with it the report that the mouse was released.
     func resetDrag() {
+        mouse.stop()
         drag = nil
         isIgnoringDrag = false
     }
@@ -332,16 +394,22 @@ final class CalendarEditor {
 
     // MARK: - Questions
 
-    private func hasGuests(_ occurrence: EventOccurrence) async throws -> Bool {
+    private func details(of occurrence: EventOccurrence) async throws -> EventDetails {
         guard let details = try await calendar.store.eventDetails(occurrence.event).fetch() else { throw CalendarEditError.eventNotFound }
-        return EventForm.guests(of: details).contains { $0.email.lowercased() != details.calendar.accountEmail.lowercased() }
+        return details
     }
 
+    private static func hasGuests(_ details: EventDetails) -> Bool {
+        EventForm.guests(of: details).contains { $0.email.lowercased() != details.calendar.accountEmail.lowercased() }
+    }
+
+    /// Someone may have invited the owner to one occurrence of their series: the rest of it is not in the calendar.
+    private static func scopes(_ details: EventDetails) -> [RecurrenceScope] { details.series == nil ? [.this] : RecurrenceScope.allCases }
+
     /// Which events of a series the change is about, and whether to write to the guests. nil: the user changed their mind.
-    private func questions(_ change: Change, _ occurrence: EventOccurrence, scopes: [RecurrenceScope] = RecurrenceScope.allCases,
-                           hasGuests: Bool) async -> (scope: RecurrenceScope, notify: GuestNotification)? {
+    private func questions(_ change: Change, _ occurrence: EventOccurrence, scopes: [RecurrenceScope], hasGuests: Bool) async -> (scope: RecurrenceScope, notify: GuestNotification)? {
         var scope = RecurrenceScope.this
-        if occurrence.isRecurring {
+        if occurrence.isRecurring, scopes != [.this] {
             guard let index = await ask(.scope(change, title: EventText.title(occurrence), scopes)) else { return nil }
             scope = scopes[index]
         }
@@ -356,34 +424,59 @@ final class CalendarEditor {
 
     // MARK: - Doing and undoing
 
-    private func perform(in id: CalendarID, _ text: String, _ edit: (CalendarEngine) async throws -> CalendarUndo) async throws {
+    private func engine(of id: CalendarID) throws -> (account: AccountID, engine: CalendarEngine) {
         guard let account = calendar.calendar(id)?.account, let engine = calendar.engine(of: account) else { throw CalendarEditError.eventNotFound }
-        let undo = try await edit(engine)
-        history.append((account, undo))
+        return (account, engine)
+    }
+
+    private func perform(in id: CalendarID, _ text: String, _ edit: (CalendarEngine) async throws -> CalendarUndo) async throws {
+        let (account, engine) = try engine(of: id)
+        remember([(account, try await edit(engine))], text)
+    }
+
+    private func remember(_ edits: [(account: AccountID, undo: CalendarUndo)], _ text: String) {
+        // The server may have refused an edit before we got here.
+        let refused = calendar.refusedEdits
+        let action = Action(edits: edits.filter { !refused.contains($0.undo.id) })
+        guard !action.edits.isEmpty else { return }
+        history.append(action)
         if history.count > Self.historyLimit { history.removeFirst() }
-        show(Toast(text: text, canUndo: true))
+        show(Toast(text: text, action: action.id))
     }
 
     var canUndo: Bool { !history.isEmpty }
 
-    /// Takes back the last edit; again, the one before it.
+    /// Takes back the last action; again, the one before it.
     func undo() async {
         guard let last = history.popLast() else { return }
         show(nil)
-        guard let engine = calendar.engine(of: last.account) else { return }
         do {
-            try await engine.undo(last.undo)
-            show(Toast(text: "Change undone", canUndo: false))
+            for edit in last.edits.reversed() {
+                guard let engine = calendar.engine(of: edit.account) else { return }
+                try await engine.undo(edit.undo)
+            }
+            show(Toast(text: "Change undone"))
         } catch {
             show(notice: Self.text(error))
         }
     }
 
-    /// The account's edits can no longer be taken back: it is gone, or the server has refused one of them.
+    /// The account is gone, and its edits can no longer be taken back.
     func forgetEdits(of account: AccountID) {
-        guard history.contains(where: { $0.account == account }) else { return }
-        history.removeAll { $0.account == account }
-        show(nil)
+        history.removeAll { $0.edits.contains { $0.account == account } }
+        hideStaleToast()
+    }
+
+    /// The server has refused these edits, so there is nothing to take back. The others are still there.
+    func forgetEdits(_ refused: Set<UUID>) {
+        for index in history.indices { history[index].edits.removeAll { refused.contains($0.undo.id) } }
+        history.removeAll(where: \.edits.isEmpty)
+        hideStaleToast()
+    }
+
+    /// The button of a toast takes back the last action, which must be the one the toast is about.
+    private func hideStaleToast() {
+        if let action = toast?.action, history.last?.id != action { show(nil) }
     }
 
     private func show(_ toast: Toast?) {
@@ -423,11 +516,15 @@ enum Question {
         switch self {
         case let .scope(change, title, scopes):
             let verb = switch change {
-            case .update: "Change"
+            case .update, .updateAndTransfer: "Change"
             case .move: "Move"
             case .delete: "Delete"
             }
-            return ("\(verb) a repeating event?", "“\(title)” is part of a series.", scopes.map {
+            var message = "“\(title)” is part of a series."
+            if case .updateAndTransfer = change {
+                message += " The series moves to the other calendar; with “This and Following Events”, the earlier ones stay where they are."
+            }
+            return ("\(verb) a repeating event?", message, scopes.map {
                 switch $0 {
                 case .this: "This Event"
                 case .following: "This and Following Events"

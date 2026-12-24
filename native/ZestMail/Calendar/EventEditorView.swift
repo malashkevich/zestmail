@@ -58,6 +58,7 @@ struct EventEditorView: View {
         // What was wrong may be right now.
         .onChange(of: form.time) { form.problem = nil }
         .onChange(of: form.guests) { form.problem = nil }
+        .onChange(of: form.calendar) { form.problem = nil }
     }
 
     private var account: AccountID { calendar.calendar(form.calendar)?.account ?? calendar.editor.defaultCalendar?.account ?? AccountID(rawValue: 0) }
@@ -93,13 +94,14 @@ struct EventEditorView: View {
         }
         .labelsHidden()
         .fixedSize()
+        .disabled(form.isLoneOccurrence)
+        .help(form.isLoneOccurrence ? "You are invited to this event only, not to its series" : "")
     }
 
     // MARK: - Calendar
 
-    @ViewBuilder
     private var calendarPicker: some View {
-        if form.isNew {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
             Picker("Calendar", selection: $form.calendar) {
                 ForEach(calendar.editor.editableGroups, id: \.account) { group in
                     Section(group.email) {
@@ -113,14 +115,25 @@ struct EventEditorView: View {
             }
             .labelsHidden()
             .fixedSize()
-        } else if let item = calendar.calendar(form.calendar) {
-            HStack(spacing: Theme.Space.s) {
-                RoundedRectangle(cornerRadius: 3).fill(CalendarModel.color(of: item)).frame(width: 10, height: 10)
-                Text(name(item)).lineLimit(1)
+            if let transferNote {
+                Text(transferNote)
+                    .font(Theme.Font.small)
+                    .foregroundStyle(Theme.Palette.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .frame(minHeight: 22)
-            .help("An event can’t be moved to another calendar")
         }
+    }
+
+    /// What else happens to an event that goes to another calendar.
+    private var transferNote: String? {
+        guard form.changesCalendar, let old = form.occurrence.flatMap({ calendar.calendar($0.calendar) }) else { return nil }
+        var notes: [String] = []
+        if form.isSeries { notes.append("The whole series moves, not only this event.") }
+        if old.account != account {
+            if form.hadGuests { notes.append("Guests are invited again from the other account.") }
+            if form.hadConference { notes.append("The video call gets a new link.") }
+        }
+        return notes.isEmpty ? nil : notes.joined(separator: " ")
     }
 
     private func name(_ item: CalendarInfo) -> String { item.isPrimary && item.name == item.accountEmail ? "My calendar" : item.name }

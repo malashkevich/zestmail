@@ -18,8 +18,9 @@ struct TimeGridView: View {
         static let resizeHeight: CGFloat = 7
     }
 
-    /// Places of the mouse while dragging: a block does not know where the other days are.
-    private static let gridSpace = "calendar.grid", stripSpace = "calendar.strip"
+    /// Places of the mouse while dragging: a block knows neither where the other days are nor how far the hours are
+    /// scrolled.
+    private static let space = "calendar.time"
 
     var body: some View {
         let days = calendar.days
@@ -36,13 +37,29 @@ struct TimeGridView: View {
                         }
                     }
                     .frame(height: Metrics.hourHeight * 24)
-                    .coordinateSpace(.named(Self.gridSpace))
                     .background(alignment: .top) { hourLines }
                     .padding(.vertical, Theme.Space.s)
+                    .background { ScrollViewReporter { mouse.scrollView = $0 } }
                 }
+                // An always-visible scroller would take width from the columns, and they would stop matching the day
+                // titles and the all-day strip above.
+                .scrollIndicators(.never)
                 .onAppear { proxy.scrollTo(firstHour, anchor: .top) }
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
+                    mouse.layout = GridDrag.Layout(hours: $0, gutter: Metrics.gutter, hourHeight: Metrics.hourHeight, inset: Theme.Space.s)
+                }
             }
         }
+        .coordinateSpace(.named(Self.space))
+        .onDisappear { mouse.stop() }
+    }
+
+    private var mouse: GridDrag { calendar.editor.mouse }
+
+    private static func drag(_ item: GridDrag.Item, _ mouse: GridDrag) -> some Gesture {
+        DragGesture(minimumDistance: Metrics.dragDistance, coordinateSpace: .named(space))
+            .onChanged { mouse.update(item, from: $0.startLocation, to: $0.location) }
+            .onEnded { _ in Task { await mouse.end() } }
     }
 
     /// The hour to open at: a little before now, but never so late that the morning is out of sight.
@@ -90,16 +107,17 @@ struct TimeGridView: View {
     }
 
     /// All-day events as bars across the days they cover, packed into as few rows as possible. One that is being
-    /// dragged is already on its new days.
+    /// dragged is already on its new days; one that has left for the hours stays, dimmed, and one that has come from
+    /// there is drawn like a new one.
     private func bars(_ days: [Date], preview: CalendarEditor.Preview?) -> [Bar] {
         guard let origin = days.first else { return [] }
         let cal = calendar.calendar, dragged = calendar.editor.draggedID
         var lanes: [Int] = []
         var bars: [Bar] = []
         var items: [(id: String, occurrence: EventOccurrence?, start: Date, end: Date)] = calendar.occurrences.filter(\.isAllDay).map {
-            if $0.id == dragged, let preview { ($0.id, $0, preview.start, preview.end) } else { ($0.id, $0, $0.start, $0.end) }
+            if $0.id == dragged, let preview, preview.isAllDay { ($0.id, $0, preview.start, preview.end) } else { ($0.id, $0, $0.start, $0.end) }
         }
-        if dragged == nil, let preview, preview.isAllDay { items.append(("new", nil, preview.start, preview.end)) }
+        if let preview, preview.isAllDay, !items.contains(where: { $0.id == dragged }) { items.append(("new", nil, preview.start, preview.end)) }
         items.sort { ($0.start, $1.end) < ($1.start, $0.end) }
         for item in items {
             let from = cal.dateComponents([.day], from: origin, to: item.start).day ?? 0
@@ -135,11 +153,8 @@ struct TimeGridView: View {
                         Group {
                             if let occurrence = bar.occurrence {
                                 EventBlock(calendar: calendar, occurrence: occurrence, place: "all-day", isBar: true)
-                                    .highPriorityGesture(
-                                        DragGesture(minimumDistance: Metrics.dragDistance, coordinateSpace: .named(Self.stripSpace))
-                                            .onChanged { editor.move(occurrence, days: index($0.location.x) - index($0.startLocation.x)) }
-                                            .onEnded { _ in Task { await editor.drop() } },
-                                        including: editor.canEdit(occurrence) ? .all : .subviews)
+                                    .opacity(occurrence.id == editor.draggedID && preview?.isAllDay == false ? 0.4 : 1)
+                                    .highPriorityGesture(Self.drag(.bar(occurrence), mouse), including: editor.canEdit(occurrence) ? .all : .subviews)
                             } else if let preview {
                                 EventGhost(calendar: calendar, preview: preview)
                             }
@@ -148,7 +163,6 @@ struct TimeGridView: View {
                         .offset(x: width * CGFloat(bar.first) + 2, y: CGFloat(bar.lane) * (Metrics.barHeight + Metrics.barGap))
                     }
                 }
-                .coordinateSpace(.named(Self.stripSpace))
             }
             .frame(height: CGFloat(rows) * (Metrics.barHeight + Metrics.barGap))
         }
@@ -214,9 +228,7 @@ struct TimeGridView: View {
                     // The empty part of the day: a double click makes an hour, a drag draws an event.
                     Color.clear
                         .contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: Metrics.dragDistance)
-                            .onChanged { editor.draw(on: day, from: Self.minutes($0.startLocation.y), to: Self.minutes($0.location.y)) }
-                            .onEnded { _ in Task { await editor.drop() } })
+                        .gesture(TimeGridView.drag(.draw(on: day), editor.mouse))
                         .simultaneousGesture(SpatialTapGesture(count: 2).onEnded { editor.newEvent(on: day, minute: Self.minutes($0.location.y)) })
                     ForEach(placed) { item in
                         let slot = width / CGFloat(item.columns)
@@ -239,17 +251,7 @@ struct TimeGridView: View {
                             }
                             .frame(width: max(slot - 2, 8), height: max(height - 2, 14))
                             .highPriorityGesture(
-                                DragGesture(minimumDistance: Metrics.dragDistance, coordinateSpace: .named(TimeGridView.gridSpace))
-                                    .onChanged { value in
-                                        let minutes = Self.minutes(value.translation.height)
-                                        if value.startLocation.y >= bottom - resizeHeight - 2 {
-                                            editor.resize(item.occurrence, on: day, minutes: minutes)
-                                        } else {
-                                            let days = column(at: value.location.x, geometry.size.width) - column(at: value.startLocation.x, geometry.size.width)
-                                            editor.move(item.occurrence, days: days, minutes: minutes)
-                                        }
-                                    }
-                                    .onEnded { _ in Task { await editor.drop() } },
+                                TimeGridView.drag(.block(item.occurrence, on: day, lowerEdge: resizeHeight > 0 ? bottom - resizeHeight - 2 : .infinity), editor.mouse),
                                 including: canEdit ? .all : .subviews)
                             .offset(x: 2 + slot * CGFloat(item.column), y: item.start / 60 * Metrics.hourHeight + 1)
                     }
@@ -267,12 +269,6 @@ struct TimeGridView: View {
         }
 
         private static func minutes(_ y: CGFloat) -> Double { y / Metrics.hourHeight * 60 }
-
-        /// Which of the days on the screen is at this place of the grid.
-        private func column(at x: CGFloat, _ width: CGFloat) -> Int {
-            let index = Int(((x - Metrics.gutter) / max(width, 1)).rounded(.down))
-            return min(max(index, 0), calendar.days.count - 1)
-        }
 
         /// The part of a span that falls on the day, in minutes from its start. nil: none.
         private static func place(_ from: Date, _ to: Date, day: Date, calendar: Calendar) -> (start: Double, length: Double)? {

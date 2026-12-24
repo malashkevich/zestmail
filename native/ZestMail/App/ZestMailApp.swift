@@ -41,8 +41,8 @@ struct ZestMailApp: App {
     }
 }
 
-// Views of their own: a menu item written right in `commands` does not notice when the model changes, and stays as it
-// was at launch, before there was a mailbox.
+// Never disabled: the menu bar looks at the model again only when a menu is opened, and until then a key would do
+// nothing, as at launch, before there was a mailbox. What to do is decided when the key is pressed.
 
 /// One key for both sections: a new thing of the one on the screen.
 private struct NewItemCommand: View {
@@ -58,7 +58,6 @@ private struct NewItemCommand: View {
             }
         }
         .keyboardShortcut("n", modifiers: .command)
-        .disabled(model.session == nil)
     }
 }
 
@@ -72,14 +71,16 @@ private struct SectionCommands: View {
             model.calendar?.refresh()
         }
         .keyboardShortcut("r", modifiers: .command)
-        .disabled(model.session == nil)
         Divider()
-        Button("Mail") { model.section = .mail }
-            .keyboardShortcut("1", modifiers: .command)
-            .disabled(model.session == nil)
-        Button("Calendar") { model.section = .calendar }
-            .keyboardShortcut("2", modifiers: .command)
-            .disabled(model.session == nil)
+        // With Option: ⌘1…⌘9 belong to the mailboxes in the Account menu, and a key must have one owner.
+        Button("Mail") { show(.mail) }
+            .keyboardShortcut("1", modifiers: [.command, .option])
+        Button("Calendar") { show(.calendar) }
+            .keyboardShortcut("2", modifiers: [.command, .option])
+    }
+
+    private func show(_ section: AppModel.Section) {
+        if model.session != nil { model.section = section }
     }
 }
 

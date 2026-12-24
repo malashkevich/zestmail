@@ -85,7 +85,7 @@ final class CalendarModel {
                 guard let self, !Task.isCancelled else { return }
                 let known = self.statuses[account]?.lastWriteFailure?.id
                 self.statuses[account] = status
-                if let failure = status.lastWriteFailure, failure.id != known { self.editor.forgetEdits(of: account) }
+                if let failure = status.lastWriteFailure, failure.id != known { self.editor.forgetEdits(failure.edits) }
             }
         }
         Task { await engine.start() }
@@ -103,6 +103,9 @@ final class CalendarModel {
     }
 
     func engine(of account: AccountID) -> CalendarEngine? { engines[account] }
+
+    /// Edits the servers have refused, as far as the user has not read about it yet.
+    var refusedEdits: Set<UUID> { statuses.values.reduce(into: []) { $0.formUnion($1.lastWriteFailure?.edits ?? []) } }
 
     /// The user has read why an edit was not saved.
     func dismissWriteFailure(of account: AccountID) {

@@ -8,8 +8,8 @@ struct SectionSwitch: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            item(.mail, "Mail", "envelope", key: "⌘1")
-            item(.calendar, "Calendar", "calendar", key: "⌘2")
+            item(.mail, "Mail", "envelope", key: "⌥⌘1")
+            item(.calendar, "Calendar", "calendar", key: "⌥⌘2")
         }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sidebarControl))

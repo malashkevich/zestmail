@@ -111,6 +111,19 @@ final class EventForm: Identifiable {
     @ObservationIgnored private let originalNotes: String
 
     var isNew: Bool { occurrence == nil }
+    /// The event goes to another calendar.
+    var changesCalendar: Bool { occurrence.map { $0.calendar != calendar } ?? false }
+    /// The event repeats, and its series is in the calendar.
+    var isSeries: Bool { original?.series != nil }
+    /// An invitation to one occurrence of someone's series: there is no series here to repeat in another way.
+    var isLoneOccurrence: Bool { occurrence?.isRecurring == true && !isSeries }
+    /// Someone else's event for certain. In a secondary calendar the organizer is the calendar itself, under an address
+    /// only the store knows, so there it finds out.
+    var isSomeoneElses: Bool {
+        guard let original, original.calendar.isPrimary, let organizer = original.organizer else { return isLoneOccurrence }
+        return organizer.email.lowercased() != original.calendar.accountEmail.lowercased() && !original.attendees.contains { $0.isSelf && $0.isOrganizer }
+    }
+    var hadGuests: Bool { original.map { !Self.guests(of: $0).isEmpty } ?? false }
 
     /// A new event.
     /// - Parameter end: the moment it ends; for an all-day event, the start of the day after the last one.
@@ -133,7 +146,8 @@ final class EventForm: Identifiable {
         (start, end) = occurrence.isAllDay ? Self.withHours(occurrence.start, occurrence.end, system) : (occurrence.start, occurrence.end)
         originalTime = occurrence.time
         originalNotes = details.notes.map(EventCard.plainText) ?? ""
-        originalRepeats = EventRepeat(details.recurrence, on: occurrence.time.firstDay)
+        // An occurrence moved on its own may be on a day the rule does not name.
+        originalRepeats = EventRepeat(details.recurrence, on: details.isException ? details.series?.time.firstDay ?? occurrence.time.firstDay : occurrence.time.firstDay)
         hadConference = details.conferenceURL != nil
         title = details.title
         location = details.location ?? ""
@@ -213,10 +227,11 @@ final class EventForm: Identifiable {
 
     /// Which parts of the series this edit can be about.
     var scopes: [RecurrenceScope] {
-        guard changesRepeat, let original, let occurrence else { return RecurrenceScope.allCases }
+        guard let occurrence, isSeries || !occurrence.isRecurring else { return [.this] }
+        guard changesRepeat, let series = original?.series else { return RecurrenceScope.allCases }
         // One occurrence cannot repeat in its own way. The whole series can take the new rule only if it starts on a
         // day the rule names; otherwise the occurrences would jump to the day of the first one.
-        let first = original.time.firstDay, opened = occurrence.time.firstDay
+        let first = series.time.firstDay, opened = occurrence.time.firstDay
         let isAligned = switch repeats {
         case .daily, .weekdays: true
         case .weekly: first.weekday == opened.weekday

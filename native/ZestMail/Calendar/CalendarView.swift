@@ -56,7 +56,12 @@ struct CalendarView: View {
         model.sessions.compactMap { session in
             guard let failure = calendar.statuses[session.accountID]?.lastWriteFailure else { return nil }
             let event = failure.eventTitle.isEmpty ? "the event" : "“\(failure.eventTitle)”"
-            return Notice(id: failure.id.uuidString, text: "Couldn’t \(failure.kind == .delete ? "delete" : "save") \(event): \(failure.message)",
+            let verb = switch failure.kind {
+            case .delete: "delete"
+            case .move: "move"
+            case .create, .update, .undo: "save"
+            }
+            return Notice(id: failure.id.uuidString, text: "Couldn’t \(verb) \(event): \(failure.message)",
                           action: ("Dismiss", { calendar.dismissWriteFailure(of: session.accountID) }))
         }
     }
