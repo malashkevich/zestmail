@@ -15,7 +15,8 @@ private struct Dump: Equatable {
     private static let ownedBy: [String: String] = {
         var tables = ["account": "id = ?1"]
         for table in ["mailbox", "thread", "thread_reference", "message", "retired_remote_id", "sync_state", "pending_action", "outbox",
-                      "draft", "inbox_vip", "inbox_mark", "written_to", "crm_logged", "calendar"] { tables[table] = "account_id = ?1" }
+                      "draft", "inbox_vip", "inbox_mark", "written_to", "crm_logged", "calendar",
+                      "signature", "identity", "contact", "contact_list"] { tables[table] = "account_id = ?1" }
         for table in ["calendar_event", "calendar_write", "calendar_server_state"] {
             tables[table] = "calendar_id IN (SELECT id FROM calendar WHERE account_id = ?1)"
         }
@@ -87,6 +88,8 @@ private func fill(_ box: Box, word: String) async throws -> Filled {
     try await store.setImportance(true, of: ids[0])
     try await store.setCrmRecord("record \(word)", for: "m1@x", account: account)
     try await store.write { db in try Store.rememberWrittenTo([bob], account: account, in: db) }
+    try await store.addSignature(name: "Main", html: word, account: account, isDefault: true)
+    try await store.applyContacts(ContactChanges(upserts: [RemoteContact(id: .init("c1"), name: word, emails: [bob.email])]), in: .saved, isFull: true, account: account)
     try await store.saveCalendars([RemoteCalendar(id: .init("main"), name: "Main", isPrimary: true, canEdit: true)], account: account)
     let start = Date(timeIntervalSince1970: 1000)
     try await store.apply(CalendarChanges(upserts: [RemoteEvent(id: .init("e1"), title: word, time: .timed(start: start, end: start, timeZone: nil))],
@@ -349,7 +352,7 @@ private func makePair(_ kind: ContainerKind, store: Store? = nil) async throws -
         let again = try await store.openAccount(kind: "test", email: "me@example.com")
         #expect(again.rawValue > b.box.account.rawValue)
         #expect(try await store.accounts().fetch().map(\.id) == [b.box.account, again])
-        #expect(try await store.inboxState(of: again).fetch() == InboxState())
+        #expect(try await store.inboxState(of: again).fetch() == InboxState(savedContacts: [bob.email]))  // The contact of the other account.
     }
 
     // MARK: - The list of accounts

@@ -13,6 +13,7 @@ enum Schema {
         migrator.registerMigration("v7-calendar-copies") { db in try db.execute(sql: v7) }
         migrator.registerMigration("v8-invitations") { db in try db.execute(sql: v8) }
         migrator.registerMigration("v9-reminders") { db in try db.execute(sql: v9) }
+        migrator.registerMigration("v11-contacts") { db in try db.execute(sql: v11) }
         return migrator
     }
 
@@ -458,5 +459,65 @@ enum Schema {
     -- EventReminders. NULL: not known. As in v7, the next synchronization reads every calendar again and fills them in.
     ALTER TABLE calendar_event ADD COLUMN reminders_json TEXT;
     UPDATE calendar SET cursor = NULL;
+    """
+
+    // The owner's addresses and signatures (StoreSenders) and the address book (StoreContacts).
+    private static let v11 = """
+    CREATE TABLE signature (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        html TEXT NOT NULL,
+        -- The address (lowercase) whose signature on the server this one came from. NULL: made here.
+        server_key TEXT,
+        -- What the server has now. Differs from html: the user has edited it, and the server no longer changes it.
+        server_html TEXT,
+        -- Deleted here: stays, so that the next synchronization does not bring it back.
+        is_deleted INTEGER NOT NULL DEFAULT 0,
+        UNIQUE (account_id, server_key)
+    );
+
+    CREATE TABLE identity (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        -- The address in lowercase.
+        email_key TEXT NOT NULL,
+        name TEXT,
+        reply_to TEXT,
+        -- account: the address of the account itself, always there. server: set up on the server. local: added here.
+        origin TEXT NOT NULL,
+        is_default INTEGER NOT NULL DEFAULT 0,
+        -- automatic: the signature of the default address. none, chosen (signature_id).
+        signature_mode TEXT NOT NULL DEFAULT 'automatic',
+        signature_id INTEGER REFERENCES signature(id) ON DELETE SET NULL,
+        UNIQUE (account_id, email_key)
+    );
+    CREATE INDEX identity_signature ON identity(signature_id);
+    INSERT INTO identity (account_id, email, email_key, origin, is_default)
+        SELECT id, email, lower(trim(email)), 'account', 1 FROM account;
+
+    CREATE TABLE contact (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        -- saved, other: the lists of the server's address book. local: made here.
+        list TEXT NOT NULL,
+        remote_id TEXT,
+        name TEXT,
+        emails_json TEXT NOT NULL DEFAULT '[]',
+        -- The user's edits of a contact from the server; they win and never leave this Mac. NULL: not edited.
+        own_name TEXT,
+        own_emails_json TEXT,
+        note TEXT NOT NULL DEFAULT '',
+        UNIQUE (account_id, list, remote_id)
+    );
+
+    CREATE TABLE contact_list (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        list TEXT NOT NULL,
+        cursor BLOB,
+        UNIQUE (account_id, list)
+    );
     """
 }

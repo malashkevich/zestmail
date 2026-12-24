@@ -15,12 +15,16 @@ public struct InboxState: Hashable, Sendable {
     public var writtenTo: Set<String>
     /// Importance set by hand.
     public var marks: [MessageID: Bool]
-    /// Addresses the user writes from, except the mailbox address. Learned from Sent.
+    /// Addresses the user writes from, except the mailbox address: the known identities and those learned from Sent.
     public var aliases: Set<String>
+    /// Addresses of the people the user has saved, in lowercase, whichever account their contact belongs to. Not those
+    /// the server has collected by itself.
+    public var savedContacts: Set<String>
 
     public init(mode: Mode = .smart, vips: [String] = [], writtenTo: Set<String> = [], marks: [MessageID: Bool] = [:],
-                aliases: Set<String> = []) {
+                aliases: Set<String> = [], savedContacts: Set<String> = []) {
         self.mode = mode; self.vips = vips; self.writtenTo = writtenTo; self.marks = marks; self.aliases = aliases
+        self.savedContacts = savedContacts
     }
 }
 
@@ -30,6 +34,7 @@ extension Store {
         let regions: [any DatabaseRegionConvertible & Sendable] = [
             Table("account").select(Column("inbox_mode")), Table("inbox_vip"), Table("inbox_mark"), Table("written_to"),
             Table("message").select(Column("remote_id"), Column("rfc_message_id")), Table("message_mailbox"),
+            Table("identity").select(Column("email_key")), Table("contact"),
         ]
         return query(regions: regions) { db in
             var state = InboxState()
@@ -40,6 +45,7 @@ extension Store {
             state.writtenTo = try String.fetchSet(db, sql: "SELECT email FROM written_to WHERE account_id = ?",
                                                   arguments: [account])
             state.aliases = try Self.aliases(of: account, in: db)
+            state.savedContacts = try Self.savedAddresses(in: db)
             let marks = try Row.fetchCursor(db, sql: """
                 SELECT m.id, k.is_important FROM inbox_mark k
                 JOIN message m ON m.account_id = k.account_id AND m.rfc_message_id = k.message_key WHERE k.account_id = ?1
@@ -61,7 +67,8 @@ extension Store {
         }.fetch()
     }
 
-    /// Mail in Sent was written by the user, whatever address it went out from.
+    /// The addresses set up for the account, and those in Sent: mail there was written by the user, whatever address it
+    /// went out from.
     static func aliases(of account: AccountID, in db: Database) throws -> Set<String> {
         let lists = try String.fetchAll(db, sql: """
             SELECT DISTINCT m.from_json FROM mailbox b JOIN message_mailbox mm ON mm.mailbox_id = b.id
@@ -69,6 +76,7 @@ extension Store {
             """, arguments: [account])
         let owner = addressKey(try String.fetchOne(db, sql: "SELECT email FROM account WHERE id = ?", arguments: [account]) ?? "")
         return Set(try lists.flatMap { try DatabaseJSON.decode([EmailAddress].self, from: $0) }.map { addressKey($0.email) })
+            .union(try String.fetchAll(db, sql: "SELECT email_key FROM identity WHERE account_id = ?", arguments: [account]))
             .subtracting(["", owner])
     }
 

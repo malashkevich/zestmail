@@ -18,6 +18,7 @@ extension Store {
                 """, arguments: [kind, email, displayName, backendConfig, Date().databaseMillis])
             guard let id = try AccountID.fetchOne(db, sql: "SELECT id FROM account WHERE kind = ? AND email = ?",
                                                   arguments: [kind, email]) else { throw StoreError.accountNotFound }
+            try Self.ensureAccountIdentity(of: id, email: email, in: db)
             return id
         }
     }
