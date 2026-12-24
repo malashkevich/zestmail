@@ -179,6 +179,7 @@ final class AppModel {
                     sessions.append(try await makeSession(account, backend: backend, isSignedOut: connected == nil))
                     calendar.attach(account.id, backend: connected?.calendar)
                     contacts.attach(account.id, to: connected)
+                    sessions.last?.screening.attach(connected?.filters)
                 } catch {
                     problems.append("Couldn’t open \(account.email). \(ErrorText.describe(error))")
                 }
@@ -190,6 +191,7 @@ final class AppModel {
                     sessions.append(try await makeSession(account, backend: connected.backend))
                     calendar.attach(account.id, backend: connected.calendar)
                     contacts.attach(account.id, to: connected)
+                    sessions.last?.screening.attach(connected.filters)
                 } catch {
                     problems.append("Couldn’t open \(connected.email). \(ErrorText.describe(error))")
                 }
@@ -389,6 +391,7 @@ final class AppModel {
         // Always anew: calendar or contacts access may be what this sign-in was for, and only the new backend has it.
         calendar?.attach(account.id, backend: connected.calendar)
         contacts?.attach(account.id, to: connected)
+        sessions.first { $0.accountID == account.id }?.screening.attach(connected.filters)
         updateSystemEvents()
         isAddingAccount = false
         // The user is in the browser now.

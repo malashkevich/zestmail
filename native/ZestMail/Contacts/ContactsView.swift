@@ -288,6 +288,7 @@ private struct PersonCard: View {
                 let isVIP = model.isVIP(person.emails)
                 Button(isVIP ? "Remove from VIPs" : "Make VIP") { model.setVIP(person.emails, !isVIP) }
                     .buttonStyle(SubtleButtonStyle(height: 30))
+                PersonPolicyMenu(model: model, emails: person.emails)
                 Button("Edit") { contacts.edit(person) }
                     .buttonStyle(SubtleButtonStyle(height: 30))
                 if person.primary.isEdited, person.primary.kind != .local {

@@ -43,6 +43,7 @@ struct SidebarView: View {
                 // With one mailbox there is nothing to switch: its Inbox is an ordinary row.
                 let hasSwitcher = model.sessions.count > 1
                 let roleNodes = sidebar.roleNodes.filter { !hasSwitcher || $0.role != .inbox }
+                if session.screening.policy.isScreening { ScreenerSidebarRow(session: session) }
                 if hasSwitcher {
                     InboxSection(model: model, inbox: sidebar.roleNodes.first { $0.role == .inbox }?.id)
                         .padding(.top, Theme.Space.xs)

@@ -67,8 +67,10 @@ struct MainView: View {
                 CalendarView(model: model, calendar: calendar)
                     .frame(minWidth: Theme.Layout.readerMinWidth, maxWidth: .infinity)
             } else {
-                MessageListView(model: model, session: session)
-                    .frame(width: clamp(listWidth, Theme.Layout.listWidth))
+                Group {
+                    if session.isShowingScreener { ScreenerView(session: session) } else { MessageListView(model: model, session: session) }
+                }
+                .frame(width: clamp(listWidth, Theme.Layout.listWidth))
                 ColumnResizer(width: $listWidth, range: Theme.Layout.listWidth)
                 ReaderView(session: session)
                     .frame(minWidth: Theme.Layout.readerMinWidth, maxWidth: .infinity)
@@ -84,6 +86,7 @@ struct MainView: View {
         }
         .animation(.easeOut(duration: 0.18), value: session.notice)
         .modifier(DeletionAlert(session: session))
+        .modifier(BlockAlert(session: session))
         .overlay(alignment: .bottomLeading) {
             // A message may have been sent from another mailbox's window: it can be taken back from here too.
             VStack(alignment: .leading, spacing: Theme.Space.s) {
