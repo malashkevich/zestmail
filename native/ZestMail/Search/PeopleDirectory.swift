@@ -70,8 +70,9 @@ final class PeopleDirectory {
 
     @concurrent
     private nonisolated static func build(store: Store, account: AccountID, owner: String) async throws -> [MailPerson] {
-        // Contacts are for all mailboxes: a person saved in one is known in the others.
-        let contacts = try await store.contacts().fetch().map { SavedContact(name: $0.name ?? "", emails: $0.emails, isCollected: !$0.isSaved) }
+        // The people of one mailbox are not suggested in another: a server's contacts belong to its mailbox. The ones added by
+        // hand belong to no server and are for all mailboxes.
+        let contacts = try await store.contacts().fetch().filter { $0.accountID == account || $0.kind == .local }.map { SavedContact(name: $0.name ?? "", emails: $0.emails, isCollected: !$0.isSaved) }
         return buildMailPeople(contacts: contacts, correspondents: try await store.correspondents(of: account).fetch(), owner: owner)
     }
 }

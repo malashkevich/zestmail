@@ -262,7 +262,9 @@ extension DebugSupport {
         check("contacts: opens with ⌥⌘3", true)
         await pause()
         if mailbox.contacts != nil {
-            let isThere = await wait(seconds: 10) { contacts.saved.count == 5 && contacts.collected.count == 2 }
+            // The second demo mailbox has one more person of each kind.
+            let more = model.sessions.count > 1 ? 1 : 0
+            let isThere = await wait(seconds: 10) { contacts.saved.count == 5 + more && contacts.collected.count == 2 + more }
             check("contacts: the server's, each person once", isThere, "saved=\(contacts.saved.count) collected=\(contacts.collected.count)")
             if let known = contacts.people.first(where: { $0.name == "Priya Raman" }) { contacts.selection = known.id }
             _ = await wait(seconds: 5) { contacts.person.conversations != nil }

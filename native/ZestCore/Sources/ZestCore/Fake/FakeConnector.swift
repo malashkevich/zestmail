@@ -32,10 +32,11 @@ public actor FakeConnector: BrowserSignInConnector {
         precondition(!datasets.isEmpty, "FakeConnector needs at least one mailbox")
         precondition(Set(datasets.map { $0.owner.email.lowercased() }).count == datasets.count, "Mailbox addresses must differ")
         kind = mode == .labels ? "fake-labels" : "fake-folders"
-        mailboxes = datasets.map {
-            Mailbox(email: $0.owner.email, backend: FakeBackend(mode: mode, dataset: $0, delay: backendDelay),
-                    calendar: .demo(owner: $0.owner, delay: backendDelay),
-                    identities: mode == .labels ? .demo(owner: $0.owner) : nil, contacts: mode == .labels ? .demo() : nil)
+        mailboxes = datasets.enumerated().map { index, dataset in
+            Mailbox(email: dataset.owner.email, backend: FakeBackend(mode: mode, dataset: dataset, delay: backendDelay),
+                    calendar: .demo(owner: dataset.owner, delay: backendDelay),
+                    identities: mode == .labels ? .demo(owner: dataset.owner) : nil,
+                    contacts: mode == .labels ? (index == 0 ? .demo() : .demoPersonal()) : nil)
         }
         self.connected = Set(datasets.prefix(max(0, connected)).map { $0.owner.email.lowercased() })
         self.signInDelay = signInDelay

@@ -92,4 +92,10 @@ public actor FakeContactsBackend: ContactsBackend {
             RemoteContact(id: .init("otherContacts/o2"), name: nil, emails: ["events@bellini.example"]),
         ])
     }
+
+    /// Other people than in `demo()`, for the further mailboxes: what belongs to one mailbox must not show in another.
+    public static func demoPersonal() -> FakeContactsBackend {
+        FakeContactsBackend(saved: [RemoteContact(id: .init("people/c1"), name: "Helen Morgan", emails: ["helen@family.example"])],
+                            other: [RemoteContact(id: .init("otherContacts/o1"), name: nil, emails: ["library@town.example"])])
+    }
 }
