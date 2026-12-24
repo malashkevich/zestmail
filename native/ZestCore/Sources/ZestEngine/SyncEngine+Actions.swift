@@ -17,11 +17,60 @@ extension SyncEngine {
     ///
     /// Throws `EngineError` if the action is impossible for this account; then nothing has changed. A refusal
     /// by the server comes later: the change is undone and the reason appears in `Store.failedActions(of:)`.
-    public func perform(_ intent: MailIntent) async throws {
+    ///
+    /// The result can be given to `undo`. It is empty for marks and for permanent deletion.
+    @discardableResult
+    public func perform(_ intent: MailIntent) async throws -> MailUndo {
         let (action, messages) = try await resolve(intent)
-        try await store.enqueue(action, messages: messages, account: account)
+        let changes = try await store.enqueueUndoable(action, messages: messages, account: account)
+        kickQueue()
+        return MailUndo(changes: changes)
+    }
+
+    /// Puts the messages back where they were before the action: at once in the database, and through the queue on the
+    /// server. An action that has not been sent yet is never sent. Works offline.
+    public func undo(_ undo: MailUndo) async throws {
+        try await store.undo(undo.changes, account: account)
         kickQueue()
     }
+
+    /// Deletes everything in Trash or Junk for good, also the messages that are not in the database. Unlike `perform`, it
+    /// needs the network and returns when the server has finished. Throws if it could not; what had been deleted by then
+    /// stays deleted.
+    /// - Returns: how many messages were deleted.
+    @discardableResult
+    public func emptyMailbox(_ id: MailboxID) async throws -> Int {
+        guard capabilities.deletesPermanently else { throw EngineError.permanentDeletionNotSupported }
+        guard let mailbox = try await store.mailboxes(of: account).fetch().first(where: { $0.id == id }),
+              mailbox.role == .trash || mailbox.role == .junk,
+              let remote = try await store.remoteID(of: id, account: account) else { throw EngineError.invalidTarget }
+        // What the user has just taken out of the mailbox has to leave it on the server first.
+        try await sendPendingActions()
+        var ids: [RemoteMessageID] = [], token: PageToken?
+        repeat {
+            let next = token, limit = Self.emptyingPageSize
+            let page = try await call { [backend] in try await backend.page(of: remote, before: next, limit: limit) }
+            ids += page.headers.map(\.id)
+            token = page.nextToken
+        } while token != nil
+        var deleted = 0
+        for start in stride(from: 0, to: ids.count, by: configuration.actionBatchSize) {
+            let unsent = try await store.remoteIDsWithUnsentActions(account: account)
+            let batch = ids[start..<min(start + configuration.actionBatchSize, ids.count)].filter { !unsent.contains($0) }
+            guard !batch.isEmpty else { continue }
+            try await call { [backend] in try await backend.apply(.deletePermanently(batch)) }
+            note(batch)
+            stateEpoch += 1
+            try await store.forget(batch, account: account)
+            deleted += batch.count
+        }
+        // The rest is only news about what has been done: it comes later if the connection is lost here.
+        try? await syncScope(capabilities.syncScope == .account ? .account : .mailbox(id))
+        try? await refreshMailboxes()
+        return deleted
+    }
+
+    private static let emptyingPageSize = 200
 
     /// Retries an action the server refused.
     public func retryFailedAction(_ id: ActionID) async throws {
@@ -43,8 +92,10 @@ extension SyncEngine {
         }
         func target(_ id: MailboxID) throws -> MailboxItem {
             guard let mailbox = mailboxes.first(where: { $0.id == id }) else { throw EngineError.invalidTarget }
-            // "All Mail" is a computed container, nothing can be put into it.
-            if capabilities.containerKind == .labels, mailbox.role == .all { throw EngineError.invalidTarget }
+            // "All Mail" is a computed container, and only the server puts messages into Sent and Drafts.
+            if capabilities.containerKind == .labels, let role = mailbox.role, [.all, .sent, .drafts].contains(role) {
+                throw EngineError.invalidTarget
+            }
             return mailbox
         }
         switch intent {
@@ -71,6 +122,28 @@ extension SyncEngine {
         case let .removeLabel(ids, id):
             guard capabilities.customLabels else { throw EngineError.labelsNotSupported }
             return (try target(id).role == .flagged ? .setFlagged(false) : .removeLabel(id), ids)
+        case let .changeLabels(ids, add, remove):
+            guard capabilities.customLabels else { throw EngineError.labelsNotSupported }
+            for id in add + remove {
+                guard try target(id).role == nil else { throw EngineError.invalidTarget }
+            }
+            func sorted(_ ids: [MailboxID]) -> [MailboxID] { Set(ids).sorted { $0.rawValue < $1.rawValue } }
+            return (.relabel(add: sorted(add), remove: sorted(remove)), ids)
+        case let .markJunk(ids):
+            guard let junk = mailboxes.first(where: { $0.role == .junk }) else { throw EngineError.noMailbox(.junk) }
+            return (.move(to: junk.id), ids)
+        case let .moveToInbox(ids):
+            guard let inbox = mailboxes.first(where: { $0.role == .inbox }) else { throw EngineError.noMailbox(.inbox) }
+            return (.move(to: inbox.id), ids)
+        case let .deletePermanently(ids):
+            guard capabilities.deletesPermanently else { throw EngineError.permanentDeletionNotSupported }
+            let discarded = Set(mailboxes.filter { $0.role == .trash || $0.role == .junk }.map(\.id))
+            var allowed: [MessageID] = []
+            for id in ids {
+                guard let message = try await store.message(id).fetch(), !discarded.isDisjoint(with: message.mailboxIDs) else { continue }
+                allowed.append(id)
+            }
+            return (.deletePermanently, allowed)
         }
     }
 
@@ -210,6 +283,21 @@ extension SyncEngine {
         case let .move(target): return .move(ids, to: try await remote(target))
         case let .addLabel(label): return .addToMailbox(ids, try await remote(label))
         case let .removeLabel(label): return .removeFromMailbox(ids, try await remote(label))
+        case let .relabel(added, removed):
+            // An undone action can bring back a message to containers that only the server changes. A label deleted in
+            // the meantime is not a reason to refuse the rest.
+            let mailboxes = try await store.mailboxes(of: account).fetch()
+            func modifiable(_ labels: [MailboxID]) async throws -> [RemoteMailboxID] {
+                var found: [RemoteMailboxID] = []
+                for label in labels {
+                    guard let mailbox = mailboxes.first(where: { $0.id == label }) else { continue }
+                    if let role = mailbox.role, [.sent, .drafts, .all, .flagged].contains(role) { continue }
+                    found.append(try await remote(label))
+                }
+                return found
+            }
+            return .relabel(ids, add: try await modifiable(added), remove: try await modifiable(removed))
+        case .deletePermanently: return .deletePermanently(ids)
         }
     }
 
@@ -220,7 +308,7 @@ extension SyncEngine {
             return try await store.mailbox(of: account, role: .archive).fetch()?.id
         case .trash: return try await store.mailbox(of: account, role: .trash).fetch()?.id
         case let .move(target): return target
-        case .setRead, .setFlagged, .addLabel, .removeLabel: return nil
+        case .setRead, .setFlagged, .addLabel, .removeLabel, .relabel, .deletePermanently: return nil
         }
     }
 }

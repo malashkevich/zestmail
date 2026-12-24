@@ -29,7 +29,9 @@ public actor FakeConnector: BrowserSignInConnector {
         precondition(Set(datasets.map { $0.owner.email.lowercased() }).count == datasets.count, "Mailbox addresses must differ")
         kind = mode == .labels ? "fake-labels" : "fake-folders"
         mailboxes = datasets.map {
-            Mailbox(email: $0.owner.email, backend: FakeBackend(mode: mode, dataset: $0, delay: backendDelay),
+            // With labels the demo stands for Gmail, which does not delete permanently.
+            Mailbox(email: $0.owner.email, backend: FakeBackend(mode: mode, dataset: $0, delay: backendDelay,
+                                                                deletesPermanently: mode == .folders),
                     calendar: .demo(owner: $0.owner, delay: backendDelay))
         }
         self.connected = Set(datasets.prefix(max(0, connected)).map { $0.owner.email.lowercased() })

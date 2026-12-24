@@ -166,6 +166,19 @@ private func isServerError(_ status: Int) -> (any Error) -> Bool {
         #expect(mailbox.subjects("Archive") == ["Message 1"] && mailbox.subjects("INBOX") == ["Message 2", "Message 3"])
     }
 
+    @Test(arguments: servers) func deletesPermanently(_ capabilities: [String]) async throws {
+        let mailbox = try await Mailbox(capabilities)
+        #expect(mailbox.backend.capabilities.deletesPermanently)
+        for key in 1...3 { mailbox.imap.add(mail("Old \(key)"), to: "Trash") }
+        let gone = Mutation.deletePermanently([mailbox.id(1, in: "Trash"), mailbox.id(3, in: "Trash")])
+        try await mailbox.backend.apply(gone)
+        // A repeat and messages that are no longer there do nothing
+        try await mailbox.backend.apply(gone)
+        #expect(mailbox.subjects("Trash") == ["Old 2"] && mailbox.subjects("INBOX").count == 3)
+        await #expect(performing: { try await mailbox.backend.apply(.relabel([mailbox.id(1)], add: [.init("Work")], remove: [])) },
+                      throws: isServerError(400))
+    }
+
     /// Without UIDPLUS a plain EXPUNGE would delete what another client has marked.
     @Test func othersMarkedMessagesSurvive() async throws {
         let mailbox = try await Mailbox(FakeImapServer.plain)

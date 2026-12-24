@@ -15,7 +15,9 @@ private let noContent = StubTransport.Reply(status: 204)
         (.archive(ids("a")), #"{"addLabelIds":[],"ids":["a"],"removeLabelIds":["INBOX"]}"#),
         (.move(ids("a"), to: RemoteMailboxID("Label_1")), #"{"addLabelIds":["Label_1"],"ids":["a"],"removeLabelIds":["INBOX","SPAM","TRASH"]}"#),
         (.move(ids("a"), to: RemoteMailboxID("INBOX")), #"{"addLabelIds":["INBOX"],"ids":["a"],"removeLabelIds":["SPAM","TRASH"]}"#),
-        (.move(ids("a"), to: RemoteMailboxID("SPAM")), #"{"addLabelIds":["SPAM"],"ids":["a"],"removeLabelIds":["INBOX"]}"#),
+        (.move(ids("a"), to: RemoteMailboxID("SPAM")), #"{"addLabelIds":["SPAM"],"ids":["a"],"removeLabelIds":["INBOX","TRASH"]}"#),
+        (.relabel(ids("a", "b"), add: [RemoteMailboxID("INBOX"), RemoteMailboxID("Label_1")], remove: [RemoteMailboxID("TRASH")]),
+         #"{"addLabelIds":["INBOX","Label_1"],"ids":["a","b"],"removeLabelIds":["TRASH"]}"#),
         (.addToMailbox(ids("a"), RemoteMailboxID("Label_1")), #"{"addLabelIds":["Label_1"],"ids":["a"],"removeLabelIds":[]}"#),
         (.removeFromMailbox(ids("a"), RemoteMailboxID("Label_1")), #"{"addLabelIds":[],"ids":["a"],"removeLabelIds":["Label_1"]}"#),
     ])
@@ -33,6 +35,17 @@ private let noContent = StubTransport.Reply(status: 204)
         let (backend, transport) = try makeBackend { _ in noContent }
         try await backend.apply(.archive([]))
         try await backend.apply(.trash([]))
+        try await backend.apply(.relabel(ids("a"), add: [], remove: []))
+        #expect(transport.requests.isEmpty)
+    }
+
+    /// The app has only gmail.modify, which cannot delete anything for good.
+    @Test func permanentDeletionIsRefused() async throws {
+        let (backend, transport) = try makeBackend { _ in noContent }
+        #expect(!backend.capabilities.deletesPermanently)
+        await #expect { try await backend.apply(.deletePermanently(ids("a"))) } throws: {
+            if case BackendError.server(400, _) = $0 { true } else { false }
+        }
         #expect(transport.requests.isEmpty)
     }
 

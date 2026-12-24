@@ -19,6 +19,8 @@ public enum FakeOperation: Hashable, Sendable, CaseIterable {
 ///   it through `page` between getting the cursor and calling `changes`.
 /// - Labels: "Flagged" and "All Mail" are computed. A message in Trash or Junk is not visible in them but keeps
 ///   `isFlagged`.
+/// - Labels: a message in Trash is in no other container, but it is still a sent message or a draft, as in Gmail: out of
+///   Trash it is in Sent or Drafts again.
 /// - Labels: `move` out of Trash or Junk removes those too, otherwise the message would stay in Trash.
 /// - `saveDraft` with a replacement returns a new `id` in both modes and the old one disappears (both Gmail and
 ///   IMAP behave this way).
@@ -68,6 +70,8 @@ public actor FakeBackend: MailBackend {
         /// the message is now.
         var message: FakeMessage
         var mailboxes: Set<RemoteMailboxID>
+        /// Labels: Sent or Drafts of a message that is in Trash now.
+        var hidden: Set<RemoteMailboxID> = []
         var rfcMessageID: String
         var references: [String] = []
         var inReplyTo: String?
@@ -118,17 +122,20 @@ public actor FakeBackend: MailBackend {
         }
     }
 
-    public init(mode: ContainerKind, dataset: FakeDataset = .sample(), delay: Duration = .zero) {
+    /// - Parameter deletesPermanently: false makes the backend refuse permanent deletion, as Gmail does.
+    public init(mode: ContainerKind, dataset: FakeDataset = .sample(), delay: Duration = .zero,
+                deletesPermanently: Bool = true) {
         self.mode = mode
         self.delay = delay
         owner = dataset.owner
         switch mode {
         case .labels:
             capabilities = BackendCapabilities(containerKind: .labels, serverThreads: true, syncScope: .account,
-                                               keepsSentCopy: true, customLabels: true)
+                                               keepsSentCopy: true, customLabels: true, deletesPermanently: deletesPermanently)
         case .folders:
             capabilities = BackendCapabilities(containerKind: .folders, serverThreads: false, syncScope: .mailbox,
-                                               keepsSentCopy: false, customLabels: false)
+                                               keepsSentCopy: false, customLabels: false,
+                                               deletesPermanently: deletesPermanently)
         }
         let layout = Self.layout(mode: mode, dataset: dataset)
         mailboxes = layout.mailboxes
@@ -430,6 +437,19 @@ public actor FakeBackend: MailBackend {
                     if role == .flagged { $0.message.isFlagged = false } else { $0.mailboxes.remove(target) }
                 }
             }
+        case let .relabel(ids, added, removed):
+            for target in added + removed { _ = try editableLabel(target) }
+            for id in ids {
+                update(id) { record in
+                    record.mailboxes.subtract(removed)
+                    record.mailboxes.formUnion(added)
+                }
+            }
+        case let .deletePermanently(ids):
+            guard capabilities.deletesPermanently else {
+                throw Self.badRequest("This backend doesn't delete messages permanently")
+            }
+            for id in ids { delete(id) }
         }
     }
 
@@ -455,7 +475,10 @@ public actor FakeBackend: MailBackend {
         let role = mailboxes.first { $0.id == target }?.role
         let leaving = Set([MailboxRole.inbox, .junk, .trash].compactMap(mailboxID(for:)))
         update(id) { record in
-            if role == .trash { record.mailboxes = [] }
+            if role == .trash {
+                record.hidden = record.mailboxes.intersection([MailboxRole.sent, .drafts].compactMap(mailboxID(for:)))
+                record.mailboxes = []
+            }
             if role == .flagged { record.message.isFlagged = true }
             record.mailboxes.subtract(leaving)
             record.mailboxes.insert(target)
@@ -477,6 +500,10 @@ public actor FakeBackend: MailBackend {
     /// Label mode: "Flagged" and "All Mail" are computed from the rest of the state.
     private func normalize(_ record: inout Record) {
         guard mode == .labels else { return }
+        if !record.hidden.isEmpty, let trash = mailboxID(for: .trash), !record.mailboxes.contains(trash) {
+            record.mailboxes.formUnion(record.hidden)
+            record.hidden = []
+        }
         let hidden = [MailboxRole.trash, .junk].compactMap(mailboxID(for:)).contains(where: record.mailboxes.contains)
         func set(_ role: MailboxRole, _ present: Bool) {
             guard let id = mailboxID(for: role) else { return }

@@ -9,12 +9,17 @@ public enum MessageAction: Hashable, Sendable, Codable {
     case move(to: MailboxID)
     case addLabel(MailboxID)
     case removeLabel(MailboxID)
+    /// Exactly these containers are added and removed, whatever their role. Labels only. The ids are sorted, so that the
+    /// same change of different messages is the same action.
+    case relabel(add: [MailboxID], remove: [MailboxID])
+    /// Nothing can follow this action. While it waits, the message is in the database but is not shown anywhere.
+    case deletePermanently
 
     /// Changes the whole position of the message (in folder mode together with the server id).
     package var isLocation: Bool {
         switch self {
         case .archive, .trash, .move: true
-        case .setRead, .setFlagged, .addLabel, .removeLabel: false
+        case .setRead, .setFlagged, .addLabel, .removeLabel, .relabel, .deletePermanently: false
         }
     }
 
@@ -28,7 +33,7 @@ public enum MessageAction: Hashable, Sendable, Codable {
 
     var isLabel: Bool {
         switch self {
-        case .addLabel, .removeLabel: true
+        case .addLabel, .removeLabel, .relabel: true
         default: false
         }
     }
@@ -78,6 +83,12 @@ struct ActionRules: Sendable {
         case let .removeLabel(target):
             if target == roles[.flagged] { state.isFlagged = false } else { state.mailboxes.remove(target) }
             normalize(&state)
+        case let .relabel(added, removed):
+            state.mailboxes.subtract(removed)
+            state.mailboxes.formUnion(added)
+            normalize(&state)
+        case .deletePermanently:
+            state.mailboxes = []
         }
         return state
     }
@@ -92,8 +103,33 @@ struct ActionRules: Sendable {
         case .archive: roles[.archive]
         case .trash: roles[.trash]
         case let .move(target): target
-        case .setRead, .setFlagged, .addLabel, .removeLabel: nil
+        case .setRead, .setFlagged, .addLabel, .removeLabel, .relabel, .deletePermanently: nil
         }
+    }
+
+    /// Containers that follow from the other ones and from the flag.
+    private var computed: Set<MailboxID> {
+        kind == .labels ? Set([MailboxRole.all, .flagged].compactMap { roles[$0] }) : []
+    }
+
+    /// The action that takes back what an earlier one did to the containers: `before` and `after` are the message then,
+    /// `current` is the message now. Later changes of other containers stay. nil: there is nothing to take back.
+    func inverse(before: Set<MailboxID>, after: Set<MailboxID>, current: Set<MailboxID>) -> MessageAction? {
+        guard before != after else { return nil }
+        if kind == .folders {
+            guard before != current, let folder = before.first else { return nil }
+            return folder == roles[.trash] ? .trash : .move(to: folder)
+        }
+        let add = before.subtracting(after).subtracting(current).subtracting(computed)
+        if let trash = roles[.trash], add.contains(trash) { return .trash }
+        var remove = after.subtracting(before).intersection(current)
+        // Inbox, Junk and Trash exclude each other.
+        let places = Set([MailboxRole.inbox, .junk, .trash].compactMap { roles[$0] })
+        if !add.isDisjoint(with: places) { remove.formUnion(current.intersection(places)) }
+        remove.subtract(computed)
+        guard !add.isEmpty || !remove.isEmpty else { return nil }
+        let sorted = { (ids: Set<MailboxID>) in ids.sorted { $0.rawValue < $1.rawValue } }
+        return .relabel(add: sorted(add), remove: sorted(remove))
     }
 
     private func place(_ state: inout MessageState, in target: MailboxID) {
@@ -127,6 +163,7 @@ struct ActionRules: Sendable {
     ///   touched.
     /// - Returns which of `queued` stay (by index) and whether `new` has to be added.
     func collapse(_ queued: [MessageAction], adding new: MessageAction, base: MessageState) -> (keep: [Int], addNew: Bool) {
+        if new == .deletePermanently { return ([], true) }
         var items = queued.enumerated().map { (index: $0.offset, action: $0.element) }
 
         // 1. The new action makes earlier ones pointless.
@@ -142,6 +179,8 @@ struct ActionRules: Sendable {
             items = Array(items[..<start]) + tail
         case .trash:
             items.removeAll { $0.action.isLocation || $0.action.isLabel }
+        case .relabel, .deletePermanently:
+            break
         case .archive, .move:
             items.removeAll { $0.action.isLocation && (kind == .folders || $0.action == .archive) }
         }

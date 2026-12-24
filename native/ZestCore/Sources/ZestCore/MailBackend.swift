@@ -30,7 +30,9 @@ public protocol MailBackend: Sendable {
     /// A user action. Idempotent: a repeat after a dropped connection does not break the state. Messages no
     /// longer on the server are silently skipped. `archive`: labels remove Inbox; folders move to the folder
     /// with the archive role. `trash`: move to Trash (labels: only Trash remains). `move`: folders relocate;
-    /// labels add the container and remove Inbox.
+    /// labels add the container and remove Inbox. `relabel`: exactly these containers are added and removed, whatever
+    /// their role; empty lists do nothing. `deletePermanently`: the messages are gone from the server for good,
+    /// whatever container they are in.
     func apply(_ mutation: Mutation) async throws
 
     /// Sends a finished message. Returns the `id` of the sent message on the server.
@@ -111,13 +113,18 @@ public struct BackendCapabilities: Sendable, Equatable {
     /// `findSent` returning nil proves that the message was not sent. false: a message can be accepted and leave
     /// nothing to find, so after an unknown outcome the engine never sends it again by itself.
     public var confirmsUnsent: Bool
+    /// The server can delete messages for good, bypassing or emptying Trash. false: `Mutation.deletePermanently` is
+    /// refused, and the server empties Trash and Junk in its own time.
+    public var deletesPermanently: Bool
 
     /// - Parameter confirmsUnsent: nil means the same as `keepsSentCopy`.
     public init(containerKind: ContainerKind, serverThreads: Bool, syncScope: SyncScopeKind,
-                keepsSentCopy: Bool, customLabels: Bool, confirmsUnsent: Bool? = nil) {
+                keepsSentCopy: Bool, customLabels: Bool, confirmsUnsent: Bool? = nil,
+                deletesPermanently: Bool = false) {
         self.containerKind = containerKind; self.serverThreads = serverThreads
         self.syncScope = syncScope; self.keepsSentCopy = keepsSentCopy; self.customLabels = customLabels
         self.confirmsUnsent = confirmsUnsent ?? keepsSentCopy
+        self.deletesPermanently = deletesPermanently
     }
 }
 
@@ -153,6 +160,10 @@ public enum Mutation: Sendable, Equatable {
     /// Only with `customLabels`.
     case addToMailbox([RemoteMessageID], RemoteMailboxID)
     case removeFromMailbox([RemoteMessageID], RemoteMailboxID)
+    /// Several labels at once, in one step. Only with `customLabels`.
+    case relabel([RemoteMessageID], add: [RemoteMailboxID], remove: [RemoteMailboxID])
+    /// Only with `deletesPermanently`. Cannot be undone.
+    case deletePermanently([RemoteMessageID])
 }
 
 /// A structured server search query; the backend translates it into its own syntax.

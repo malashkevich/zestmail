@@ -59,8 +59,8 @@ private extension Harness {
 
         let idA = try await a.row("Message 1").id, idB = try await b.row("Message 1").id
         #expect(idA != idB)
-        async let actA: Void = a.engine.perform(.setFlagged([idA], true))
-        async let actB: Void = b.engine.perform(.archive([idB]))
+        async let actA = a.engine.perform(.setFlagged([idA], true))
+        async let actB = b.engine.perform(.archive([idB]))
         async let sendA: Void = a.send("From A")
         async let sendB: Void = b.send("From B")
         async let newA = a.backend.deliver(subject: "New in A", date: Date())

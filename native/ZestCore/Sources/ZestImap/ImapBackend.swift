@@ -22,7 +22,7 @@ public final class ImapBackend: MailBackend {
         capabilities = BackendCapabilities(containerKind: .folders, serverThreads: false, syncScope: .mailbox,
                                            keepsSentCopy: credentials.settings.isGmail, customLabels: false,
                                            // Even Gmail can hide its Sent folder from IMAP
-                                           confirmsUnsent: false)
+                                           confirmsUnsent: false, deletesPermanently: true)
     }
 
     // MARK: - Folders

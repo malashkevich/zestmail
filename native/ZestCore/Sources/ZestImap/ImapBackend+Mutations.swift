@@ -16,8 +16,10 @@ extension ImapBackend {
                 guard let folder = try await self.folder(target.rawValue, work) else { throw BackendError.notFound }
                 return try await self.ready(folder, work)
             }
-        case .addToMailbox, .removeFromMailbox:
+        case .addToMailbox, .removeFromMailbox, .relabel:
             throw BackendError.server(status: 400, message: "IMAP folders don’t support labels")
+        case .deletePermanently(let ids):
+            try await forEachFolder(of: ids, includingMarked: true) { _, uids, work in try await self.remove(uids, work) }
         }
     }
 

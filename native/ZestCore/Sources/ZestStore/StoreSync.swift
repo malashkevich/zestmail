@@ -363,14 +363,15 @@ extension Store {
         let limit = date.databaseMillis
         let hasWork = try await read { db in
             try Bool.fetchOne(db, sql: """
-                SELECT EXISTS(SELECT 1 FROM message WHERE detached_at < ?1 AND account_id = ?3)
+                SELECT EXISTS(SELECT 1 FROM message WHERE detached_at < ?1 AND remote_id IS NULL AND account_id = ?3)
                     OR EXISTS(SELECT 1 FROM message WHERE unresolved_at < ?1 AND account_id = ?3)
                     OR EXISTS(SELECT 1 FROM retired_remote_id WHERE retired_at < ?2 AND account_id = ?3)
                 """, arguments: [limit, limit - MailTransaction.twinWindow, account]) ?? false
         }
         guard hasWork else { return }
         try await mailWrite(account) { mail in
-            for record in try mail.records(where: "detached_at < ? AND account_id = ?", [limit, account]) {
+            // One that still has its server id waits for `deletePermanently`.
+            for record in try mail.records(where: "detached_at < ? AND remote_id IS NULL AND account_id = ?", [limit, account]) {
                 try mail.delete(record)
             }
             for record in try mail.records(where: "unresolved_at < ? AND account_id = ?", [limit, account]) {

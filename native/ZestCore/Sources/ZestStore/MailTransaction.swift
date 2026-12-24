@@ -134,6 +134,58 @@ struct MailTransaction {
         }
     }
 
+    /// The message is to be deleted for good: it is not shown anywhere and nothing else can be done to it.
+    func isCondemned(_ id: MessageID) throws -> Bool {
+        try actions(of: id).contains { $0.action == .deletePermanently }
+    }
+
+    /// Applies the action and queues it.
+    /// - Returns: whether something was added to the queue, and how the message moved (nil: it did not).
+    mutating func enqueue(_ action: MessageAction, on id: MessageID) throws -> (hasWork: Bool, change: MessageChange?) {
+        guard let record = try self.record(id), !record.isDetached else { return (false, nil) }
+        let existing = try actions(of: id)
+        let queued = existing.filter { !$0.mayHaveRun }
+        let sent = existing.filter(\.mayHaveRun)
+        let server = try serverState(of: id) ?? record.state
+        let base = rules.replay(sent.map(\.action), over: server)
+        let (keep, addNew) = rules.collapse(queued.map(\.action), adding: action, base: base)
+
+        try saveServerState(server, of: id)
+        for (index, item) in queued.enumerated() where !keep.contains(index) {
+            try db.execute(sql: "DELETE FROM pending_action WHERE id = ?", arguments: [item.id])
+        }
+        if addNew {
+            // A mark whose sending failed is replaced by a new one of the same kind in any case: whether or not the
+            // server performed it, the last one sets the outcome.
+            for item in sent where item.state == .queued && action.supersedesFlag(item.action) {
+                try db.execute(sql: "DELETE FROM pending_action WHERE id = ?", arguments: [item.id])
+            }
+            try db.execute(sql: """
+                INSERT INTO pending_action (account_id, message_id, mutation_json, created_at) VALUES (?, ?, ?, ?)
+                """, arguments: [account, id, try DatabaseJSON.encode(action), now])
+        }
+        if action == .deletePermanently {
+            // Unlike in `detach`, the server id stays: the action needs it.
+            try db.execute(sql: "UPDATE message SET detached_at = ? WHERE id = ?", arguments: [now, id])
+            try hide(record)
+            return (addNew, nil)
+        }
+        try recompute(record)
+        guard action.isLocation || action.isLabel, let after = try self.record(id)?.state.mailboxes,
+              after != record.state.mailboxes else { return (addNew, nil) }
+        return (addNew, MessageChange(id: id, before: record.state.mailboxes, after: after))
+    }
+
+    /// The server refused to delete the message: it is shown again.
+    mutating func revealed(_ record: Record) throws -> Record {
+        guard record.isDetached, record.remoteID != nil, try !isCondemned(record.id) else { return record }
+        try db.execute(sql: "UPDATE message SET detached_at = NULL WHERE id = ?", arguments: [record.id])
+        if let thread = record.threadID { touchedThreads.insert(thread) }
+        var record = record
+        record.isDetached = false
+        return record
+    }
+
     /// nil means the message has no unfinished actions, and the visible state is the server state.
     func serverState(of id: MessageID) throws -> MessageState? {
         try String.fetchOne(db.cachedStatement(sql: "SELECT state_json FROM server_state WHERE message_id = ?"),
@@ -255,12 +307,13 @@ struct MailTransaction {
             existing = try adoptable(for: header, mailboxes: server.mailboxes)
             if var record = existing {
                 if let old = record.remoteID { try retire(old) }
+                let isCondemned = try self.isCondemned(record.id)
                 try db.execute(sql: """
-                    UPDATE message SET remote_id = ?, detached_at = NULL, unresolved_at = NULL, twin_of = NULL WHERE id = ?
-                    """, arguments: [remoteID, record.id])
+                    UPDATE message SET remote_id = ?, detached_at = ?, unresolved_at = NULL, twin_of = NULL WHERE id = ?
+                    """, arguments: [remoteID, isCondemned ? now : nil, record.id])
                 if record.isDetached, let thread = record.threadID { touchedThreads.insert(thread) }
                 record.remoteID = remoteID
-                record.isDetached = false
+                record.isDetached = isCondemned
                 existing = record
             }
         }
@@ -389,6 +442,8 @@ struct MailTransaction {
         if try actions(of: record.id).contains(where: { $0.action.isLocation && $0.mayHaveRun }) {
             // Most likely this is our own move: wait for the new id from the target folder.
             try markUnresolved(record.id)
+        } else if try isCondemned(record.id) {
+            try delete(record)
         } else if let twin = try twin(of: record) {
             try merge(twin, into: record)
         } else {
@@ -404,6 +459,10 @@ struct MailTransaction {
     mutating func detach(_ record: Record) throws {
         try db.execute(sql: "UPDATE message SET remote_id = NULL, unresolved_at = NULL, detached_at = ? WHERE id = ?",
                        arguments: [now, record.id])
+        try hide(record)
+    }
+
+    private mutating func hide(_ record: Record) throws {
         try db.execute(sql: "DELETE FROM message_mailbox WHERE message_id = ?", arguments: [record.id])
         touchedMailboxes.formUnion(record.state.mailboxes)
         if let thread = record.threadID { touchedThreads.insert(thread) }
@@ -436,7 +495,10 @@ struct MailTransaction {
         guard let rfc = header.rfcMessageID else { return nil }
         let candidates = try records(where: "account_id = ? AND rfc_message_id = ?", [account, rfc])
         // First, what we moved into this very folder.
-        for record in candidates where !record.isDetached {
+        // A condemned row is detached too, but it stands only for its own message: any other one with the same
+        // Message-ID is a copy that must not be deleted with it.
+        let condemned = Set(try candidates.filter { try $0.isDetached && isCondemned($0.id) }.map(\.id))
+        for record in candidates where !record.isDetached || condemned.contains(record.id) {
             let server = try serverState(of: record.id)?.mailboxes ?? record.state.mailboxes
             guard record.remoteID == nil || server.isDisjoint(with: mailboxes) else { continue }
             // Until the action has been sent, such a message in the folder is someone else's copy, not our
@@ -446,7 +508,7 @@ struct MailTransaction {
             }
             if movedHere { return record }
         }
-        return candidates.filter(\.isDetached).max { $0.id.rawValue < $1.id.rawValue }
+        return candidates.filter { $0.isDetached && !condemned.contains($0.id) }.max { $0.id.rawValue < $1.id.rawValue }
     }
 
     private func twin(of record: Record) throws -> Record? {
@@ -567,7 +629,7 @@ struct MailTransaction {
         var unreadDelta: [MailboxID: Int] = [:], totalDelta: [MailboxID: Int] = [:]
         let rows = try Row.fetchAll(db, sql: """
             SELECT s.message_id, s.state_json, m.is_read FROM server_state s JOIN message m ON m.id = s.message_id
-            WHERE m.account_id = ? AND m.detached_at IS NULL
+            WHERE m.account_id = ? AND (m.detached_at IS NULL OR m.remote_id IS NOT NULL)
             """, arguments: [account])
         for row in rows {
             let server = acknowledged(try DatabaseJSON.decode(MessageState.self, from: row["state_json"]),

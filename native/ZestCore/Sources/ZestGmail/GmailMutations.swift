@@ -33,6 +33,14 @@ extension GmailBackend {
             }
         case .removeFromMailbox(let ids, let source):
             try await modify(ids, remove: [try Self.modifiableLabel(source)])
+        case .relabel(let ids, let added, let removed):
+            let add = try added.map(Self.modifiableLabel), remove = try removed.map(Self.modifiableLabel)
+            guard !add.isEmpty || !remove.isEmpty else { return }
+            try await modify(ids, add: add, remove: remove)
+        case .deletePermanently:
+            // messages.delete and batchDelete need full access to the mailbox (https://mail.google.com/). The app asks
+            // only for gmail.modify, which does not allow deletion that bypasses Trash.
+            throw Self.unsupported("Gmail doesn't let this app delete messages permanently")
         }
     }
 
@@ -41,7 +49,7 @@ extension GmailBackend {
         case "TRASH":
             try await trash(ids)
         case "SPAM":
-            try await modify(ids, add: ["SPAM"], remove: ["INBOX"])
+            try await modify(ids, add: ["SPAM"], remove: ["INBOX", "TRASH"])
         default:
             // Remove SPAM and TRASH so that a move OUT of Trash or Junk really gets the message out; other
             // messages don't have these labels, and removing them changes nothing.

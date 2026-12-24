@@ -48,6 +48,23 @@ public enum MailIntent: Sendable, Equatable {
     /// Only with `capabilities.customLabels`.
     case addLabel([MessageID], MailboxID)
     case removeLabel([MessageID], MailboxID)
+    /// Several of the user's labels at once. Only with `capabilities.customLabels`.
+    case changeLabels([MessageID], add: [MailboxID], remove: [MailboxID])
+    /// To the Junk folder. An account without one cannot do this.
+    case markJunk([MessageID])
+    /// To Inbox from anywhere: out of Trash, "not junk".
+    case moveToInbox([MessageID])
+    /// Only with `capabilities.deletesPermanently`, only from Trash and Junk; messages elsewhere are left alone. Cannot be
+    /// undone.
+    case deletePermanently([MessageID])
+}
+
+/// What `SyncEngine.undo` needs to take an action back. Lives in memory only.
+public struct MailUndo: Sendable, Equatable {
+    let changes: [MessageChange]
+    /// The action moved nothing and changed no labels.
+    public var isEmpty: Bool { changes.isEmpty }
+    public var messages: [MessageID] { changes.map(\.id) }
 }
 
 /// The state of the connection to the server. Lives in memory: starts from `idle` after launch.
@@ -77,6 +94,7 @@ public enum EngineError: Error, Sendable, Equatable {
     /// The account has no container with this role (for example, an archive folder), the action is unavailable.
     case noMailbox(MailboxRole)
     case labelsNotSupported
+    case permanentDeletionNotSupported
     /// The container cannot be a target: it does not exist or is computed ("All Mail").
     case invalidTarget
     /// The message is no longer on the server.
@@ -97,6 +115,7 @@ extension EngineError: LocalizedError {
         switch self {
         case let .noMailbox(role): "This account has no \(role.rawValue) mailbox."
         case .labelsNotSupported: "This account doesn’t support labels."
+        case .permanentDeletionNotSupported: "This account doesn’t support deleting messages permanently."
         case .invalidTarget: "Messages can’t be placed in this mailbox."
         case .messageUnavailable: "This message is no longer on the server."
         case .unreadableMessage: "This message is damaged and can’t be displayed."
