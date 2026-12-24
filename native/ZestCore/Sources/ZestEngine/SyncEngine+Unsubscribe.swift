@@ -12,9 +12,29 @@ extension SyncEngine {
     /// Nothing happens for a list whose only way is a page: open it in the browser and call `markUnsubscribed` once the
     /// user says they are done.
     ///
-    /// Returns how it was done; nil: there is only a page.
+    /// Returns how it was done; nil: there is only a page. A failure is remembered too, see `MailSubscription.failure`.
     @discardableResult
     public func unsubscribe(from message: MessageID) async throws -> UnsubscribeWay? {
+        do {
+            return try await leave(message)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // The request goes to the sender’s server: its troubles are not those of the mail server.
+            let reason = error is OneClickRequest.Failure || error is URLError ? error.localizedDescription : Failure.describe(error)
+            try? await store.saveUnsubscribeFailure(reason, listOf: message, account: account)
+            throw error
+        }
+    }
+
+    /// What the message offers, for a message that may not be downloaded yet: its body is loaded first, because whether the
+    /// link can be trusted takes the whole header. nil: it offers nothing usable after all.
+    public func unsubscribeOffer(of message: MessageID) async throws -> UnsubscribeOffer? {
+        try await loadBody(message)
+        return try await store.unsubscribe(of: message).fetch()?.offer
+    }
+
+    private func leave(_ message: MessageID) async throws -> UnsubscribeWay? {
         let method = try await offer(of: message).method
         switch method {
         case let .oneClick(url, _):

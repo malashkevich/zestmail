@@ -11,6 +11,9 @@ public struct EngineConfiguration: Sendable {
     /// For how many of the newest Inbox messages the body is loaded in advance. 0 means none.
     public var prefetchCount = 15
     public var prefetchConcurrency = 1
+    /// The pause between portions of `fetchListHeaders`, so that looking for mailing lists in old mail does not use up the
+    /// requests the server allows.
+    public var listHeaderPause: Duration = .seconds(10)
     /// The desired size of a `changes` batch; the backend may return more or less.
     public var changesLimit = 100
     /// How many pages per container to reread when the cursor is stale.

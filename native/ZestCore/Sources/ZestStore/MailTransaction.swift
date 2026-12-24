@@ -320,6 +320,7 @@ struct MailTransaction {
         guard var record = existing else { return try insert(header, state: server, source: source) }
 
         try updateMetadata(header, of: record)
+        if let list = header.list { try Store.saveListHeaders(list, message: record.id, account: account, db) }
         record.date = header.date.databaseMillis
         if let known = try serverState(of: record.id) {
             try receiveServerState(server, insteadOf: known, of: record.id)
@@ -354,6 +355,7 @@ struct MailTransaction {
             ])
         let id = MessageID(rawValue: db.lastInsertedRowID)
         for mailbox in state.mailboxes { try insertMembership(id, mailbox, date: date, isRead: state.isRead) }
+        if let list = header.list { try Store.saveListHeaders(list, message: id, account: account, db) }
         try index.insert(id, subject: header.subject, addresses: header.from + header.to + header.cc, preview: header.preview,
                          body: "")
         touchedMailboxes.formUnion(state.mailboxes)

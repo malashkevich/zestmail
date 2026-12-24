@@ -32,10 +32,11 @@ package struct BodyContent: Sendable {
     /// The text of the iCalendar part.
     package var calendar: String?
     package var unsubscribe: UnsubscribeOffer?
+    package var list: ListHeaders?
     package init(html: String?, text: String?, searchText: String, preview: String, parts: [Part], calendar: String? = nil,
-                 unsubscribe: UnsubscribeOffer? = nil) {
+                 unsubscribe: UnsubscribeOffer? = nil, list: ListHeaders? = nil) {
         self.html = html; self.text = text; self.searchText = searchText; self.preview = preview; self.parts = parts
-        self.calendar = calendar; self.unsubscribe = unsubscribe
+        self.calendar = calendar; self.unsubscribe = unsubscribe; self.list = list
     }
 }
 
@@ -59,7 +60,7 @@ extension Store {
             }
             let partPaths = paths, normalize = normalizeText
             try await write { db in
-                try Self.insertBody(db, content: content, message: message, directory: directory, rawPath: rawPath,
+                try Self.insertBody(db, content: content, message: message, account: account, directory: directory, rawPath: rawPath,
                                     partPaths: partPaths, index: FullTextIndex(db: db, normalize: normalize))
             }
         } catch {
@@ -68,7 +69,7 @@ extension Store {
         }
     }
 
-    private static func insertBody(_ db: Database, content: BodyContent?, message: MessageID, directory: String,
+    private static func insertBody(_ db: Database, content: BodyContent?, message: MessageID, account: AccountID, directory: String,
                                    rawPath: String, partPaths: [String], index: FullTextIndex) throws {
         let state: BodyState = content == nil ? .failed : .loaded
         try db.execute(sql: "UPDATE message SET body_state = ? WHERE id = ?", arguments: [state.rawValue, message])
@@ -83,6 +84,7 @@ extension Store {
         try insertInvitation(content?.calendar, message: message, db)
         try insertUnsubscribeOffer(content?.unsubscribe, message: message, db)
         guard let content else { return }
+        if let list = content.list { try saveListHeaders(list, message: message, account: account, db) }
         for (part, path) in zip(content.parts, partPaths) {
             try db.execute(sql: """
                 INSERT INTO attachment (message_id, part_id, filename, mime, size, content_id, is_inline, path)

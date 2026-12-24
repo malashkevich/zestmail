@@ -45,9 +45,12 @@ extension Store {
         }
     }
 
+    /// The note about these addresses, if there was one, becomes the note of the contact, see `setNote(_:aboutPerson:)`.
     @discardableResult
     public func addContact(name: String?, emails: [String], note: String = "", account: AccountID) async throws -> ContactID {
         try await write { db in
+            let earlier = try Self.takeNote(about: emails, db)
+            let note = note.isEmpty || note == earlier ? earlier : [note, earlier].filter { !$0.isEmpty }.joined(separator: "\n\n")
             try db.execute(sql: "INSERT INTO contact (account_id, list, name, emails_json, note) VALUES (?, 'local', ?, ?, ?)",
                            arguments: [account, Self.nonEmpty(name), try DatabaseJSON.encode(Self.clean(emails)), note])
             return ContactID(rawValue: db.lastInsertedRowID)
@@ -81,35 +84,6 @@ extension Store {
     /// Only a contact made on this Mac can be deleted: there is no access to change the server's address book.
     public func removeContact(_ id: ContactID) async throws {
         try await write { db in try db.execute(sql: "DELETE FROM contact WHERE id = ? AND list = 'local'", arguments: [id]) }
-    }
-
-    /// The latest conversations with a person in all accounts, newest first, one message of each. Trash, Junk and drafts
-    /// don't count.
-    public func conversations(with emails: [String], limit: Int = 10) -> StoreQuery<[PersonConversation]> {
-        let keys = Set(emails.map(Self.addressKey)).subtracting([""])
-        return query { db in
-            guard !keys.isEmpty else { return [] }
-            // LIKE only narrows the rows down: an address can be a part of a longer one.
-            let patterns = keys.sorted().map { "%\"\($0.replacing("\\", with: "\\\\").replacing("%", with: "\\%").replacing("_", with: "\\_"))\"%" }
-            let match = patterns.map { _ in "(m.from_json || m.to_json || m.cc_json) LIKE ? ESCAPE '\\'" }.joined(separator: " OR ")
-            let rows = try Row.fetchCursor(db, sql: """
-                SELECT m.account_id AS person_account, m.cc_json, \(MessageRow.columns)
-                FROM message m LEFT JOIN thread t ON t.id = m.thread_id
-                WHERE m.detached_at IS NULL AND m.is_draft = 0 AND (\(match))
-                  AND m.id NOT IN (SELECT mm.message_id FROM mailbox b JOIN message_mailbox mm ON mm.mailbox_id = b.id
-                                   WHERE b.role IN ('trash', 'junk'))
-                ORDER BY m.date DESC, m.id DESC
-                """, arguments: StatementArguments(patterns))
-            var found: [PersonConversation] = [], threads: Set<ThreadID> = []
-            while found.count < limit, let row = try rows.next() {
-                let message = try MessageRow(row: row)
-                let people = try message.from + message.to + DatabaseJSON.decode([EmailAddress].self, from: row["cc_json"])
-                guard people.contains(where: { keys.contains(Self.addressKey($0.email)) }) else { continue }
-                if let thread = message.threadID, !threads.insert(thread).inserted { continue }
-                found.append(PersonConversation(accountID: row["person_account"], row: message))
-            }
-            return found
-        }
     }
 
     // MARK: - For the engine
