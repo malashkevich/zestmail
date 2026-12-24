@@ -179,7 +179,10 @@ extension DebugSupport {
 
     private static func readingMailto(model: AppModel, session: MailSession) async {
         guard let url = URL(string: "mailto:ann@example.com,bob@example.com?cc=carol@example.com&subject=Spring%20plans&body=Hello%0D%0A%0D%0ASee%20you") else { return }
-        let signature = try? await session.store.addSignature(name: "Debug", html: "<p>Best,</p><p>Debug</p>", account: session.accountID, isDefault: true)
+        let signature = try? await session.store.addSignature(name: "Debug", html: "<p>Best,</p><p>Debug</p>", account: session.accountID)
+        // The address may already have a signature from the server.
+        let sender = (try? await session.store.senders(of: session.accountID).fetch())?.defaultIdentity
+        if let sender, let signature { try? await session.store.setSignature(.chosen(signature), of: sender.id) }
         // The way macOS hands a link over.
         NSApp.delegate?.application?(NSApp, open: [url])
         let isOpen = await wait(seconds: 5) { !session.composers.debugControllers.isEmpty }
@@ -189,6 +192,7 @@ extension DebugSupport {
         let content = (try? await session.store.draft(controller.model.id).fetch())?.content
         check("mailto: filled in", content?.to.map(\.email) == ["ann@example.com", "bob@example.com"] && content?.cc.map(\.email) == ["carol@example.com"]
               && content?.subject == "Spring plans" && content?.html.contains("See you") == true && content?.html.contains("Best,") == true, content?.html ?? "-")
+        if let sender { try? await session.store.setSignature(sender.signature, of: sender.id) }
         if let signature { try? await session.store.removeSignature(signature) }
         await controller.model.discard()
         _ = await wait(seconds: 3) { session.composers.isEmpty }

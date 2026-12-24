@@ -36,6 +36,7 @@ enum DebugSupport {
         if arguments.contains("-debug-mail-actions") { Task { await mailActionsScenario(model: model) } }
         if arguments.contains("-debug-reading") { Task { await readingScenario(model: model) } }
         if arguments.contains("-debug-identities") { Task { await identitiesScenario(model: model) } }
+        if arguments.contains("-debug-people") { Task { await peopleScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
     }
