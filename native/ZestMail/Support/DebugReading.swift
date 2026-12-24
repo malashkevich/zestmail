@@ -179,7 +179,10 @@ extension DebugSupport {
 
     private static func readingMailto(model: AppModel, session: MailSession) async {
         guard let url = URL(string: "mailto:ann@example.com,bob@example.com?cc=carol@example.com&subject=Spring%20plans&body=Hello%0D%0A%0D%0ASee%20you") else { return }
-        let signature = try? await session.store.addSignature(name: "Debug", html: "<p>Best,</p><p>Debug</p>", account: session.accountID, isDefault: true)
+        // The default address of the demo may have a signature from the server already: `isDefault` would leave that one in place.
+        let identity = (try? await session.store.senders(of: session.accountID).fetch())?.defaultIdentity
+        let signature = try? await session.store.addSignature(name: "Debug", html: "<p>Best,</p><p>Debug</p>", account: session.accountID)
+        if let identity, let signature { try? await session.store.setSignature(.chosen(signature), of: identity.id) }
         // The way macOS hands a link over.
         NSApp.delegate?.application?(NSApp, open: [url])
         let isOpen = await wait(seconds: 5) { !session.composers.debugControllers.isEmpty }
@@ -187,11 +190,31 @@ extension DebugSupport {
         await moment()
         snapshotWindows(named: "mailto")
         let content = (try? await session.store.draft(controller.model.id).fetch())?.content
+        let html = content?.html ?? ""
+        let text = html.range(of: "See you"), signed = html.range(of: "Best,")
         check("mailto: filled in", content?.to.map(\.email) == ["ann@example.com", "bob@example.com"] && content?.cc.map(\.email) == ["carol@example.com"]
-              && content?.subject == "Spring plans" && content?.html.contains("See you") == true && content?.html.contains("Best,") == true, content?.html ?? "-")
-        if let signature { try? await session.store.removeSignature(signature) }
+              && content?.subject == "Spring plans" && text != nil, html)
+        check("mailto: the signature of the default address is under the text", signature != nil && content?.signatureID == signature
+              && text.flatMap { text in signed.map { text.upperBound <= $0.lowerBound } } == true, html)
         await controller.model.discard()
         _ = await wait(seconds: 3) { session.composers.isEmpty }
+
+        // Without a text it starts like any other message.
+        if let bare = URL(string: "mailto:ann@example.com") { NSApp.delegate?.application?(NSApp, open: [bare]) }
+        _ = await wait(seconds: 5) { !session.composers.debugControllers.isEmpty }
+        if let controller = session.composers.debugControllers.first {
+            await moment()
+            let link = (try? await session.store.draft(controller.model.id).fetch())?.content
+            let plain = try? await session.engine.createDraft(signed: true)
+            let usual = if let plain { (try? await session.store.draft(plain).fetch())?.content } else { DraftContent?.none }
+            check("mailto: without a text, signed as a new message", link?.to.map(\.email) == ["ann@example.com"] && link?.signatureID == signature
+                  && usual != nil && link?.html == usual?.html, link?.html ?? "-")
+            if let plain { try? await session.engine.discardDraft(plain) }
+            await controller.model.discard()
+            _ = await wait(seconds: 3) { session.composers.isEmpty }
+        } else { check("mailto: without a text", false) }
+        if let identity { try? await session.store.setSignature(identity.signature, of: identity.id) }
+        if let signature { try? await session.store.removeSignature(signature) }
 
         model.settingsPane = .general
         let handler = model.mailHandler
