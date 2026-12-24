@@ -107,6 +107,23 @@ import ZestStore
         }
     }
 
+    /// A move out of a label's list takes the label off; the plain one only files the message under one more.
+    @Test(arguments: modes) func moveOutOfALabel(mode: ContainerKind) async throws {
+        let h = try await harness(mode)
+        let work = try await h.mailbox(named: "Work").id, inbox = try await h.mailbox(.inbox).id
+        try await h.engine.open(work)
+        let id = try await h.known("Filed"), before = try await places(h, id)
+        let undo = try await h.engine.perform(.move([id], to: inbox, from: work))
+        #expect(try await places(h, id).contains(inbox))
+        #expect(try await !places(h, id).contains(work))
+        try await settle(h)
+        #expect(try await h.isOnServer("Filed", in: .inbox))
+        #expect(try await !places(h, id).contains(work))
+        try await h.engine.undo(undo)
+        try await settle(h)
+        #expect(try await places(h, id) == before)
+    }
+
     // MARK: - Undo
 
     enum Kind: CaseIterable { case archive, trash, junk, move, restore, notJunk, labels }

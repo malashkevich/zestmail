@@ -107,10 +107,14 @@ extension SyncEngine {
         case let .trash(ids):
             try require(.trash)
             return (.trash, ids)
-        case let .move(ids, id):
+        case let .move(ids, id, source):
             let mailbox = try target(id)
             if mailbox.role == .trash { return (.trash, ids) }
             if capabilities.containerKind == .labels, mailbox.role == .flagged { return (.setFlagged(true), ids) }
+            if capabilities.customLabels, mailbox.role != .junk, let source, source != id, try target(source).role == nil {
+                let places = mailboxes.filter { [.inbox, .junk, .trash].contains($0.role) && $0.id != id }.map(\.id)
+                return (.relabel(add: [id], remove: (places + [source]).sorted { $0.rawValue < $1.rawValue }), ids)
+            }
             return (.move(to: id), ids)
         case let .addLabel(ids, id):
             guard capabilities.customLabels else { throw EngineError.labelsNotSupported }

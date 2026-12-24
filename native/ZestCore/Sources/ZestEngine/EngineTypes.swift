@@ -44,7 +44,9 @@ public enum MailIntent: Sendable, Equatable {
     case setFlagged([MessageID], Bool)
     case archive([MessageID])
     case trash([MessageID])
-    case move([MessageID], to: MailboxID)
+    /// `from` matters with labels: the user's label the messages are taken from is removed. Without it a move from the list
+    /// of a label only adds another one. Folders do not need it.
+    case move([MessageID], to: MailboxID, from: MailboxID? = nil)
     /// Only with `capabilities.customLabels`.
     case addLabel([MessageID], MailboxID)
     case removeLabel([MessageID], MailboxID)
