@@ -111,13 +111,15 @@ public struct BackendCapabilities: Sendable, Equatable {
     /// `findSent` returning nil proves that the message was not sent. false: a message can be accepted and leave
     /// nothing to find, so after an unknown outcome the engine never sends it again by itself.
     public var confirmsUnsent: Bool
+    /// `search` checks the names of attachments. false: only the messages whose bodies are on this Mac can be found by them.
+    public var searchesFilenames: Bool
 
     /// - Parameter confirmsUnsent: nil means the same as `keepsSentCopy`.
     public init(containerKind: ContainerKind, serverThreads: Bool, syncScope: SyncScopeKind,
-                keepsSentCopy: Bool, customLabels: Bool, confirmsUnsent: Bool? = nil) {
+                keepsSentCopy: Bool, customLabels: Bool, confirmsUnsent: Bool? = nil, searchesFilenames: Bool = false) {
         self.containerKind = containerKind; self.serverThreads = serverThreads
         self.syncScope = syncScope; self.keepsSentCopy = keepsSentCopy; self.customLabels = customLabels
-        self.confirmsUnsent = confirmsUnsent ?? keepsSentCopy
+        self.confirmsUnsent = confirmsUnsent ?? keepsSentCopy; self.searchesFilenames = searchesFilenames
     }
 }
 
@@ -166,10 +168,22 @@ public struct RemoteQuery: Sendable, Equatable {
     /// Every word must occur somewhere in the message; phrases are in double quotes.
     public var text: String
     public var participant: Participant?
-    /// nil means the whole account without Trash and Junk.
+    /// nil means the whole account without Trash and Junk, unless `mailboxes` names some.
     public var mailbox: RemoteMailboxID?
-    public init(text: String, participant: Participant? = nil, mailbox: RemoteMailboxID? = nil) {
-        self.text = text; self.participant = participant; self.mailbox = mailbox
+    /// A backend leaves out what its server cannot check: the result may be wider than the query, not narrower.
+    public var conditions: [SearchCondition]
+    /// The message must be in each of them. Unlike `mailbox`, that is a condition: with it alone, everything there is found.
+    public var mailboxes: [RemoteMailboxID]
+    public var excludedMailboxes: [RemoteMailboxID]
+    public init(text: String, participant: Participant? = nil, mailbox: RemoteMailboxID? = nil, conditions: [SearchCondition] = [],
+                mailboxes: [RemoteMailboxID] = [], excludedMailboxes: [RemoteMailboxID] = []) {
+        self.text = text; self.participant = participant; self.mailbox = mailbox; self.conditions = conditions
+        self.mailboxes = mailboxes; self.excludedMailboxes = excludedMailboxes
+    }
+
+    /// Where to look: `mailbox` and `mailboxes` together, without repetitions.
+    public var places: [RemoteMailboxID] {
+        ([mailbox].compactMap { $0 } + mailboxes).reduce(into: []) { if !$0.contains($1) { $0.append($1) } }
     }
 }
 

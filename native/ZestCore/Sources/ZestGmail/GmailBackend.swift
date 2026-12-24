@@ -45,7 +45,7 @@ public final class GmailBackend: MailBackend {
 
     public var capabilities: BackendCapabilities {
         BackendCapabilities(containerKind: .labels, serverThreads: true, syncScope: .account,
-                            keepsSentCopy: true, customLabels: true)
+                            keepsSentCopy: true, customLabels: true, searchesFilenames: true)
     }
 
     // MARK: - Containers
@@ -74,7 +74,7 @@ public final class GmailBackend: MailBackend {
     /// The Gmail quota is about 300 headers per minute, so pages larger than 100–200 messages will cause
     /// waiting; 50 is a reasonable size.
     public func page(of mailbox: RemoteMailboxID, before token: PageToken?, limit: Int) async throws -> HeaderPage {
-        let list = try await list(in: mailbox, matching: nil, before: token, limit: limit)
+        let list = try await list(in: [mailbox], matching: nil, before: token, limit: limit)
         // The order is as messages.list returned it (newest first)
         return HeaderPage(headers: try await fetchHeaders(list.ids), nextToken: list.nextToken)
     }
@@ -91,14 +91,14 @@ public final class GmailBackend: MailBackend {
     }
 
     /// messages.list: only ids. The part shared by `page` and `search`.
-    func list(in mailbox: RemoteMailboxID?, matching text: String?, before token: PageToken?,
+    func list(in mailboxes: [RemoteMailboxID], matching text: String?, before token: PageToken?,
               limit: Int) async throws -> SearchPage {
         var query: [(String, String)] = [("maxResults", String(min(max(limit, 1), 500)))]
         if let text { query.append(("q", text)) }
-        if let label = mailbox?.rawValue, label != GmailLabels.allMail {
-            query.append(("labelIds", label))
-            if label == "TRASH" || label == "SPAM" { query.append(("includeSpamTrash", "true")) }
-        }
+        // Several labels: messages that have all of them
+        let labels = mailboxes.map(\.rawValue).filter { $0 != GmailLabels.allMail }
+        query += labels.map { ("labelIds", $0) }
+        if labels.contains(where: { $0 == "TRASH" || $0 == "SPAM" }) { query.append(("includeSpamTrash", "true")) }
         if let token { query.append(("pageToken", token.rawValue)) }
 
         let list: GmailMessageList = try await get("messages", query: query, cost: GmailCost.messagesList, interactive: true)

@@ -44,7 +44,7 @@ public final class Store: Sendable {
     public static func open(directory: URL, textNormalizer: @escaping TextNormalizer = defaultTextNormalizer) throws -> Store {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let pool = try DatabasePool(path: directory.appending(path: "mail.sqlite").path(percentEncoded: false),
-                                    configuration: configuration())
+                                    configuration: configuration(textNormalizer))
         return try Store(writer: pool, filesDirectory: directory.appending(path: "files", directoryHint: .isDirectory),
                          ownsFilesDirectory: false, textNormalizer: textNormalizer)
     }
@@ -53,7 +53,7 @@ public final class Store: Sendable {
     public static func inMemory(textNormalizer: @escaping TextNormalizer = defaultTextNormalizer) throws -> Store {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "zest-store-\(UUID().uuidString)", directoryHint: .isDirectory)
-        return try Store(writer: DatabaseQueue(configuration: configuration()), filesDirectory: directory,
+        return try Store(writer: DatabaseQueue(configuration: configuration(textNormalizer)), filesDirectory: directory,
                          ownsFilesDirectory: true, textNormalizer: textNormalizer)
     }
 
@@ -74,8 +74,9 @@ public final class Store: Sendable {
         if ownsFilesDirectory { try? FileManager.default.removeItem(at: filesDirectory) }
     }
 
-    private static func configuration() -> Configuration {
+    private static func configuration(_ normalizer: @escaping TextNormalizer) -> Configuration {
         var configuration = Configuration()
+        configuration.prepareDatabase { db in db.add(function: TextMatch.function(normalizer)) }
         configuration.foreignKeysEnabled = true
         configuration.label = "ZestStore"
         // A database reopened right after closing may run into the WAL checkpoint.

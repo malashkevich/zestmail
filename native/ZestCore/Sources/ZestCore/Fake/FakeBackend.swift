@@ -125,7 +125,7 @@ public actor FakeBackend: MailBackend {
         switch mode {
         case .labels:
             capabilities = BackendCapabilities(containerKind: .labels, serverThreads: true, syncScope: .account,
-                                               keepsSentCopy: true, customLabels: true)
+                                               keepsSentCopy: true, customLabels: true, searchesFilenames: true)
         case .folders:
             capabilities = BackendCapabilities(containerKind: .folders, serverThreads: false, syncScope: .mailbox,
                                                keepsSentCopy: false, customLabels: false)
@@ -211,18 +211,15 @@ public actor FakeBackend: MailBackend {
     /// empty text matches every message. Addresses are matched approximately, as servers do.
     public func search(_ query: RemoteQuery, page: PageToken?) async throws -> SearchPage {
         try await perform(.search) {
-            if let mailbox = query.mailbox, !mailboxes.contains(where: { $0.id == mailbox }) {
-                throw BackendError.notFound
-            }
+            let places = query.places
+            guard places.allSatisfy({ place in mailboxes.contains { $0.id == place } }) else { throw BackendError.notFound }
             let words = query.text.split { $0.isWhitespace || "\"“”«»".contains($0) }
             let hidden = Set(mailboxes.filter { $0.role == .trash || $0.role == .junk }.map(\.id))
             let found = try headerPage(before: page, limit: searchPageSize) { record in
-                if let mailbox = query.mailbox {
-                    guard record.mailboxes.contains(mailbox) else { return false }
-                } else if !record.mailboxes.isDisjoint(with: hidden) {
-                    return false
-                }
+                guard record.mailboxes.isSuperset(of: places), record.mailboxes.isDisjoint(with: query.excludedMailboxes),
+                      !places.isEmpty || record.mailboxes.isDisjoint(with: hidden) else { return false }
                 let message = record.message
+                guard query.conditions.allSatisfy({ satisfies($0, message) }) else { return false }
                 if let person = query.participant {
                     let people = switch person.role {
                     case .with: [message.from] + message.to + message.cc
@@ -239,6 +236,41 @@ public actor FakeBackend: MailBackend {
             }
             return SearchPage(ids: found.headers.map(\.id), nextToken: found.nextToken)
         }
+    }
+
+    /// Substrings, as servers match. Dates are coarse in "folders" mode, as in IMAP: whole days with one to spare.
+    private func satisfies(_ condition: SearchCondition, _ message: FakeMessage) -> Bool {
+        func contains(_ text: String, _ part: String) -> Bool { text.range(of: part, options: .caseInsensitive) != nil }
+        let holds: Bool
+        switch condition.test {
+        case let .person(names, role):
+            let people = switch role {
+            case .with: [message.from] + message.to + message.cc
+            case .from: [message.from]
+            case .to: message.to
+            case .cc: message.cc
+            }
+            holds = names.contains { name in people.contains { contains($0.name ?? "", name) || contains($0.email, name) } }
+        case .subject(let text): holds = contains(message.subject, text)
+        case .text(let text): holds = contains(message.subject, text) || contains(message.text, text)
+        case .filename(let text):
+            guard capabilities.searchesFilenames else { return true }
+            holds = message.attachments.contains { contains($0.filename, text) }
+        case .hasAttachment: holds = !message.attachments.isEmpty
+        case .isUnread: holds = !message.isRead
+        case .isFlagged: holds = message.isFlagged
+        case let .date(from, until):
+            guard mode == .folders else {
+                holds = from.map { message.date >= $0 } != false && until.map { message.date < $0 } != false
+                break
+            }
+            let slack: TimeInterval = 86400
+            if condition.isNegated {
+                return from.map { message.date < $0 + slack } == true || until.map { message.date >= $0 - slack } == true
+            }
+            holds = from.map { message.date >= $0 - slack } != false && until.map { message.date < $0 + slack } != false
+        }
+        return holds != condition.isNegated
     }
 
     public func fetchHeaders(_ ids: [RemoteMessageID]) async throws -> [RemoteHeader] {

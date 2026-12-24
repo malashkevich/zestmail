@@ -396,6 +396,17 @@ final class FakeImapServer: @unchecked Sendable {
         return { message in tests.allSatisfy { $0(message) } }
     }
 
+    /// "1-Feb-2026", in the server's time zone: here, GMT.
+    private static func day(_ text: String) -> Date { date(text, "d-MMM-yyyy") ?? .distantFuture }
+    private static func sent(_ text: String) -> Date? { date(text, "EEE, dd MMM yyyy HH:mm:ss Z") }
+    private static func date(_ text: String, _ format: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .gmt
+        formatter.dateFormat = format
+        return formatter.date(from: text)
+    }
+
     private static func one(_ tokens: inout ArraySlice<Token>, _ last: Int) -> (Message) -> Bool {
         guard let token = tokens.popFirst() else { return { _ in true } }
         if let list = token.list { var inner = list[...]; return condition(&inner, last: last) }
@@ -410,6 +421,11 @@ final class FakeImapServer: @unchecked Sendable {
         case "SEEN": return flag("\\Seen", true)
         case "UNSEEN": return flag("\\Seen", false)
         case "FLAGGED": return flag("\\Flagged", true)
+        case "UNFLAGGED": return flag("\\Flagged", false)
+        case "SINCE": let day = Self.day(tokens.removeFirst().text); return { $0.received >= day }
+        case "BEFORE": let day = Self.day(tokens.removeFirst().text); return { $0.received < day }
+        case "SENTBEFORE": let day = Self.day(tokens.removeFirst().text); return { MimePart($0.raw).value("date").flatMap(Self.sent).map { $0 < day } ?? false }
+        case "SUBJECT": return header(["subject"], tokens.removeFirst().text)
         case "ANSWERED": return flag("\\Answered", true)
         case "DELETED": return flag("\\Deleted", true)
         case "UNDELETED": return flag("\\Deleted", false)

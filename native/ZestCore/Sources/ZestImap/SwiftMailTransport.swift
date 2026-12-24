@@ -352,14 +352,21 @@ private func criteria(_ query: ImapSearch) -> SearchCriteria {
     case .all: .all
     case .undeleted: .undeleted
     case .deleted: .deleted
+    case .seen: .seen
     case .unseen: .unseen
     case .flagged: .flagged
+    case .unflagged: .unflagged
     case .answered: .answered
     case .text(let text): .text(text)
+    case .subject(let text): .subject(text)
     case .from(let text): .from(text)
     case .to(let text): .to(text)
     case .cc(let text): .cc(text)
     case .header(let name, let value): .header(name, value)
+    case .since(let date): .since(date)
+    case .before(let date): .before(date)
+    case .sentBefore(let date): .sentBefore(date)
+    case .not(let part): .not(criteria(part))
     case .and(let parts): .and(parts.map(criteria))
     case .or(let a, let b): .or(criteria(a), criteria(b))
     }
