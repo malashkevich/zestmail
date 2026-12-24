@@ -80,7 +80,11 @@ extension SyncEngine {
         try await refuseForeign(id)
         guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
         switch draft.state {
-        case .editing: break
+        case .editing:
+            // One that waits for its time is an ordinary draft again. First it is opened: a closed draft that nothing
+            // needs any more can be dropped at any moment, the server has the same one.
+            try await store.setDraftOpen(id, true)
+            if try await store.unscheduleDraft(id) { try await restoreArchived(with: id) }
         case .failed where draft.mayHaveBeenSent: break
         case .queued, .failed:
             guard try await store.cancelOutgoing(id) else { throw EngineError.messageIsBeingSent }
@@ -185,7 +189,7 @@ extension SyncEngine {
         return try await archivingConversation(of: id) { try await self.enqueue(id, undoDelay: undoDelay) }
     }
 
-    private func archivingConversation(of id: DraftID, _ send: () async throws -> Date) async throws -> Date {
+    func archivingConversation(of id: DraftID, _ send: () async throws -> Date) async throws -> Date {
         try await refuseForeign(id)
         guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
         let messages = try await store.inboxMessages(answeredBy: draft.content, account: account)
@@ -211,19 +215,29 @@ extension SyncEngine {
         if let inbox = try await store.mailbox(of: account, role: .inbox).fetch() { try await perform(.move(messages, to: inbox.id)) }
     }
 
-    private func enqueue(_ id: DraftID, undoDelay: Duration?) async throws -> Date {
-        try await refuseForeign(id)
-        guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
+    func checkBeforeSending(_ draft: DraftItem) throws {
         guard !draft.content.recipients.isEmpty else { throw EngineError.noRecipients }
         if let wrong = draft.content.recipients.first(where: { !$0.isValid }) { throw EngineError.invalidAddress(wrong.email) }
         guard draft.attachments.reduce(0, { $0 + $1.size }) <= Self.maxAttachmentsSize else {
             throw EngineError.attachmentsTooLarge(limit: Self.maxAttachmentsSize)
         }
+    }
+
+    /// Its time has come. Does nothing if the user has taken it back by now.
+    func sendScheduled(_ id: DraftID) async throws { _ = try await enqueue(id, undoDelay: .zero, isScheduled: true) }
+
+    private func enqueue(_ id: DraftID, undoDelay: Duration?, isScheduled: Bool = false) async throws -> Date {
+        try await refuseForeign(id)
+        guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
+        try checkBeforeSending(draft)
         let (rfc822, messageID) = try await compose(draft)
         let file = try await store.outgoingFile(for: id)
         try rfc822.write(to: file.url, options: .atomic)
         let sendAfter = Date().addingTimeInterval((undoDelay ?? configuration.undoSendDelay) / .seconds(1))
-        try await store.enqueueDraft(id, rfc822Path: file.path, rfcMessageID: messageID, sendAfter: sendAfter)
+        let remindAt = draft.content.reminder?.due(sentAt: configuration.now().addingTimeInterval(sendAfter.timeIntervalSinceNow))
+        try await store.addReminder(rfcMessageID: messageID, draft: id, due: remindAt, now: configuration.now(), account: account)
+        try await store.enqueueDraft(id, rfc822Path: file.path, rfcMessageID: messageID, sendAfter: sendAfter, isScheduled: isScheduled)
+        if remindAt != nil { await armScheduleTimer(checked: configuration.now()) }
         // The user is waiting: don't sit out the pause left from earlier failures.
         draftsPausedUntil = nil
         await scheduleDrafts()
@@ -444,7 +458,9 @@ extension SyncEngine {
             return false
         }
         do {
-            _ = try await call { [backend] in try await backend.send(rfc822, replyingTo: item.thread) }
+            let sent = try await call { [backend] in try await backend.send(rfc822, replyingTo: item.thread) }
+            let account = self.account
+            try? await record { try await $0.messageSent(item.rfcMessageID, as: sent, account: account) }
         } catch let error as NotSentError {
             if item.attempt >= configuration.maxSendAttempts {
                 try await record { try await $0.failOutgoing(item.draftID, message: error.message) }

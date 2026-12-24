@@ -15,7 +15,8 @@ struct AppPreferencesTests {
             #expect(AppPreferences(from: defaults) == AppPreferences())
             let changed = AppPreferences(appearance: .dark, mailNotifications: false, importantNotificationsOnly: true, dockBadge: false,
                                          showsRemoteImages: true, markAsRead: .manually, afterRemoval: .nothing, listDensity: .compact,
-                                         undoSendDelay: 30, replyKey: .everyone, signsReplies: false)
+                                         undoSendDelay: 30, replyKey: .everyone, signsReplies: false, morningHour: 10,
+                                         weekendDay: 1, reminderDays: 7, lateSendLimit: 0)
             changed.save(to: defaults)
             #expect(AppPreferences(from: defaults) == changed)
         }
@@ -23,7 +24,7 @@ struct AppPreferencesTests {
 
     @Test func whatCannotBeReadGetsItsDefault() throws {
         try withDefaults { defaults in
-            defaults.set(Data(#"{"appearance":"sepia","undoSendDelay":7,"dockBadge":"no","markAsRead":"manually","unknown":1}"#.utf8),
+            defaults.set(Data(#"{"appearance":"sepia","undoSendDelay":7,"dockBadge":"no","markAsRead":"manually","morningHour":25,"lateSendLimit":3,"unknown":1}"#.utf8),
                          forKey: AppPreferences.key)
             #expect(AppPreferences(from: defaults) == AppPreferences(markAsRead: .manually))
             defaults.set(Data("nonsense".utf8), forKey: AppPreferences.key)

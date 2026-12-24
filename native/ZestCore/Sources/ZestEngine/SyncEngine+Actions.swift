@@ -24,13 +24,22 @@ extension SyncEngine {
         let (action, messages) = try await resolve(intent)
         let changes = try await store.enqueueUndoable(action, messages: messages, account: account)
         kickQueue()
-        return MailUndo(changes: changes)
+        var undo = MailUndo(changes: changes)
+        if intent.putsAway(inbox: try await store.mailbox(of: account, role: .inbox).fetch()?.id) {
+            // The user has dealt with a conversation that had come back to the top.
+            undo.removed = try await store.removeSchedule(of: messages, kinds: [.snooze, .reminder], account: account, onlyReturned: true)
+        }
+        return undo
     }
 
     /// Puts the messages back where they were before the action: at once in the database, and through the queue on the
     /// server. An action that has not been sent yet is never sent. Works offline.
     public func undo(_ undo: MailUndo) async throws {
         try await store.undo(undo.changes, account: account)
+        if !undo.added.isEmpty || !undo.removed.isEmpty {
+            try await store.restoreSchedule(removing: undo.added, inserting: undo.removed, account: account)
+            kickSchedule()
+        }
         kickQueue()
     }
 

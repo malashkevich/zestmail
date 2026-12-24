@@ -112,6 +112,21 @@ extension Store {
         }
     }
 
+    /// The server gave these containers other ids: the local ones stay. The cursors are spoiled on purpose, because the
+    /// messages have other ids too and only a rebuild finds that out.
+    package func mailboxesRenamed(_ ids: [RemoteMailboxID: RemoteMailboxID], account: AccountID) async throws {
+        try await write { db in
+            for (old, new) in ids {
+                try db.execute(sql: "UPDATE OR IGNORE mailbox SET remote_id = ? WHERE account_id = ? AND remote_id = ?",
+                               arguments: [new.rawValue, account, old.rawValue])
+                try db.execute(sql: """
+                    UPDATE sync_state SET cursor = ? WHERE account_id = ?
+                      AND mailbox_id = (SELECT id FROM mailbox WHERE account_id = ?2 AND remote_id = ?3)
+                    """, arguments: [Data("renamed".utf8), account, new.rawValue])
+            }
+        }
+    }
+
     /// A map from server container ids to local ones.
     package func mailboxMap(of account: AccountID) async throws -> [RemoteMailboxID: MailboxID] {
         try await read { db in

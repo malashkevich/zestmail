@@ -25,7 +25,7 @@ extension SyncEngine {
     func runCycle() async throws {
         broadcaster.update { $0.isSyncing = true }
         defer { broadcaster.update { $0.isSyncing = false } }
-        let started = tick(), startedDate = Date()
+        let started = tick(), startedDate = Date(), scheduleDate = configuration.now()
         // Outgoing messages don't wait for the synchronization to finish.
         kickDrafts()
 
@@ -45,6 +45,8 @@ extension SyncEngine {
         try await settle(before: started) { _ in true }
         try await store.purgeLost(before: startedDate, account: account)
         noteSuccess()
+        syncedAsOf = scheduleDate
+        kickSchedule()
         kickQueue()
         schedulePrefetch()
     }
@@ -185,6 +187,8 @@ extension SyncEngine {
         // New message ids that actions were waiting for may have appeared.
         kickQueue()
         if changed {
+            // Somebody may have replied to a snoozed conversation.
+            kickSchedule()
             requestMailboxRefresh()
             schedulePrefetch()
         }

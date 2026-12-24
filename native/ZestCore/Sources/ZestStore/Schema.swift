@@ -15,6 +15,7 @@ enum Schema {
         migrator.registerMigration("v9-reminders") { db in try db.execute(sql: v9) }
         migrator.registerMigration("v11-contacts") { db in try db.execute(sql: v11) }
         migrator.registerMigration("v12-unsubscribe") { db in try db.execute(sql: v12) }
+        migrator.registerMigration("v13-scheduler") { db in try db.execute(sql: v13) }
         return migrator
     }
 
@@ -544,5 +545,30 @@ enum Schema {
         at INTEGER NOT NULL,
         UNIQUE (account_id, list_key)
     );
+    """
+
+    private static let v13 = """
+    -- What has to happen at a certain time, see StoreSchedule.
+    CREATE TABLE scheduled_item (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        -- snooze, reminder, send
+        kind TEXT NOT NULL,
+        -- waiting, late (a message that asks before it is sent), returned (at the top of the inbox)
+        state TEXT NOT NULL,
+        due_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        -- A message of the conversation. NULL: not in the database now; it is found again by the ids below.
+        message_id INTEGER REFERENCES message(id) ON DELETE SET NULL,
+        remote_id TEXT,
+        rfc_message_id TEXT,
+        draft_id INTEGER UNIQUE REFERENCES draft(id) ON DELETE CASCADE,
+        returned_at INTEGER,
+        reason TEXT,
+        is_seen INTEGER NOT NULL DEFAULT 0,
+        problem TEXT
+    );
+    CREATE INDEX scheduled_item_due ON scheduled_item(account_id, state, due_at);
+    CREATE INDEX scheduled_item_message ON scheduled_item(message_id);
     """
 }

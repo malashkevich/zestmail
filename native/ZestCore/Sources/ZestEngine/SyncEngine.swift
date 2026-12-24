@@ -28,7 +28,7 @@ public actor SyncEngine {
 
     // Coalescing of identical requests.
     enum FlightKey: Hashable {
-        case cycle, mailboxes, queue, drafts
+        case cycle, mailboxes, queue, drafts, schedule
         case scope(StoredScope)
         case open(MailboxID), more(MailboxID)
     }
@@ -76,6 +76,13 @@ public actor SyncEngine {
     /// Previous ids of the drafts written in this launch.
     var replacedDrafts: Set<RemoteMessageID> = []
 
+    // Snoozed conversations, reminders, scheduled messages, see SyncEngine+Schedule.
+    nonisolated let returnedBroadcaster = ReturnedBroadcaster()
+    var scheduleTimer: Task<Void, Never>?
+    /// All mail that had arrived by this moment is in the database.
+    var syncedAsOf: Date?
+    var lateSendLimit: TimeInterval?
+
     // Bodies, see SyncEngine+Bodies.
     var bodyLoads: [MessageID: BodyLoad] = [:]
     var userLoads = 0
@@ -92,6 +99,7 @@ public actor SyncEngine {
         self.backend = backend
         self.configuration = configuration
         capabilities = backend.capabilities
+        lateSendLimit = configuration.lateSendLimit
         try await store.prepare(account, capabilities: backend.capabilities)
         // There are no compose windows yet: drafts of the previous launch are closed.
         try await store.closeAllDrafts(account: account)
@@ -113,6 +121,8 @@ public actor SyncEngine {
             for await event in events { await self?.handle(event) }
         }
         background { try await $0.refresh() }
+        // Without waiting for the network: a conversation that is overdue is already on this Mac.
+        kickSchedule()
     }
 
     /// Stops all background work and waits for it to finish: after returning, the engine does not touch the
@@ -123,6 +133,7 @@ public actor SyncEngine {
         retryTask?.cancel(); retryTask = nil
         countsTask?.cancel(); countsTask = nil
         draftsTimer?.cancel(); draftsTimer = nil
+        scheduleTimer?.cancel(); scheduleTimer = nil
         prefetchTask?.cancel(); prefetchQueue = []
         let loads = bodyLoads.values.map(\.task)
         for task in loads { task.cancel() }
@@ -149,6 +160,8 @@ public actor SyncEngine {
         consecutiveFailures = 0
         draftsPausedUntil = nil
         retryTask?.cancel(); retryTask = nil
+        // The Mac may have been asleep.
+        kickSchedule()
         guard isRunning, status.connection != .authenticationRequired else { return }
         background { try await $0.refresh() }
     }
