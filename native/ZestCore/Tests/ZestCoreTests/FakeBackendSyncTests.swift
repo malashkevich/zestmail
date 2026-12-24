@@ -548,6 +548,9 @@ struct FakeFailureTests {
         case .search: _ = try await f.backend.search(RemoteQuery(text: "a"), page: nil)
         case .fetchHeaders: _ = try await f.backend.fetchHeaders([])
         case .saveSentCopy: try await f.backend.saveSentCopy(rfc822("Subject: c"))
+        case .createMailbox: _ = try await f.backend.createMailbox(named: "New \(UUID())", in: nil)
+        case .renameMailbox: try await f.backend.renameMailbox(f.backend.addMailbox(path: "Old \(UUID())"), named: "Renamed \(UUID())")
+        case .deleteMailbox: try await f.backend.deleteMailbox(RemoteMailboxID("none"))
         case .thread: _ = try await f.backend.messages(inThread: #require(await f.backend.headersByMailbox().values.joined().lazy.compactMap(\.threadID).first ?? RemoteThreadID("none")))
         }
     }

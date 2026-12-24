@@ -191,7 +191,9 @@ extension FakeBackend {
 
     /// A new custom container, the path uses "/". The parent must exist.
     @discardableResult
-    public func addMailbox(path: String) throws -> RemoteMailboxID {
+    public func addMailbox(path: String) throws -> RemoteMailboxID { try addMailbox(path: path, external: true) }
+
+    func addMailbox(path: String, external: Bool) throws -> RemoteMailboxID {
         guard let name = path.split(separator: "/").last, userMailboxIDs[path] == nil else {
             throw Self.badRequest("Mailbox name is empty or already taken")
         }
@@ -204,13 +206,15 @@ extension FakeBackend {
         }
         userMailboxIDs[path] = id
         mailboxes.append(RemoteMailbox(id: id, name: String(name), kind: mode, parentID: parent))
-        notify(folders: [id], external: true)
+        notify(folders: [id], external: external)
         return id
     }
 
     /// Delete a custom container together with the nested ones. Labels: messages stay and lose the label.
     /// Folders: messages are deleted with the folder.
-    public func removeMailbox(_ id: RemoteMailboxID) throws {
+    public func removeMailbox(_ id: RemoteMailboxID) throws { try removeMailbox(id, external: true) }
+
+    func removeMailbox(_ id: RemoteMailboxID, external: Bool) throws {
         let doomed = Set(try subtree(of: id).map(\.id))
         for (messageID, record) in records where !record.mailboxes.isDisjoint(with: doomed) {
             switch mode {
@@ -220,7 +224,7 @@ extension FakeBackend {
         }
         mailboxes.removeAll { doomed.contains($0.id) }
         userMailboxIDs = userMailboxIDs.filter { !doomed.contains($0.value) }
-        notify(folders: doomed, external: true)
+        notify(folders: doomed, external: external)
     }
 
     /// Rename a custom container (the last part of the path). Returns the id after renaming. Labels: the id
@@ -228,10 +232,14 @@ extension FakeBackend {
     /// new ids, and the old folders disappear.
     @discardableResult
     public func renameMailbox(_ id: RemoteMailboxID, to name: String) throws -> RemoteMailboxID {
+        try renameMailbox(id, to: name, external: true)[id] ?? id
+    }
+
+    func renameMailbox(_ id: RemoteMailboxID, to name: String, external: Bool) throws -> [RemoteMailboxID: RemoteMailboxID] {
         let affected = try subtree(of: id)
         guard let oldPath = affected.first?.path else { throw BackendError.notFound }
         let newPath = (Self.parentPath(oldPath).map { $0 + "/" } ?? "") + name
-        guard newPath != oldPath else { return id }
+        guard newPath != oldPath else { return [:] }
         guard !name.isEmpty, !name.contains("/"), userMailboxIDs[newPath] == nil,
               mode == .labels || !mailboxes.contains(where: { $0.id.rawValue == newPath })
         else { throw Self.badRequest("Mailbox name is empty or already taken") }
@@ -256,12 +264,12 @@ extension FakeBackend {
                 }
             }
         }
-        notify(folders: Set(newIDs.keys).union(newIDs.values), external: true)
-        return newIDs[id] ?? id
+        notify(folders: Set(newIDs.keys).union(newIDs.values), external: external)
+        return newIDs
     }
 
     /// The container and all nested ones, parents first. System containers cannot be changed.
-    private func subtree(of id: RemoteMailboxID) throws -> [(id: RemoteMailboxID, path: String)] {
+    func subtree(of id: RemoteMailboxID) throws -> [(id: RemoteMailboxID, path: String)] {
         guard let mailbox = mailboxes.first(where: { $0.id == id }) else { throw BackendError.notFound }
         guard mailbox.role == nil, let path = userMailboxIDs.first(where: { $0.value == id })?.key else {
             throw Self.badRequest("System mailboxes cannot be changed")

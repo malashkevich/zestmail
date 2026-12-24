@@ -6,6 +6,7 @@ import Synchronization
 enum GmailCost {
     static let profile = 1
     static let labels = 1
+    static let labelChange = 5
     static let historyList = 2
     static let messagesList = 5
     static let messageMetadata = 20

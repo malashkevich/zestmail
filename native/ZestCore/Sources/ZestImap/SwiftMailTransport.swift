@@ -116,6 +116,10 @@ private final class SwiftMailSession: ImapSession {
     }
 
     func createFolder(_ path: String) async throws { try await run { try await server.createMailbox(path) } }
+    func renameFolder(_ path: String, to newPath: String) async throws {
+        try await run { try await server.renameMailbox(path, to: newPath) }
+    }
+    func deleteFolder(_ path: String) async throws { try await run { try await server.deleteMailbox(path) } }
 
     func status(_ path: String) async throws -> ImapFolderStatus {
         try await run {

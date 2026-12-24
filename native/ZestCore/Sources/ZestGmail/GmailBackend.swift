@@ -45,7 +45,8 @@ public final class GmailBackend: MailBackend {
 
     public var capabilities: BackendCapabilities {
         BackendCapabilities(containerKind: .labels, serverThreads: true, syncScope: .account,
-                            keepsSentCopy: true, customLabels: true, searchesFilenames: true)
+                            keepsSentCopy: true, customLabels: true, searchesFilenames: true,
+                            managesMailboxes: true)
     }
 
     // MARK: - Containers
