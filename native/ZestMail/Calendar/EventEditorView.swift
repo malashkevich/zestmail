@@ -8,8 +8,10 @@ struct EventEditorView: View {
     @Bindable var form: EventForm
 
     @FocusState private var isTitleFocused: Bool
+    @State private var contentHeight: CGFloat = 0
 
     private static let labelWidth: CGFloat = 76
+    private static let maxContentHeight: CGFloat = 640
 
     var body: some View {
         VStack(spacing: 0) {
@@ -47,16 +49,19 @@ struct EventEditorView: View {
                             .offset(y: 2)
                             .modifier(FieldFrame())
                     }
+                    if let times = calendar.editor.guestTimes, times.isShown {
+                        row("") { GuestTimesView(calendar: calendar, times: times) }
+                    }
                     row("") { checkbox(form.hadConference ? "Video call" : "Add Google Meet", $form.hasConference) }
                     row("Notes", alignment: .top) { notes }
                     row("") { checkbox("Show me as free", $form.isFree) }
                 }
                 .padding(.horizontal, Theme.Space.xl)
                 .padding(.vertical, Theme.Space.l)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
             }
             .scrollBounceBehavior(.basedOnSize)
-            .fixedSize(horizontal: false, vertical: true)
-            .frame(maxHeight: 560)
+            .frame(height: min(contentHeight, Self.maxContentHeight))
             if let problem = form.problem { problemBar(problem) }
             Hairline()
             buttons
@@ -67,6 +72,7 @@ struct EventEditorView: View {
         .background(Theme.Palette.card)
         .onAppear { isTitleFocused = true }
         .disabled(form.isSaving)
+        .onChange(of: calendar.editor.guestTimes?.request, initial: true) { calendar.editor.guestTimes?.update() }
         // What was wrong may be right now.
         .onChange(of: form.time) { form.problem = nil }
         .onChange(of: form.guests) { form.problem = nil }

@@ -78,6 +78,10 @@ final class CalendarModel {
     /// Creating, changing and deleting events.
     @ObservationIgnored private(set) lazy var editor = CalendarEditor(calendar: self)
 
+    /// An event from a line of text.
+    @ObservationIgnored private(set) lazy var quickAdd = QuickAddModel(calendar: self)
+    @ObservationIgnored private(set) lazy var search = CalendarSearchModel(calendar: self)
+
     private let settings: UserDefaults
     @ObservationIgnored private var engines: [AccountID: CalendarEngine] = [:]
     @ObservationIgnored private var statusTasks: [AccountID: Task<Void, Never>] = [:]
@@ -217,6 +221,8 @@ final class CalendarModel {
         selection = nil
         revealedHour = nil
         editor.resetDrag()
+        // The results of a search would hide the day that was asked for.
+        search.close()
         watchOccurrences()
     }
 
@@ -240,6 +246,14 @@ final class CalendarModel {
     func reveal(_ date: Date) {
         show(date, mode: mode == .month ? .day : nil)
         revealedHour = RevealedHour(calendar.component(.hour, from: date))
+    }
+
+    /// Moves the grid only as far as it takes to see this time.
+    func bringIntoView(_ time: EventTime) {
+        let span = time.interval(in: zone)
+        if span.start < window.start || span.start >= window.end { show(span.start) }
+        guard !time.isAllDay, !editor.mouse.isInSight(span.start) else { return }
+        revealedHour = RevealedHour(calendar.component(.hour, from: span.start))
     }
 
     func showToday() { show(Date()) }
@@ -391,9 +405,15 @@ final class CalendarModel {
     func handleKey(_ event: NSEvent, in window: NSWindow) -> Bool {
         // An open card is a window of its own and may take the keys; they mean the same there.
         let isCard = selection != nil && window.sheetParent == nil && window.parent?.isMailWindow == true
-        guard window.isMailWindow || isCard, window.attachedSheet == nil, window.parent?.attachedSheet == nil,
-              !(window.firstResponder is NSText) else { return false }
+        guard window.isMailWindow || isCard, window.attachedSheet == nil, window.parent?.attachedSheet == nil else { return false }
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
+        // From a text field too: the quick add may have the cursor.
+        if event.keyCode == 3, modifiers == .command, !editor.isDragging {   // ⌘F
+            search.focus()
+            return true
+        }
+        guard !(window.firstResponder is NSText) else { return false }
+        if search.isActive, handleSearchKey(event.keyCode, modifiers) { return true }
         if editor.isDragging {
             // Nothing else may happen under the mouse.
             if event.keyCode == 53 { _ = editor.cancelDrag() }
@@ -413,6 +433,7 @@ final class CalendarModel {
         case (123, []), (40, []): step(.previous) // ←, K
         case (124, []), (38, []): step(.next)     // →, J
         case (53, []) where selection != nil: selection = nil   // Esc
+        case (53, []) where quickAdd.isOpen: quickAdd.close()
         // The menu has it too, for when another window has the keyboard.
         case (45, .command) where !event.isARepeat && editor.canCreate: editor.newEvent()   // ⌘N
         case (6, .command) where !event.isARepeat && editor.canUndo: Task { await editor.undo() }   // ⌘Z
@@ -422,6 +443,18 @@ final class CalendarModel {
         case (51, []) where !event.isARepeat, (117, []) where !event.isARepeat:  // ⌫, ⌦
             guard let selectedOccurrence, editor.canEdit(selectedOccurrence) else { return false }
             Task { await editor.delete(selectedOccurrence) }
+        default: return false
+        }
+        return true
+    }
+
+    /// The results are on the screen, but the cursor is not in the field.
+    private func handleSearchKey(_ code: UInt16, _ modifiers: NSEvent.ModifierFlags) -> Bool {
+        switch (code, modifiers) {
+        case (125, []): search.moveSelection(1)     // ↓
+        case (126, []): search.moveSelection(-1)    // ↑
+        case (36, []), (76, []): search.openSelected()
+        case (53, []): search.close()
         default: return false
         }
         return true

@@ -190,23 +190,7 @@ private struct SearchField: View {
         }
         .padding(.leading, 9)
         .padding(.trailing, 7)
-        .frame(height: 30)
-        // At rest a flat field; with the cursor in it, the reader surface with an accent border and a soft glow.
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-            .fill(isFocused ? Theme.Palette.canvas : Theme.Palette.field))
-        .overlay {
-            if isFocused {
-                RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(Theme.Palette.accent, lineWidth: 1)
-            }
-        }
-        .background {
-            if isFocused {
-                RoundedRectangle(cornerRadius: Theme.Radius.medium + 3)
-                    .fill(Theme.Palette.accent.opacity(0.18))
-                    .padding(-3)
-            }
-        }
-        .animation(.easeOut(duration: 0.12), value: isFocused)
+        .fieldChrome(isFocused: isFocused)
         .contentShape(Rectangle())
         // A click on the magnifier or the padding around the text places the cursor too.
         .onTapGesture { focus.wrappedValue = .search }

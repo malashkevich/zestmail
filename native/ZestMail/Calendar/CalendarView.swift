@@ -10,8 +10,12 @@ struct CalendarView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            CalendarHeader(calendar: calendar)
+            CalendarHeader(calendar: calendar, search: calendar.search)
             Hairline()
+            if calendar.quickAdd.isOpen {
+                QuickAddBar(calendar: calendar, quickAdd: calendar.quickAdd)
+                Hairline()
+            }
             ForEach(notices) { notice in
                 AccessNotice(text: notice.text, action: notice.action)
                 Hairline()
@@ -21,9 +25,16 @@ struct CalendarView: View {
                     StateMessage(systemImage: "calendar", title: "No Calendars",
                                  message: "Calendars come with a Google account. Add one from the account menu.")
                 } else {
-                    switch calendar.mode {
-                    case .day, .week: TimeGridView(calendar: calendar)
-                    case .month: MonthGridView(calendar: calendar)
+                    ZStack {
+                        // Stays under the results of a search, scrolled as it was.
+                        Group {
+                            switch calendar.mode {
+                            case .day, .week: TimeGridView(calendar: calendar)
+                            case .month: MonthGridView(calendar: calendar)
+                            }
+                        }
+                        .accessibilityHidden(calendar.search.isActive)
+                        if calendar.search.isActive { CalendarSearchResults(calendar: calendar, search: calendar.search) }
                     }
                 }
             }
@@ -103,42 +114,78 @@ private struct AccessNotice: View {
     }
 }
 
-/// The bar above the grid: where we are, how to move, which view.
+/// The bar above the grid: where we are, how to move, which view, search and new events. In a narrow window search is a
+/// button; the field then takes the place of the title while it is in use.
 private struct CalendarHeader: View {
-    @Bindable var calendar: CalendarModel
+    let calendar: CalendarModel
+    let search: CalendarSearchModel
+
+    @State private var width: CGFloat = 0
+
+    private static let wide: CGFloat = 920
 
     var body: some View {
+        let isWide = width >= Self.wide, isSearchOpen = search.isExpanded || search.isActive
         HStack(spacing: Theme.Space.s) {
-            Button("Today") { calendar.showToday() }
-                .buttonStyle(SubtleButtonStyle())
-                .help(ActionHint.text("Today", key: "T"))
-            HStack(spacing: 0) {
-                PlainIconButton(systemImage: "chevron.left", help: ActionHint.text("Previous", key: "←")) { calendar.step(.previous) }
-                PlainIconButton(systemImage: "chevron.right", help: ActionHint.text("Next", key: "→")) { calendar.step(.next) }
+            if isWide || !isSearchOpen { place }
+            if isWide || isSearchOpen {
+                if isWide { Spacer(minLength: Theme.Space.s) }
+                CalendarSearchField(search: search)
+                    .frame(minWidth: 130, maxWidth: isWide ? 210 : .infinity)
+            } else {
+                Spacer(minLength: Theme.Space.xs)
+                PlainIconButton(systemImage: "magnifyingglass", help: ActionHint.text("Search Events", key: "⌘F")) { search.focus() }
             }
-            Text(calendar.title)
-                .font(Theme.Font.conversationTitle)
-                .foregroundStyle(Theme.Palette.textPrimary)
-                .lineLimit(1)
-                .padding(.leading, Theme.Space.xs)
-            Spacer(minLength: Theme.Space.m)
             if calendar.isSyncing {
                 ProgressView().controlSize(.mini).frame(width: 24, height: 24)
             } else {
                 PlainIconButton(systemImage: "arrow.clockwise", help: ActionHint.text("Refresh", key: "⌘R")) { calendar.refresh() }
             }
-            ModePicker(mode: $calendar.mode)
-            Button { calendar.editor.newEvent() } label: { Label("New Event", systemImage: "plus") }
-                .buttonStyle(ZestButtonStyle())
-                .fixedSize()
-                .disabled(!calendar.editor.canCreate)
-                .opacity(calendar.editor.canCreate ? 1 : 0.5)
-                .help(ActionHint.text("New Event", key: "⌘N"))
-                .padding(.leading, Theme.Space.xs)
+            ModePicker(mode: Binding(get: { calendar.mode }, set: {
+                // The same view again means the user wants the grid back.
+                search.close()
+                calendar.mode = $0
+            }))
+            PlainIconButton(systemImage: "text.badge.plus", help: ActionHint.text("Quick Add", key: "⇧⌘N"),
+                            tint: calendar.quickAdd.isOpen ? Theme.Palette.accent : Theme.Palette.textSecondary) {
+                if calendar.quickAdd.isOpen { calendar.quickAdd.close() } else { calendar.quickAdd.open() }
+            }
+            newEvent(isWide: isWide)
         }
         .padding(.horizontal, Theme.Space.l)
         .frame(height: Theme.Layout.headerHeight)
         .background(WindowDragArea())
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+    }
+
+    @ViewBuilder
+    private var place: some View {
+        Button("Today") { calendar.showToday() }
+            .buttonStyle(SubtleButtonStyle())
+            .help(ActionHint.text("Today", key: "T"))
+            .fixedSize()
+        HStack(spacing: 0) {
+            PlainIconButton(systemImage: "chevron.left", help: ActionHint.text("Previous", key: "←")) { calendar.step(.previous) }
+            PlainIconButton(systemImage: "chevron.right", help: ActionHint.text("Next", key: "→")) { calendar.step(.next) }
+        }
+        Text(calendar.title)
+            .font(Theme.Font.conversationTitle)
+            .foregroundStyle(Theme.Palette.textPrimary)
+            .lineLimit(1)
+            .padding(.leading, Theme.Space.xs)
+            .layoutPriority(1)
+    }
+
+    private func newEvent(isWide: Bool) -> some View {
+        Button { calendar.editor.newEvent() } label: {
+            if isWide { Label("New Event", systemImage: "plus") } else { Image(systemName: "plus") }
+        }
+        .buttonStyle(ZestButtonStyle())
+        .fixedSize()
+        .disabled(!calendar.editor.canCreate)
+        .opacity(calendar.editor.canCreate ? 1 : 0.5)
+        .help(ActionHint.text("New Event", key: "⌘N"))
+        .accessibilityLabel("New Event")
     }
 }
 
@@ -205,9 +252,11 @@ enum EventText {
     static func time(_ date: Date) -> String { date.formatted(.dateTime.hour().minute()) }
 
     /// The day and the hours in words. The days of a longer event are shown from the first to the last.
-    static func when(_ time: EventTime, _ calendar: Calendar = .current) -> String {
+    /// - Parameter showsOtherYear: names the year unless it is the present one.
+    static func when(_ time: EventTime, _ calendar: Calendar = .current, showsOtherYear: Bool = false) -> String {
         let span = time.interval(in: calendar.timeZone)
-        let day = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide)
+        var day = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide)
+        if showsOtherYear, !calendar.isDate(span.start, equalTo: Date(), toGranularity: .year) { day = day.year() }
         if time.isAllDay {
             let last = calendar.date(byAdding: .day, value: -1, to: span.end) ?? span.start
             return last > span.start ? "\(span.start.formatted(day)) – \(last.formatted(day))" : span.start.formatted(day)

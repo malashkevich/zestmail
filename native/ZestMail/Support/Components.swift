@@ -119,6 +119,30 @@ struct SubtleButtonStyle: ButtonStyle {
     }
 }
 
+extension View {
+    /// The look of a one-line field in a bar. At rest it is flat; with the cursor in it, the reader surface with an accent
+    /// border and a soft glow.
+    func fieldChrome(isFocused: Bool) -> some View {
+        self
+            .frame(height: 30)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+                .fill(isFocused ? Theme.Palette.canvas : Theme.Palette.field))
+            .overlay {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(Theme.Palette.accent, lineWidth: 1)
+                }
+            }
+            .background {
+                if isFocused {
+                    RoundedRectangle(cornerRadius: Theme.Radius.medium + 3)
+                        .fill(Theme.Palette.accent.opacity(0.18))
+                        .padding(-3)
+                }
+            }
+            .animation(.easeOut(duration: 0.12), value: isFocused)
+    }
+}
+
 /// The main button: lime with dark text (sign-in screen).
 struct AccentButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {

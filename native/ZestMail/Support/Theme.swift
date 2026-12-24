@@ -66,6 +66,8 @@ enum Theme {
 
         // Meaning, separate from the accent.
         static let flag = Color.dynamic(light: 0xD97A00, dark: 0xF0A93B)
+        /// Small text with the meaning of `flag`, which is too pale for it on white.
+        static let flagText = Color.dynamic(light: 0x9A5600, dark: 0xF0A93B)
         static let danger = Color.dynamic(light: 0xC9303D, dark: 0xF0717C)
         /// HubSpot's own orange, only for its mark.
         static let hubspot = Color(hex: 0xFF7A59)

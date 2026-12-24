@@ -17,6 +17,7 @@ struct ZestMailApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 NewItemCommand(model: model)
+                QuickAddCommand(model: model)
             }
             CommandMenu("Message") {
                 Button("Reply") { model.session?.reply(.reply) }
@@ -60,6 +61,22 @@ private struct NewItemCommand: View {
             }
         }
         .keyboardShortcut("n", modifiers: .command)
+    }
+}
+
+/// An event typed as a line of text, from either section.
+private struct QuickAddCommand: View {
+    let model: AppModel
+
+    var body: some View {
+        Button("Quick Add Event") {
+            guard model.session != nil, let calendar = model.calendar else { return }
+            model.showMainWindow()
+            model.section = .calendar
+            // The field would be under the open editor.
+            if calendar.editor.form == nil { calendar.quickAdd.open() }
+        }
+        .keyboardShortcut("n", modifiers: [.command, .shift])
     }
 }
 

@@ -23,16 +23,19 @@ extension DebugSupport {
         await eventReminders(model: model, calendar: calendar)
         await reminderRow(model: model, calendar: calendar)
         await eventFromMessage(model: model, calendar: calendar)
+        await quickAdd(model: model, calendar: calendar)
+        await eventSearch(model: model, calendar: calendar)
+        await guestTimes(model: model, calendar: calendar)
     }
 
-    private static func pause() async { try? await Task.sleep(for: .milliseconds(500)) }
+    static func pause() async { try? await Task.sleep(for: .milliseconds(500)) }
 
-    private static func closeEditor(_ calendar: CalendarModel) async {
+    static func closeEditor(_ calendar: CalendarModel) async {
         calendar.editor.cancelForm()
         _ = await wait(seconds: 3) { mainWindow?.attachedSheet == nil }
     }
 
-    private static func views<V: NSView>(_ type: V.Type, in view: NSView?) -> [V] {
+    static func views<V: NSView>(_ type: V.Type, in view: NSView?) -> [V] {
         guard let view else { return [] }
         return (view as? V).map { [$0] } ?? view.subviews.flatMap { views(type, in: $0) }
     }
@@ -280,6 +283,8 @@ extension DebugSupport {
         session.createEvent()
         check("event from a message: explains why there is no calendar", isUnavailable && session.notice?.contains("no calendar") == true && editor.form == nil)
         await backend.setCalendars(calendars)
+        // A pass that is still going on has read the list already, and a new one would only join it.
+        _ = await wait(seconds: 5) { !calendar.isSyncing }
         calendar.refresh()
         _ = await wait(seconds: 5) { editor.canCreate }
         session.selectedMessageID = nil

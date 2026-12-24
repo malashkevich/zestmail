@@ -279,6 +279,8 @@ extension FakeCalendarBackend {
                         reminders: .custom([60, 1440])),
             RemoteEvent(id: .init("trip"), title: "Offsite in Porto",
                         time: .allDay(start: monday.adding(days: 7), end: monday.adding(days: 9))),
+            // Next week, in the evening: out of the way of the others.
+            RemoteEvent(id: .init("book-club"), title: "Встреча книжного клуба", location: "Библиотека на Садовой", time: at(9, 19, minutes: 90)),
         ]
         let teamEvents = [
             RemoteEvent(id: .init("demo"), title: "Sprint demo", time: at(4, 11, minutes: 60), organizer: maya,

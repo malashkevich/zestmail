@@ -100,6 +100,14 @@ final class GridDrag {
 
     // MARK: - Places
 
+    /// The hour that begins at this moment can be seen without scrolling, whatever the day. false if it is not known.
+    func isInSight(_ date: Date) -> Bool {
+        guard let clip = scrollView?.contentView, scrollView?.window != nil else { return false }
+        let parts = calendar.calendar.dateComponents([.hour, .minute], from: date)
+        let top = layout.inset + (CGFloat(parts.hour ?? 0) + CGFloat(parts.minute ?? 0) / 60) * layout.hourHeight
+        return top >= clip.bounds.minY && min(top + layout.hourHeight, layout.inset + 24 * layout.hourHeight) <= clip.bounds.maxY
+    }
+
     /// The height from midnight of a place on the screen.
     private func y(_ y: CGFloat) -> CGFloat { y - layout.hours.minY + offset - layout.inset }
 

@@ -137,6 +137,11 @@ final class EventForm: Identifiable {
     }
     var hadGuests: Bool { original.map { !Self.guests(of: $0).isEmpty } ?? false }
 
+    /// When the event was before it was changed; nil for a new one.
+    var originalSpan: DateInterval? { originalTime?.interval(in: zone) }
+    /// Addresses, in lowercase, of the guests who have the event in their calendars.
+    var attending: Set<String> { addresses((original?.attendees ?? []).filter { $0.response != .declined }.map(\.email)) }
+
     /// A new event.
     /// - Parameter end: the moment it ends; for an all-day event, the start of the day after the last one.
     convenience init(start: Date, end: Date, isAllDay: Bool, in calendar: CalendarID, system: Calendar, preferences: CalendarPreferences) {

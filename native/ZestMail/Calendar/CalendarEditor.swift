@@ -51,7 +51,16 @@ final class CalendarEditor {
     }
 
     /// The open editor.
-    var form: EventForm?
+    var form: EventForm? {
+        didSet {
+            guard form !== oldValue else { return }
+            guestTimes?.stop()
+            // A closed sheet keeps what it shows until it has slid away.
+            if let form { guestTimes = GuestTimesModel(form: form, calendar: calendar) }
+        }
+    }
+    /// When the guests in the editor are busy.
+    private(set) var guestTimes: GuestTimesModel?
     private(set) var drag: Drag? {
         didSet { if drag?.occurrence?.id != draggedID { draggedID = drag?.occurrence?.id } }
     }
@@ -207,6 +216,24 @@ final class CalendarEditor {
         } catch {
             form.problem = Self.text(error)
         }
+    }
+
+    /// Creates an event without the editor. It cannot have guests: nobody has been asked about writing to them.
+    /// - Returns: false if it could not be done; a notice says why.
+    func create(_ draft: EventDraft) async -> Bool {
+        guard let target = defaultCalendar else {
+            show(notice: Self.noCalendar)
+            return false
+        }
+        do {
+            try await perform(in: target.id, "Event created") { try await $0.create(draft, in: target.id, notify: .none) }
+        } catch {
+            show(notice: Self.text(error))
+            return false
+        }
+        if !target.isVisible { calendar.setVisible(target, true) }
+        calendar.bringIntoView(draft.time)
+        return true
     }
 
     /// The changed fields first, then the move to another calendar: one action, taken back as one.
@@ -434,7 +461,7 @@ final class CalendarEditor {
             return Preview(title: form.title.isEmpty ? "New event" : form.title, calendar: form.calendar, start: span.start, end: span.end,
                            isAllDay: form.isAllDay)
         }
-        return nil
+        return form == nil ? calendar.quickAdd.preview : nil
     }
 
     private func canDrag(_ occurrence: EventOccurrence) -> Bool {
