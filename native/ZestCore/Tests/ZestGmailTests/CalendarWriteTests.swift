@@ -105,4 +105,95 @@ struct CalendarWriteTests {
             }
         }
     }
+
+    /// Every property the app does not show, as Google returns it.
+    private let carried = #""visibility":"private","colorId":"5","reminders":{"useDefault":false,"overrides":[{"method":"popup","minutes":15}]},"guestsCanModify":true,"guestsCanInviteOthers":false,"guestsCanSeeOtherGuests":false,"attachments":[{"fileId":"f1","fileUrl":"https://drive.example/f1","title":"Plan"}],"extendedProperties":{"private":{"k":"v"}}"#
+
+    private func source(_ extra: String = "") throws -> RemoteEvent {
+        let json = #"{"id":"e1","summary":"A","start":{"date":"2026-12-24"},"end":{"date":"2026-12-25"},\#(carried)\#(extra)}"#
+        guard case let .event(event) = GoogleCalendarMapper.event(try JSONDecoder().decode(GoogleEvent.self, from: Data(json.utf8))) else { throw BackendError.notFound }
+        return event
+    }
+
+    private func body(_ request: URLRequest) throws -> NSDictionary {
+        let object = try JSONSerialization.jsonObject(with: Data(request.bodyText.utf8))
+        return try #require(object as? NSDictionary)
+    }
+
+    private func expectCarried(_ body: NSDictionary, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(body["visibility"] as? String == "private" && body["colorId"] as? String == "5", sourceLocation: sourceLocation)
+        #expect(body["reminders"] as? NSDictionary == ["useDefault": false, "overrides": [["method": "popup", "minutes": 15]]], sourceLocation: sourceLocation)
+        #expect(body["guestsCanModify"] as? Bool == true && body["guestsCanInviteOthers"] as? Bool == false
+            && body["guestsCanSeeOtherGuests"] as? Bool == false, sourceLocation: sourceLocation)
+        // `fileId` is read-only.
+        #expect(body["attachments"] as? NSArray == [["fileUrl": "https://drive.example/f1", "title": "Plan"]], sourceLocation: sourceLocation)
+        #expect(body["extendedProperties"] as? NSDictionary == ["private": ["k": "v"]], sourceLocation: sourceLocation)
+    }
+
+    @Test func aSplitCarriesEverythingToTheNewSeries() async throws {
+        let (backend, transport) = make { _ in .json(reply) }
+        var master = try source(#","eventType":"outOfOffice","outOfOfficeProperties":{"declineMessage":"Away"}"#)
+        master.recurrence = ["RRULE:FREQ=DAILY"]
+        let day = CalendarDay(year: 2026, month: 12, day: 26)
+        for action in try EventSeries([master]).update(EventPatch(title: "B"), at: .day(day), scope: .following) {
+            _ = try await backend.apply(write(action), in: main)
+        }
+        #expect(transport.requests.map(\.httpMethod) == ["PATCH", "POST"])
+        // Ending the old series touches nothing else.
+        #expect(transport.requests[0].bodyText == #"{"recurrence":["RRULE:FREQ=DAILY;UNTIL=20261225"]}"#)
+        let inserted = try body(transport.requests[1])
+        expectCarried(inserted)
+        #expect(inserted["summary"] as? String == "B" && inserted["eventType"] as? String == "outOfOffice")
+        #expect(inserted["outOfOfficeProperties"] as? NSDictionary == ["declineMessage": "Away"])
+        #expect(transport.requests[1].query("supportsAttachments") == ["true"])
+    }
+
+    @Test func undoOfADeletionRestoresOrCopiesEverything() async throws {
+        let (backend, transport) = make { _ in .json(reply) }
+        let event = try source(#","eventType":"focusTime""#)
+        let series = EventSeries([event])
+        for isOwn in [true, false] {
+            for action in series.inverse(of: .delete(.event(event.id)), isOwn: { _ in isOwn }) { _ = try await backend.apply(write(action), in: main) }
+        }
+        #expect(transport.requests.map(\.httpMethod) == ["PATCH", "PATCH"] && transport.requests.allSatisfy { $0.path == events + "/e1" })
+        let restored = try body(transport.requests[0])
+        expectCarried(restored)
+        // The type cannot be changed, and the video call is left alone.
+        #expect(restored["status"] as? String == "confirmed" && restored["eventType"] == nil && restored["conferenceData"] == nil)
+        #expect(transport.requests[1].bodyText == #"{"status":"confirmed"}"#)
+
+        _ = try await backend.apply(write(.insert(event.copy(), addsConference: false)), in: main)
+        let copy = try body(transport.requests[2])
+        expectCarried(copy)
+        #expect(copy["eventType"] as? String == "focusTime" && copy["id"] as? String != "e1")
+    }
+
+    @Test func aRestoreThatDoesNotWorkIsAnError() async throws {
+        for reply in [StubTransport.Reply.json(#"{"id":"e1","status":"cancelled"}"#), .json("{}", status: 410), .json("{}", status: 404)] {
+            let (backend, _) = make { _ in reply }
+            await #expect(throws: BackendError.notFound) {
+                _ = try await backend.apply(write(.restore(RemoteEvent(id: .init("e1"), time: hour), canCopy: true)), in: main)
+            }
+        }
+    }
+
+    @Test func aMoveNamesItsDestinationAndCanBeRepeated() async throws {
+        let (backend, transport) = make { _ in .json(reply) }
+        let move = write(.move(.init("e1"), to: .init("team@example.com")), notify: .all)
+        #expect(try await backend.apply(move, in: main)?.id == .init("e1"))
+        #expect(transport.requests[0].httpMethod == "POST" && transport.requests[0].path == events + "/e1/move" && transport.requests[0].httpBody == nil)
+        #expect(transport.requests[0].query("destination") == ["team@example.com"] && transport.requests[0].query("sendUpdates") == ["all"])
+        #expect(HTTPLogEntry.target(transport.requests[0]) == "POST calendar/calendars/…/events/…/move?destination=…&sendUpdates=all")
+
+        let (repeated, log) = make { $0.path.hasSuffix("/move") ? .json("{}", status: 404) : .json(reply) }
+        #expect(try await repeated.apply(move, in: main)?.id == .init("e1"))
+        #expect(log.requests[1].httpMethod == "GET" && log.requests[1].path == "/calendar/v3/calendars/team@example.com/events/e1")
+    }
+
+    @Test func aRequestThatNeverLeftIsToldApart() async throws {
+        let (disconnected, _) = make { _ in throw URLError(.notConnectedToInternet) }
+        await #expect(throws: CalendarError.unreachable) { try await disconnected.listCalendars() }
+        let (interrupted, _) = make { _ in throw URLError(.networkConnectionLost) }
+        await #expect(throws: BackendError.offline) { try await interrupted.listCalendars() }
+    }
 }

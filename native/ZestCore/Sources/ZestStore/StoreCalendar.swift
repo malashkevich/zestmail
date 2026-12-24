@@ -55,6 +55,18 @@ public struct EventDetails: Hashable, Sendable, Identifiable {
     public var conferenceURL: String?
     public var webURL: String?
     public var isTransparent: Bool
+    /// One occurrence of a series that was changed on its own.
+    public var isException: Bool
+    /// The series this event is or belongs to; its `recurrence` is what "all events" repeats by. nil for a single event
+    /// and for an invitation to one occurrence of a series that is not in the calendar: "all events" makes no sense then.
+    public var series: Series?
+
+    public struct Series: Hashable, Sendable {
+        /// The time of the first occurrence.
+        public var time: EventTime
+        /// `RRULE`, `EXDATE` and `RDATE` lines.
+        public var recurrence: [String]
+    }
 }
 
 /// A calendar the engine has to read.
@@ -133,18 +145,22 @@ extension Store {
                   let calendarRow = try Row.fetchOne(db, sql: Self.calendarSQL + " WHERE c.id = ?", arguments: [row["calendar_id"] as Int64])
             else { return nil }
             var lines = try (row["recurrence_json"] as String?).map { try DatabaseJSON.decode([String].self, from: $0) } ?? []
+            var series = lines.isEmpty ? nil : EventDetails.Series(time: Self.time(row), recurrence: lines)
+            let masterID = row["master_remote_id"] as String?
             // An exception repeats the way its series does.
-            if let master = row["master_remote_id"] as String?,
-               let json = try String.fetchOne(db, sql: "SELECT recurrence_json FROM calendar_event WHERE calendar_id = ? AND remote_id = ?",
-                                              arguments: [row["calendar_id"] as Int64, master]) {
+            if let masterID, let master = try Row.fetchOne(db, sql: "SELECT * FROM calendar_event WHERE calendar_id = ? AND remote_id = ?",
+                                                           arguments: [row["calendar_id"] as Int64, masterID]),
+               let json = master["recurrence_json"] as String? {
                 lines = try DatabaseJSON.decode([String].self, from: json)
+                series = EventDetails.Series(time: Self.time(master), recurrence: lines)
             }
             return EventDetails(
                 id: id, calendar: Self.calendar(calendarRow), title: row["title"], location: row["location"], notes: row["notes"],
                 time: Self.time(row), recurrence: lines,
                 organizer: try (row["organizer_json"] as String?).map { try DatabaseJSON.decode(EmailAddress.self, from: $0) },
                 attendees: try DatabaseJSON.decode([EventAttendee].self, from: row["attendees_json"]),
-                conferenceURL: row["conference_url"], webURL: row["web_url"], isTransparent: row["is_transparent"])
+                conferenceURL: row["conference_url"], webURL: row["web_url"], isTransparent: row["is_transparent"],
+                isException: masterID != nil, series: series)
         }
     }
 
@@ -197,11 +213,12 @@ extension Store {
     /// Replaces the account's list of calendars. A calendar that stays keeps its events, cursor and the user's
     /// settings; one that is gone takes its events with it; a new one starts visible if the server shows it.
     package func saveCalendars(_ calendars: [RemoteCalendar], account: AccountID) async throws {
-        try await write { db in
+        try await write { [self] db in
             let kept = calendars.map(\.id.rawValue)
             let marks = databaseQuestionMarks(count: kept.count)
             try db.execute(sql: "DELETE FROM calendar WHERE account_id = ?" + (kept.isEmpty ? "" : " AND remote_id NOT IN (\(marks))"),
                            arguments: StatementArguments([account]) + StatementArguments(kept))
+            try refuseOrphanedWrites(db)
             for (position, calendar) in calendars.enumerated() {
                 try db.execute(sql: """
                     INSERT INTO calendar (account_id, remote_id, name, color, is_primary, can_edit, is_visible, time_zone, position)
@@ -258,8 +275,9 @@ extension Store {
                 if pending[root] != nil { pending[root]?.upsert(event) } else { try Self.save(event, in: calendar, db) }
             }
             for (root, series) in pending where series != states[root] {
-                try Self.saveServerState(series, root: root, in: calendar, db)
-                try Self.recompute(root, in: calendar, db)
+                let place = SeriesPlace(calendar: calendar, root: root)
+                try Self.saveServerState(series, at: place, db)
+                try Self.recompute(place, db)
             }
             try db.execute(sql: "UPDATE calendar SET cursor = ? WHERE id = ?", arguments: [changes.nextCursor.rawValue, calendar])
         }
@@ -280,8 +298,8 @@ extension Store {
         try db.execute(sql: """
             INSERT INTO calendar_event (calendar_id, remote_id, title, location, notes, is_all_day, start_at, end_at,
                 time_zone, recurrence_json, master_remote_id, original_start, status, my_response, organizer_json,
-                attendees_json, conference_url, web_url, is_transparent, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                attendees_json, conference_url, web_url, is_transparent, updated_at, provider_data)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (calendar_id, remote_id) DO UPDATE SET
                 title = excluded.title, location = excluded.location, notes = excluded.notes,
                 is_all_day = excluded.is_all_day, start_at = excluded.start_at, end_at = excluded.end_at,
@@ -289,7 +307,8 @@ extension Store {
                 master_remote_id = excluded.master_remote_id, original_start = excluded.original_start,
                 status = excluded.status, my_response = excluded.my_response, organizer_json = excluded.organizer_json,
                 attendees_json = excluded.attendees_json, conference_url = excluded.conference_url,
-                web_url = excluded.web_url, is_transparent = excluded.is_transparent, updated_at = excluded.updated_at
+                web_url = excluded.web_url, is_transparent = excluded.is_transparent, updated_at = excluded.updated_at,
+                provider_data = excluded.provider_data
             """, arguments: [
                 calendar, event.id.rawValue, event.title, event.location, event.notes, isAllDay,
                 span.start.databaseMillis, span.end.databaseMillis, zone,
@@ -297,7 +316,7 @@ extension Store {
                 event.masterID?.rawValue, event.originalStart.map(Self.millis), event.status.rawValue,
                 event.myResponse?.rawValue, try event.organizer.map(DatabaseJSON.encode),
                 try DatabaseJSON.encode(event.attendees), event.conferenceURL, event.webURL, event.isTransparent,
-                event.updatedAt?.databaseMillis,
+                event.updatedAt?.databaseMillis, event.providerData,
             ])
     }
 

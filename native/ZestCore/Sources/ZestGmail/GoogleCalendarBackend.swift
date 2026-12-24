@@ -79,7 +79,8 @@ public final class GoogleCalendarBackend: CalendarBackend {
     public func apply(_ write: CalendarWrite, in calendar: RemoteCalendarID) async throws -> RemoteEvent? {
         let events = "calendars/\(URLEncoding.escape(calendar.rawValue))/events"
         // Without version 1 the server ignores everything about the video call.
-        let query = [("conferenceDataVersion", "1"), ("sendUpdates", write.notify.rawValue)]
+        // The same for attachments.
+        let query = [("conferenceDataVersion", "1"), ("sendUpdates", write.notify.rawValue), ("supportsAttachments", "true")]
         switch write.action {
         case let .insert(event, addsConference):
             let body = try GoogleCalendarBody.insert(event, conferenceRequest: addsConference ? write.requestID : nil)
@@ -87,8 +88,32 @@ public final class GoogleCalendarBackend: CalendarBackend {
                 return Self.event(try decode(try await send(events, query: query, method: "POST", body: body)))
             } catch BackendError.server(status: 409, _) {
                 // An earlier attempt got through, only its response was lost.
-                return Self.event(try await get("\(events)/\(URLEncoding.escape(event.id.rawValue))"))
+                return try await existing(event.id, in: events)
             }
+        case let .restore(event, canCopy):
+            // Undocumented, but a deleted event keeps its id and comes back when its status changes.
+            let body = try GoogleCalendarBody.restore(event, all: canCopy)
+            do {
+                let path = "\(events)/\(URLEncoding.escape(event.id.rawValue))"
+                guard let restored = Self.event(try decode(try await send(path, query: query, method: "PATCH", body: body))) else {
+                    throw BackendError.notFound
+                }
+                return restored
+            } catch BackendError.server(status: 410, _) {
+                throw BackendError.notFound
+            }
+        case let .move(id, target):
+            do {
+                return Self.event(try decode(try await send("\(events)/\(URLEncoding.escape(id.rawValue))/move",
+                                                            query: [("destination", target.rawValue), ("sendUpdates", write.notify.rawValue)], method: "POST")))
+            } catch BackendError.notFound {
+                // An earlier attempt may have moved it.
+                return try await existing(id, in: "calendars/\(URLEncoding.escape(target.rawValue))/events")
+            } catch BackendError.server(status: 410, _) {
+                return try await existing(id, in: "calendars/\(URLEncoding.escape(target.rawValue))/events")
+            }
+        case .receive:
+            return nil
         case let .patch(target, patch):
             let id = try await self.id(of: target, in: events)
             let body = try GoogleCalendarBody.patch(patch, conferenceRequest: write.requestID)
@@ -106,6 +131,11 @@ public final class GoogleCalendarBackend: CalendarBackend {
             } catch BackendError.server(status: 410, _) {}
             return nil
         }
+    }
+
+    private func existing(_ id: RemoteEventID, in events: String) async throws -> RemoteEvent {
+        guard let event = Self.event(try await get("\(events)/\(URLEncoding.escape(id.rawValue))")) else { throw BackendError.notFound }
+        return event
     }
 
     private static func event(_ item: GoogleEvent) -> RemoteEvent? {
@@ -161,7 +191,8 @@ public final class GoogleCalendarBackend: CalendarBackend {
     /// Writes are repeated too: an insert carries its id, and patches and deletions change nothing the second time.
     private func send(_ path: String, query: [(String, String)], method: String = "GET", body: Data? = nil) async throws -> Data {
         let url = URLEncoding.url(GoogleEndpoints.calendar + path, query: query)
-        var token = try await tokens.accessToken()
+        var token: String
+        do { token = try await tokens.accessToken() } catch BackendError.offline { throw CalendarError.unreachable }
         var refreshed = false
         var attempt = 0
         while true {
@@ -179,6 +210,10 @@ public final class GoogleCalendarBackend: CalendarBackend {
             do {
                 (data, response) = try await transport.send(request)
             } catch {
+                // No connection was made, so the request cannot have been performed: the engine may still change it.
+                let unsent: Set<URLError.Code> = [.notConnectedToInternet, .cannotFindHost, .cannotConnectToHost, .dnsLookupFailed,
+                                                  .dataNotAllowed, .internationalRoamingOff]
+                if let code = (error as? URLError)?.code, unsent.contains(code) { throw CalendarError.unreachable }
                 throw mapTransportError(error)
             }
             let status = response.statusCode
@@ -220,9 +255,13 @@ public final class GoogleCalendarBackend: CalendarBackend {
 /// Bodies of writes. Built by hand because a patch tells "leave as it is" (no key) from "clear" (null).
 enum GoogleCalendarBody {
     static func insert(_ event: RemoteEvent, conferenceRequest: String?) throws -> Data {
-        var body: [String: Any] = ["id": event.id.rawValue, "summary": event.title,
-                                   "start": moment(event.time, isEnd: false), "end": moment(event.time, isEnd: true),
-                                   "transparency": transparency(event.isTransparent)]
+        var body = GoogleCarried.object(event.providerData)
+        body["id"] = event.id.rawValue
+        body["summary"] = event.title
+        body["start"] = moment(event.time, isEnd: false)
+        body["end"] = moment(event.time, isEnd: true)
+        body["transparency"] = transparency(event.isTransparent)
+        if event.status == .tentative { body["status"] = "tentative" }
         body["location"] = event.location
         body["description"] = event.notes
         if !event.recurrence.isEmpty { body["recurrence"] = event.recurrence }
@@ -231,8 +270,27 @@ enum GoogleCalendarBody {
         return try encode(body)
     }
 
-    static func patch(_ patch: EventPatch, conferenceRequest: String) throws -> Data {
+    /// - Parameter all: write every field, in case the server has not kept them. Someone else's event accepts only the
+    ///   status.
+    static func restore(_ event: RemoteEvent, all: Bool) throws -> Data {
         var body: [String: Any] = [:]
+        if all {
+            var patch = EventPatch(title: event.title, location: event.location ?? "", notes: event.notes ?? "", time: event.time,
+                                   recurrence: event.recurrence, attendees: event.attendees, isTransparent: event.isTransparent)
+            patch.providerData = event.providerData
+            // The video call is left as it is: it is still the event's own.
+            body = fields(patch, conferenceRequest: "")
+        }
+        body["status"] = event.status.rawValue
+        return try encode(body)
+    }
+
+    static func patch(_ patch: EventPatch, conferenceRequest: String) throws -> Data {
+        try encode(fields(patch, conferenceRequest: conferenceRequest))
+    }
+
+    private static func fields(_ patch: EventPatch, conferenceRequest: String) -> [String: Any] {
+        var body = GoogleCarried.object(patch.providerData).filter { !GoogleCarried.immutable.contains($0.key) }
         body["summary"] = patch.title
         body["location"] = patch.location
         body["description"] = patch.notes
@@ -251,7 +309,7 @@ enum GoogleCalendarBody {
         case nil: break
         }
         if patch.restores { body["status"] = "confirmed" }
-        return try encode(body)
+        return body
     }
 
     private static func encode(_ body: [String: Any]) throws -> Data {
@@ -352,6 +410,89 @@ struct GoogleEvent: Decodable, Sendable {
     var transparency: String?
     var eventType: String?
     var updated: String?
+
+    // Not shown, only carried over to copies.
+    var visibility: JSONValue?
+    var colorId: JSONValue?
+    var reminders: JSONValue?
+    var guestsCanModify: JSONValue?
+    var guestsCanInviteOthers: JSONValue?
+    var guestsCanSeeOtherGuests: JSONValue?
+    var anyoneCanAddSelf: JSONValue?
+    var attachments: JSONValue?
+    var extendedProperties: JSONValue?
+    var source: JSONValue?
+    var focusTimeProperties: JSONValue?
+    var outOfOfficeProperties: JSONValue?
+    var birthdayProperties: JSONValue?
+}
+
+/// Any JSON, kept as it came.
+enum JSONValue: Codable, Sendable, Equatable {
+    case null, bool(Bool), number(Double), string(String), array([JSONValue]), object([String: JSONValue])
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() { self = .null }
+        else if let value = try? container.decode(Bool.self) { self = .bool(value) }
+        else if let value = try? container.decode(Double.self) { self = .number(value) }
+        else if let value = try? container.decode(String.self) { self = .string(value) }
+        else if let value = try? container.decode([JSONValue].self) { self = .array(value) }
+        else { self = .object(try container.decode([String: JSONValue].self)) }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case let .bool(value): try container.encode(value)
+        case let .number(value): try container.encode(value)
+        case let .string(value): try container.encode(value)
+        case let .array(value): try container.encode(value)
+        case let .object(value): try container.encode(value)
+        }
+    }
+}
+
+/// `RemoteEvent.providerData` of Google events: the properties the app does not model, as a JSON object.
+enum GoogleCarried {
+    /// Only an insert accepts them.
+    static let immutable: Set<String> = ["eventType", "birthdayProperties"]
+
+    static func text(_ item: GoogleEvent) -> String {
+        var values: [String: JSONValue] = [:]
+        values["visibility"] = item.visibility
+        values["colorId"] = item.colorId
+        values["reminders"] = item.reminders
+        values["guestsCanModify"] = item.guestsCanModify
+        values["guestsCanInviteOthers"] = item.guestsCanInviteOthers
+        values["guestsCanSeeOtherGuests"] = item.guestsCanSeeOtherGuests
+        values["anyoneCanAddSelf"] = item.anyoneCanAddSelf
+        values["attachments"] = item.attachments.map(attachments)
+        values["extendedProperties"] = item.extendedProperties
+        values["source"] = item.source
+        values["focusTimeProperties"] = item.focusTimeProperties
+        values["outOfOfficeProperties"] = item.outOfOfficeProperties
+        values["birthdayProperties"] = item.birthdayProperties
+        // An event made from a message cannot be created, its copy is an ordinary one.
+        if let type = item.eventType, type != "default", type != "fromGmail" { values["eventType"] = .string(type) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? encoder.encode(values)).map { String(decoding: $0, as: UTF8.self) } ?? "{}"
+    }
+
+    static func object(_ text: String?) -> [String: Any] {
+        text.flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any] } ?? [:]
+    }
+
+    /// `fileId` is read-only.
+    private static func attachments(_ value: JSONValue) -> JSONValue {
+        guard case let .array(items) = value else { return value }
+        return .array(items.map { item in
+            guard case let .object(fields) = item else { return item }
+            return .object(fields.filter { $0.key != "fileId" })
+        })
+    }
 }
 
 enum GoogleCalendarMapper {
@@ -399,7 +540,8 @@ enum GoogleCalendarMapper {
             status: item.status == "tentative" ? .tentative : .confirmed,
             organizer: item.organizer?.email.map { EmailAddress(name: item.organizer?.displayName, email: $0) },
             attendees: attendees, conferenceURL: item.hangoutLink ?? video, webURL: item.htmlLink,
-            isTransparent: item.transparency == "transparent", updatedAt: item.updated.flatMap(instant)))
+            isTransparent: item.transparency == "transparent", updatedAt: item.updated.flatMap(instant),
+            providerData: GoogleCarried.text(item)))
     }
 
     static func time(start: GoogleEvent.Moment?, end: GoogleEvent.Moment?) -> EventTime? {

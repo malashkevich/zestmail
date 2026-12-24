@@ -47,6 +47,8 @@ public struct EventPatch: Hashable, Sendable, Codable {
     public var isTransparent: Bool?
     /// Brings a cancelled event back. Only undoing needs it.
     package var restores = false
+    /// See `RemoteEvent.providerData`.
+    package var providerData: String?
 
     public init(title: String? = nil, location: String? = nil, notes: String? = nil, time: EventTime? = nil,
                 recurrence: [String]? = nil, attendees: [EventAttendee]? = nil, conference: Conference? = nil,
@@ -86,6 +88,14 @@ public struct CalendarWrite: Hashable, Sendable, Codable {
         case patch(Target, EventPatch)
         /// Deleting an occurrence leaves a cancelled exception.
         case delete(Target)
+        /// Brings back a deleted event under its own id, with everything the server remembers about it.
+        /// - Parameter canCopy: the event was organized here, so all of its fields may be written, and if the server
+        ///   refuses, a copy may be inserted instead.
+        case restore(RemoteEvent, canCopy: Bool)
+        /// Moves a single event or a whole series to another calendar of the same account.
+        case move(RemoteEventID, to: RemoteCalendarID)
+        /// The other end of a move: shows the event in its new calendar until the move is confirmed. Never sent.
+        case receive(RemoteEventID, [RemoteEvent])
     }
 
     public var action: Action
@@ -109,6 +119,10 @@ public enum CalendarEditError: Error, Sendable, Equatable {
     /// A series like "the second Tuesday of the month" cannot be moved to another day as a whole: its rule has to
     /// be changed. Its time of day can.
     case seriesDayIsFixed
+    /// Only an event organized by the calendar's owner can be moved to another calendar.
+    case notOrganizer
+    /// The calendar has not been read since the app was updated, and the edit needs details that are still missing.
+    case notLoadedYet
 }
 
 extension CalendarEditError: LocalizedError {
@@ -119,6 +133,8 @@ extension CalendarEditError: LocalizedError {
         case .invalidTime: "The event can’t end before it starts."
         case let .invalidGuest(address): "“\(address)” isn’t a valid email address."
         case .seriesDayIsFixed: "To move this series to another day, change how it repeats."
+        case .notOrganizer: "Only the organizer can move this event to another calendar."
+        case .notLoadedYet: "This calendar is still loading. Try again in a moment."
         }
     }
 }

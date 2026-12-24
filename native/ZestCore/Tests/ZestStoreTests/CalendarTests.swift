@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 import ZestCore
 @testable import ZestStore
@@ -126,5 +127,58 @@ struct CalendarTests {
         #expect(try await store.calendars().fetch().map(\.accountEmail) == ["me@example.com", "other@example.com"])
         try await store.removeAccount(first)
         #expect(try await store.occurrences(in: week(), zone: zone).fetch().map(\.title) == ["Theirs"])
+    }
+
+    @Test func detailsTellAnExceptionAndDescribeItsSeries() async throws {
+        let (store, _, main) = try await make()
+        let rule = ["RRULE:FREQ=DAILY"]
+        try await store.apply(CalendarChanges(upserts: [
+            RemoteEvent(id: .init("a"), title: "A", time: timed(22, 13)),
+            RemoteEvent(id: .init("s"), title: "S", time: timed(14, 9), recurrence: rule),
+            RemoteEvent(id: .init("s-22"), title: "Moved", time: timed(22, 15), masterID: .init("s"), originalStart: .instant(date(22, 9))),
+            RemoteEvent(id: .init("x-22"), title: "Invited once", time: timed(22, 17), masterID: .init("x"), originalStart: .instant(date(22, 17))),
+        ], nextCursor: cursor()), to: main, replacing: true)
+        var found: [String: EventDetails] = [:]
+        for event in try await store.occurrences(in: week(), zone: zone).fetch() {
+            found[event.title] = try await store.eventDetails(event.event).fetch()
+        }
+        let series = EventDetails.Series(time: timed(14, 9), recurrence: rule)
+        #expect(found["A"]?.isException == false && found["A"]?.series == nil)
+        #expect(found["S"]?.isException == false && found["S"]?.series == series)
+        #expect(found["Moved"]?.isException == true && found["Moved"]?.series == series && found["Moved"]?.time == timed(22, 15))
+        #expect(found["Invited once"]?.isException == true && found["Invited once"]?.series == nil)
+    }
+
+    @Test func anUnsentWriteSurvivesTheUpgradeOfTheQueue() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "zest-upgrade-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        do {
+            let old = try DatabaseQueue(path: directory.appending(path: "mail.sqlite").path(percentEncoded: false))
+            try Schema.migrator.migrate(old, upTo: "v6-calendar-writes")
+            try await old.write { db in
+                try db.execute(sql: """
+                    INSERT INTO account (id, kind, email, created_at) VALUES (1, 'test', 'me@example.com', 0);
+                    INSERT INTO calendar (id, account_id, remote_id, name, can_edit, cursor) VALUES (1, 1, 'main', 'Main', 1, x'01');
+                    INSERT INTO calendar_event (calendar_id, remote_id, title, is_all_day, start_at, end_at) VALUES (1, 'a', 'New', 0, 0, 1000);
+                    """)
+                // The fallback as the first version wrote it: actions without calendars.
+                try db.execute(sql: """
+                    INSERT INTO calendar_write (calendar_id, root_remote_id, group_id, kind, write_json, fallback_json, created_at) VALUES (1, 'a', 'g', 'update', ?, ?, 0)
+                    """, arguments: [
+                        #"{"action":{"patch":{"_0":{"event":{"_0":"a"}},"_1":{"title":"New","restores":false}}},"notify":"none","requestID":"r"}"#,
+                        #"[{"delete":{"_0":{"event":{"_0":"b"}}}}]"#,
+                    ])
+            }
+            try old.close()
+        }
+        let store = try Store.open(directory: directory)
+        let account = AccountID(rawValue: 1)
+        // Every calendar is read again, to learn what was not stored before.
+        #expect(try await store.calendarsToSync(of: account).map(\.cursor) == [nil])
+        let write = try #require(try await store.takeCalendarWrite(account: account))
+        #expect(write.write?.action == .patch(.event(.init("a")), EventPatch(title: "New")))
+        _ = try await store.failCalendarWrite(write)
+        #expect(try await store.takeCalendarWrite(account: account)?.write?.action == .delete(.event(.init("b"))))
     }
 }

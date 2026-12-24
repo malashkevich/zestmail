@@ -174,16 +174,21 @@ public struct RemoteEvent: Hashable, Sendable, Codable, Identifiable {
     /// The event does not make the owner busy.
     public var isTransparent: Bool
     public var updatedAt: Date?
+    /// What the provider keeps about the event and the app does not show: visibility, color, reminders and so on, in a
+    /// form only the backend reads. A copy of the event has to carry it. nil: not known yet, so the event must not be
+    /// copied, or a private one could become visible.
+    public var providerData: String?
 
     public init(id: RemoteEventID, title: String = "", location: String? = nil, notes: String? = nil, time: EventTime,
                 recurrence: [String] = [], masterID: RemoteEventID? = nil, originalStart: OccurrenceKey? = nil,
                 status: EventStatus = .confirmed, organizer: EmailAddress? = nil, attendees: [EventAttendee] = [],
-                conferenceURL: String? = nil, webURL: String? = nil, isTransparent: Bool = false, updatedAt: Date? = nil) {
+                conferenceURL: String? = nil, webURL: String? = nil, isTransparent: Bool = false, updatedAt: Date? = nil,
+                providerData: String? = nil) {
         self.id = id; self.title = title; self.location = location; self.notes = notes; self.time = time
         self.recurrence = recurrence; self.masterID = masterID; self.originalStart = originalStart
         self.status = status; self.organizer = organizer; self.attendees = attendees
         self.conferenceURL = conferenceURL; self.webURL = webURL; self.isTransparent = isTransparent
-        self.updatedAt = updatedAt
+        self.updatedAt = updatedAt; self.providerData = providerData
     }
 
     /// How the owner of the calendar answered. nil: they are not among the guests (their own event, or no guests).
@@ -222,7 +227,10 @@ public protocol CalendarBackend: Sendable {
     /// Performs one write and returns the event as the server has it afterwards; nil after a deletion.
     ///
     /// Has to be safe to repeat: after a lost response the engine sends the same write again. Deleting what is
-    /// already gone is a success; inserting an id that exists returns the existing event.
+    /// already gone is a success; inserting an id that exists returns the existing event; an event that has already
+    /// moved is returned from its new calendar.
+    ///
+    /// - Throws: `CalendarError.unreachable` rather than `BackendError.offline` if the request certainly never left.
     func apply(_ write: CalendarWrite, in calendar: RemoteCalendarID) async throws -> RemoteEvent?
 }
 
@@ -232,4 +240,6 @@ public enum CalendarError: Error, Sendable, Equatable {
     case accessNotGranted
     /// The calendar service is switched off for the app's project or for the user's organization.
     case serviceUnavailable(String)
+    /// No network, and the request was not sent.
+    case unreachable
 }

@@ -4,6 +4,8 @@ import Foundation
 public actor FakeCalendarBackend: CalendarBackend {
     private struct Entry {
         var event: RemoteEvent?
+        /// What a deleted event was: it can be restored.
+        var deleted: RemoteEvent?
         /// The server's change number at which the event was last written or deleted.
         var version: Int
     }
@@ -15,6 +17,8 @@ public actor FakeCalendarBackend: CalendarBackend {
     private var oldestCursor = 0
     private var failure: (any Error)?
     private var writeFailure: (any Error)?
+    private var writeCondition: @Sendable (CalendarWrite) -> Bool = { _ in true }
+    private var forgetsDeleted = false
     private let delay: Duration
     /// How many times `changes` was called.
     public private(set) var changeRequests = 0
@@ -25,8 +29,14 @@ public actor FakeCalendarBackend: CalendarBackend {
         self.calendars = calendars
         self.delay = delay
         for (calendar, list) in events {
-            self.events[calendar] = Dictionary(list.map { ($0.id, Entry(event: $0, version: 0)) }, uniquingKeysWith: { $1 })
+            self.events[calendar] = Dictionary(list.map { ($0.id, Entry(event: Self.complete($0), version: 0)) }, uniquingKeysWith: { $1 })
         }
+    }
+
+    private static func complete(_ event: RemoteEvent) -> RemoteEvent {
+        var event = event
+        event.providerData = event.providerData ?? "{}"
+        return event
     }
 
     // MARK: - The outside world
@@ -35,12 +45,13 @@ public actor FakeCalendarBackend: CalendarBackend {
 
     public func put(_ event: RemoteEvent, in calendar: RemoteCalendarID) {
         version += 1
-        events[calendar, default: [:]][event.id] = Entry(event: event, version: version)
+        events[calendar, default: [:]][event.id] = Entry(event: Self.complete(event), version: version)
     }
 
     public func remove(_ id: RemoteEventID, from calendar: RemoteCalendarID) {
         version += 1
-        events[calendar, default: [:]][id] = Entry(event: nil, version: version)
+        let old = events[calendar]?[id]
+        events[calendar, default: [:]][id] = Entry(event: nil, deleted: old?.event ?? old?.deleted, version: version)
     }
 
     /// Every cursor issued so far stops working.
@@ -53,7 +64,14 @@ public actor FakeCalendarBackend: CalendarBackend {
     public func fail(with error: (any Error)?) { failure = error }
 
     /// The same for writes only: reading goes on working.
-    public func failWrites(with error: (any Error)?) { writeFailure = error }
+    /// - Parameter condition: which writes to refuse; all of them by default.
+    public func failWrites(with error: (any Error)?, where condition: @escaping @Sendable (CalendarWrite) -> Bool = { _ in true }) {
+        writeFailure = error
+        writeCondition = condition
+    }
+
+    /// Deleted events cannot be restored any more.
+    public func forgetDeleted(_ forgets: Bool = true) { forgetsDeleted = forgets }
 
     /// What the server has now, by id.
     public func events(in calendar: RemoteCalendarID) -> [RemoteEvent] {
@@ -90,10 +108,12 @@ public actor FakeCalendarBackend: CalendarBackend {
 
     public func apply(_ write: CalendarWrite, in calendar: RemoteCalendarID) async throws -> RemoteEvent? {
         try await pause()
-        if let writeFailure { throw writeFailure }
+        if let writeFailure, writeCondition(write) { throw writeFailure }
         guard let info = calendars.first(where: { $0.id == calendar }) else { throw BackendError.notFound }
         guard info.canEdit else { throw BackendError.server(status: 403, message: "You need to have writer access to this calendar.") }
 
+        if case let .move(id, target) = write.action { return try move(id, from: calendar, to: target, write) }
+        if case .receive = write.action { return nil }
         let entries = events[calendar] ?? [:]
         let root = switch write.action {
         case let .patch(.event(id), _), let .delete(.event(id)): entries[id]?.event?.masterID ?? id
@@ -107,11 +127,13 @@ public actor FakeCalendarBackend: CalendarBackend {
                 guard let existing = entries[event.id]?.event else { throw BackendError.notFound }
                 return existing
             }
+        case let .restore(event, _):
+            guard entries[event.id]?.event != nil || (!forgetsDeleted && entries[event.id]?.deleted != nil) else { throw BackendError.notFound }
         case let .patch(.event(id), _):
             guard before.contains(where: { $0.id == id }) else { throw BackendError.notFound }
         case let .patch(.occurrence(_, key), _):
             guard series.occurrence(at: key) != nil else { throw BackendError.notFound }
-        case .delete:
+        case .delete, .move, .receive:
             break
         }
         series.apply(write.action)
@@ -126,13 +148,13 @@ public actor FakeCalendarBackend: CalendarBackend {
         let addsConference = switch write.action {
         case let .insert(_, adds): adds
         case let .patch(_, patch): patch.conference == .add
-        case .delete: false
+        case .restore, .delete, .move, .receive: false
         }
         let written: RemoteEventID? = switch write.action {
-        case let .insert(event, _): event.id
+        case let .insert(event, _), let .restore(event, _): event.id
         case let .patch(.event(id), _): id
         case let .patch(.occurrence(_, key), _): series.exception(at: key)?.id
-        case .delete: nil
+        case .delete, .move, .receive: nil
         }
         if addsConference, let index = series.events.firstIndex(where: { $0.id == written }) {
             series.events[index].conferenceURL = "https://meet.example/\(write.requestID.prefix(8).lowercased())"
@@ -141,6 +163,21 @@ public actor FakeCalendarBackend: CalendarBackend {
         for event in before where !series.events.contains(where: { $0.id == event.id }) { remove(event.id, from: calendar) }
         writes.append(write)
         return series.events.first { $0.id == written }
+    }
+
+    private func move(_ id: RemoteEventID, from source: RemoteCalendarID, to target: RemoteCalendarID, _ write: CalendarWrite) throws -> RemoteEvent {
+        guard let info = calendars.first(where: { $0.id == target }) else { throw BackendError.notFound }
+        guard info.canEdit else { throw BackendError.server(status: 403, message: "You need to have writer access to this calendar.") }
+        guard let event = events[source]?[id]?.event else {
+            guard let moved = events[target]?[id]?.event else { throw BackendError.notFound }
+            return moved
+        }
+        for item in events(in: source) where item.id == id || item.masterID == id {
+            put(item, in: target)
+            remove(item.id, from: source)
+        }
+        writes.append(write)
+        return event
     }
 
     private func pause() async throws {

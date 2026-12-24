@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import Synchronization
 import ZestCore
 
 public enum StoreError: Error, Sendable, Equatable {
@@ -33,6 +34,8 @@ public final class Store: Sendable {
     /// The files directory. Paths in the database are relative, so the directory can be moved together with the
     /// database.
     public let filesDirectory: URL
+    /// What the calendar edits that can still be undone need to know. Lives in memory, like their `CalendarUndo`.
+    let calendarEdits = Mutex(CalendarEditMemory())
     /// The temporary directory of an in-memory database: deleted together with it.
     private let ownsFilesDirectory: Bool
 

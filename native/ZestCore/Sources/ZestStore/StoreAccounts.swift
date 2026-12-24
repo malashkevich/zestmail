@@ -24,12 +24,13 @@ extension Store {
 
     /// Deletes the account with all messages and files. Stop its `SyncEngine` first.
     public func removeAccount(_ id: AccountID) async throws {
-        try await write { db in
+        try await write { [self] db in
             try db.execute(sql: "DELETE FROM account WHERE id = ?", arguments: [id])
             // The directory itself, together with files no row mentions: a crash could have left them.
             if db.changesCount > 0 {
                 try db.execute(sql: "INSERT INTO file_garbage (directory) VALUES (?)", arguments: ["\(id.rawValue)"])
             }
+            try refuseOrphanedWrites(db)
         }
     }
 

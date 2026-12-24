@@ -52,6 +52,12 @@ package struct EventSeries: Sendable, Equatable {
         switch action {
         case let .insert(event, _):
             upsert(event)
+        case let .restore(event, _):
+            upsert(event)
+        case let .move(id, _):
+            remove(id)
+        case let .receive(_, events):
+            self.events = events
         case let .patch(target, patch):
             guard let old = find(target) else { return }
             var new = old
@@ -81,28 +87,24 @@ package struct EventSeries: Sendable, Equatable {
         events = events.compactMap { event in
             guard event.masterID != nil, let key = event.originalStart else { return event }
             guard RecurrenceEditing.contains(key, time: new.time, lines: new.recurrence) else { return nil }
-            guard event.status != .cancelled else { return event }
-            // What the exception did not have of its own follows the series.
-            var event = event
-            if event.title == old.title { event.title = new.title }
-            if event.location == old.location { event.location = new.location }
-            if event.notes == old.notes { event.notes = new.notes }
-            if event.attendees == old.attendees { event.attendees = new.attendees }
-            if event.conferenceURL == old.conferenceURL { event.conferenceURL = new.conferenceURL }
-            if event.isTransparent == old.isTransparent { event.isTransparent = new.isTransparent }
-            return event
+            return event.status == .cancelled ? event : event.following(old, to: new)
         }
     }
 
     // MARK: - Undoing
 
-    /// The writes that bring back this state after `action` has been performed on it.
+    /// The writes that bring back this state after `action` has been performed on it. A move is undone by a move back,
+    /// which takes more than this series.
     /// - Parameter isOwn: the event was organized here, so it may be created anew. Someone else's can only be
     ///   restored.
     package func inverse(of action: CalendarWrite.Action, isOwn: (RemoteEvent) -> Bool) -> [CalendarWrite.Action] {
         switch action {
         case let .insert(event, _):
             return [.delete(.event(event.id))]
+        case let .restore(event, _):
+            return [.delete(.event(event.id))]
+        case .move, .receive:
+            return []
         case let .patch(target, patch):
             guard let event = find(target) else { return [] }
             if event.status == .cancelled { return [.delete(target)] }
@@ -111,21 +113,19 @@ package struct EventSeries: Sendable, Equatable {
             let lost = event.masterID == nil ? exceptions.filter { exception in
                 exception.originalStart.map { after.exception(at: $0) == nil } ?? false
             } : []
-            return [.patch(target, event.values(replacedBy: patch))] + Self.recreate(lost, of: event.id)
+            return [.patch(target, event.values(replacedBy: patch))] + Self.recreate(lost, of: event)
         case let .delete(target):
             guard let event = find(target), event.status != .cancelled else { return [] }
-            if event.masterID != nil || !isOwn(event) { return [.patch(target, event.everything)] }
-            // The id of a deleted event stays taken.
-            let copy = event.copy()
-            return [.insert(copy, addsConference: event.conferenceURL != nil)] + Self.recreate(exceptions, of: copy.id)
+            if event.masterID != nil { return [.patch(target, event.everything(in: main))] }
+            return [.restore(event, canCopy: isOwn(event))] + Self.recreate(exceptions, of: event)
         }
     }
 
-    private static func recreate(_ exceptions: [RemoteEvent], of master: RemoteEventID) -> [CalendarWrite.Action] {
+    private static func recreate(_ exceptions: [RemoteEvent], of master: RemoteEvent) -> [CalendarWrite.Action] {
         exceptions.compactMap { event in
             guard let key = event.originalStart else { return nil }
-            let target = CalendarWrite.Target.occurrence(of: master, at: key)
-            return event.status == .cancelled ? .delete(target) : .patch(target, event.everything)
+            let target = CalendarWrite.Target.occurrence(of: master.id, at: key)
+            return event.status == .cancelled ? .delete(target) : .patch(target, event.everything(in: master))
         }
     }
 }
@@ -134,9 +134,54 @@ extension CalendarWrite.Action {
     /// The single event or the series the write belongs to. Not for a write that names an exception by its own id.
     package var root: RemoteEventID {
         switch self {
-        case let .insert(event, _): event.id
+        case let .insert(event, _), let .restore(event, _): event.id
+        case let .move(id, _), let .receive(id, _): id
         case let .patch(.event(id), _), let .delete(.event(id)): id
         case let .patch(.occurrence(master, _), _), let .delete(.occurrence(master, _)): master
+        }
+    }
+
+    /// The event does not exist before this write.
+    package var isCreating: Bool {
+        switch self {
+        case .insert, .restore, .receive: true
+        case .patch, .delete, .move: false
+        }
+    }
+
+    /// One write that does the work of this one and then `next`; nil if it takes two.
+    package func merged(with next: CalendarWrite.Action) -> CalendarWrite.Action? {
+        switch (self, next) {
+        case let (.insert(event, addsConference), .patch(.event(id), patch)) where id == event.id:
+            var event = event
+            event.apply(patch)
+            return .insert(event, addsConference: patch.conference.map { $0 == .add } ?? addsConference)
+        case let (.patch(target, first), .patch(other, second)) where target == other:
+            var patch = EventPatch(
+                title: second.title ?? first.title, location: second.location ?? first.location, notes: second.notes ?? first.notes,
+                time: second.time ?? first.time, recurrence: second.recurrence ?? first.recurrence,
+                attendees: second.attendees ?? first.attendees, conference: second.conference ?? first.conference,
+                isTransparent: second.isTransparent ?? first.isTransparent)
+            patch.restores = first.restores || second.restores
+            patch.providerData = second.providerData ?? first.providerData
+            return .patch(target, patch)
+        default:
+            return nil
+        }
+    }
+
+    /// The same write for an event that got another id. The write has to belong to it.
+    package func renamed(to id: RemoteEventID) -> CalendarWrite.Action {
+        func rename(_ target: CalendarWrite.Target) -> CalendarWrite.Target {
+            if case let .occurrence(_, key) = target { .occurrence(of: id, at: key) } else { .event(id) }
+        }
+        switch self {
+        case let .insert(event, addsConference): return .insert(event.renamed(to: id), addsConference: addsConference)
+        case let .restore(event, canCopy): return .restore(event.renamed(to: id), canCopy: canCopy)
+        case let .patch(target, patch): return .patch(rename(target), patch)
+        case let .delete(target): return .delete(rename(target))
+        case let .move(_, calendar): return .move(id, to: calendar)
+        case let .receive(_, events): return .receive(id, events.map { $0.renamed(to: id) })
         }
     }
 }
@@ -159,6 +204,7 @@ extension RemoteEvent {
         if patch.conference == .remove { conferenceURL = nil }
         if let isTransparent = patch.isTransparent { self.isTransparent = isTransparent }
         if patch.restores { status = .confirmed }
+        if let providerData = patch.providerData { self.providerData = providerData }
     }
 
     /// The present values of the fields `patch` changes.
@@ -174,16 +220,37 @@ extension RemoteEvent {
                    }, isTransparent: patch.isTransparent.map { _ in isTransparent })
     }
 
-    /// Everything a restored event needs, in case the server does not remember it.
-    fileprivate var everything: EventPatch {
+    /// What this exception did not have of its own follows the change of the series.
+    fileprivate func following(_ old: RemoteEvent, to new: RemoteEvent) -> RemoteEvent {
+        var event = self
+        if title == old.title { event.title = new.title }
+        if location == old.location { event.location = new.location }
+        if notes == old.notes { event.notes = new.notes }
+        if attendees == old.attendees { event.attendees = new.attendees }
+        if conferenceURL == old.conferenceURL { event.conferenceURL = new.conferenceURL }
+        if isTransparent == old.isTransparent { event.isTransparent = new.isTransparent }
+        return event
+    }
+
+    /// Everything a restored exception needs, in case the server does not remember it.
+    fileprivate func everything(in master: RemoteEvent?) -> EventPatch {
         var patch = EventPatch(title: title, location: location ?? "", notes: notes ?? "", time: time,
                                recurrence: recurrence.isEmpty ? nil : recurrence, attendees: attendees, isTransparent: isTransparent)
         patch.restores = true
+        // Only what is the exception's own: the visibility of one occurrence can spread over the whole series.
+        if providerData != master?.providerData { patch.providerData = providerData }
         return patch
     }
 
+    /// The event, or an exception of it, after the event got another id.
+    package func renamed(to id: RemoteEventID) -> RemoteEvent {
+        var event = self
+        if masterID == nil { event.id = id } else { event.masterID = id }
+        return event
+    }
+
     /// The same event under a new id, without what only the server can give.
-    func copy() -> RemoteEvent {
+    package func copy() -> RemoteEvent {
         var event = self
         event.id = .new()
         event.conferenceURL = nil; event.webURL = nil; event.updatedAt = nil
@@ -236,14 +303,54 @@ extension EventSeries {
                 // The server needs the zone of the start next to a rule.
                 patch.time = master.time
             }
-            return [.patch(.event(master.id), patch)]
+            return [.patch(.event(master.id), patch)] + edited(at: key, patch, after: .patch(.event(master.id), patch))
         }
+        guard master.providerData != nil else { throw CalendarEditError.notLoadedYet }
         var next = master.copy()
         next.apply(patch)
         next.time = time
         next.recurrence = patch.recurrence ?? lines
         let addsConference = patch.conference == .add || (master.conferenceURL != nil && patch.conference != .remove)
-        return end(master, before: key) + [.insert(next, addsConference: addsConference)]
+        // In a series that starts at another time the exceptions have lost their places, as when all of it moves.
+        let later = patch.time == nil ? exceptions.filter { $0.status != .cancelled && ($0.originalStart?.date ?? .distantPast) >= key.date } : []
+        let carried = later.compactMap { exception -> CalendarWrite.Action? in
+            guard let start = exception.originalStart, RecurrenceEditing.contains(start, time: next.time, lines: next.recurrence) else { return nil }
+            var event = exception.following(master, to: next)
+            if start == key { event.apply(patch.content) }
+            var all = event.everything(in: next)
+            all.restores = false
+            return .patch(.occurrence(of: next.id, at: start), all)
+        }
+        return end(master, before: key) + [.insert(next, addsConference: addsConference)] + carried
+    }
+
+    /// When a whole series is edited from an exception, the exception has to change as well, even where it differs
+    /// from the series.
+    private func edited(at key: OccurrenceKey, _ patch: EventPatch, after first: CalendarWrite.Action) -> [CalendarWrite.Action] {
+        guard patch.content != EventPatch(), let master = main, exception(at: key) != nil else { return [] }
+        var after = self
+        after.apply(first)
+        return after.exception(at: key) == nil ? [] : [.patch(.occurrence(of: master.id, at: key), patch.content)]
+    }
+
+    /// The writes that create this event or series in the calendar of another account.
+    package func copy(to owner: EmailAddress) throws -> [CalendarWrite.Action] {
+        guard let event = main else { throw CalendarEditError.eventNotFound }
+        guard event.providerData != nil else { throw CalendarEditError.notLoadedYet }
+        // The old owner took part as the calendar's owner, and now the new one does.
+        func guests(_ event: RemoteEvent) -> [EventAttendee] {
+            event.attendees.filter { !$0.isSelf }.map {
+                var guest = $0
+                guest.isSelf = guest.email.lowercased() == owner.email.lowercased()
+                guest.isOrganizer = guest.isSelf
+                return guest
+            }
+        }
+        var copy = event.copy()
+        copy.organizer = owner
+        copy.attendees = guests(event)
+        let exceptions = exceptions.map { var exception = $0; exception.attendees = guests($0); return exception }
+        return [.insert(copy, addsConference: event.conferenceURL != nil)] + Self.recreate(exceptions, of: copy)
     }
 
     package func delete(at key: OccurrenceKey?, scope: RecurrenceScope) throws -> [CalendarWrite.Action] {
@@ -273,11 +380,18 @@ extension EventDraft {
     package func event(organizer: EmailAddress) throws -> RemoteEvent {
         RemoteEvent(id: .new(), title: title, location: location.flatMap { $0.isEmpty ? nil : $0 },
                     notes: notes.flatMap { $0.isEmpty ? nil : $0 }, time: try time.prepared(zone: nil), recurrence: recurrence,
-                    organizer: organizer, attendees: try attendees.prepared(existing: []), isTransparent: isTransparent)
+                    organizer: organizer, attendees: try attendees.prepared(existing: []), isTransparent: isTransparent, providerData: "{}")
     }
 }
 
 extension EventPatch {
+    /// Without what makes sense only for a series.
+    fileprivate var content: EventPatch {
+        var patch = self
+        patch.time = nil; patch.recurrence = nil; patch.conference = nil
+        return patch
+    }
+
     fileprivate func prepared(for event: RemoteEvent) throws -> EventPatch {
         var patch = self
         let zone: String? = if case let .timed(_, _, zone) = event.time { zone } else { nil }

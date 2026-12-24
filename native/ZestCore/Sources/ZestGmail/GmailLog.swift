@@ -44,7 +44,7 @@ struct HTTPLogEntry: Sendable, Equatable {
 
     /// Parameters whose values are never message content.
     private static let safeParameters: Set<String> = ["format", "labelIds", "maxResults", "startHistoryId", "includeSpamTrash",
-                                                       "conferenceDataVersion", "sendUpdates", "showDeleted"]
+                                                       "conferenceDataVersion", "sendUpdates", "showDeleted", "supportsAttachments"]
     /// Long and always the same, so not logged at all.
     private static let noise: Set<String> = ["metadataHeaders", "historyTypes"]
 

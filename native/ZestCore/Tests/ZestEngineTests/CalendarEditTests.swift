@@ -9,7 +9,7 @@ import ZestStore
 struct CalendarEditTests {
     private static let zone = TimeZone(identifier: "Europe/Berlin")!
     private var zone: TimeZone { Self.zone }
-    private static let main = RemoteCalendarID("main"), readOnly = RemoteCalendarID("holidays")
+    private static let main = RemoteCalendarID("main"), readOnly = RemoteCalendarID("holidays"), team = RemoteCalendarID("team")
 
     private static func at(_ day: Int, _ hour: Int, minutes: Int = 60) -> EventTime {
         let start = CalendarDay(year: 2026, month: 12, day: day).start(in: zone).addingTimeInterval(TimeInterval(hour * 3600))
@@ -57,6 +57,7 @@ struct CalendarEditTests {
         try await App(FakeCalendarBackend(calendars: [
             RemoteCalendar(id: Self.main, name: "Main", isPrimary: true, canEdit: true),
             RemoteCalendar(id: Self.readOnly, name: "Holidays"),
+            RemoteCalendar(id: Self.team, name: "Team", canEdit: true),
         ], events: [Self.main: events, Self.readOnly: [RemoteEvent(id: .init("h"), title: "Holiday", time: at(27, 1))]]))
     }
 
@@ -239,16 +240,354 @@ struct CalendarEditTests {
         }
     }
 
-    @Test func undoOfADeletionRestoresSomeoneElsesEventInsteadOfCopyingIt() async throws {
-        var event = single(); event.organizer = EmailAddress(email: "ann@example.com")
-        let app = try await make([event])
-        let token = try await app.engine.delete(try await app.find("A", 22))
+    @Test func undoOfADeletionRestoresTheEventItself() async throws {
+        var event = single(); event.conferenceURL = "https://meet.example/a"; event.providerData = #"{"visibility":"private"}"#
+        var invitation = single(); invitation.id = .init("b"); invitation.title = "B"; invitation.organizer = EmailAddress(email: "ann@example.com")
+        invitation.providerData = "{}"
+        let app = try await make([event, invitation])
+        for title in ["A", "B"] {
+            let token = try await app.engine.delete(try await app.find(title, 22))
+            await app.engine.refresh()
+            try await app.engine.undo(token)
+            try await expect(app, ["A 22@10+60", "B 22@10+60"])
+        }
+        // Under the same id and with the same video call.
+        #expect(await app.backend.events(in: Self.main) == [event, invitation])
+    }
+
+    @Test func anEventTheServerForgotIsCopiedOnlyByItsOrganizer() async throws {
+        var event = single(); event.conferenceURL = "https://meet.example/a"; event.providerData = #"{"visibility":"private"}"#
+        var invitation = single(); invitation.id = .init("b"); invitation.title = "B"; invitation.organizer = EmailAddress(email: "ann@example.com")
+        let app = try await make([event, invitation] + seriesWithExceptions())
+        await app.backend.forgetDeleted()
+        let before = try await app.grid().filter { !$0.hasPrefix("Holiday") }
+
+        let moved = try await app.engine.update(try await app.find("A", 22), EventPatch(time: at(22, 11)))
+        let deleted = try await app.engine.delete(try await app.find("A", 22))
+        await app.engine.refresh()
+        try await app.engine.undo(deleted)
+        await app.engine.refresh()
+        let copy = try #require(await app.backend.events(in: Self.main).first { $0.title == "A" })
+        #expect(copy.id != event.id && copy.providerData == event.providerData && copy.conferenceURL != nil && copy.attendees == event.attendees)
+        // The edit before the deletion can still be undone, although the event has another id now.
+        try await app.engine.undo(moved)
+        try await expect(app, before)
+
+        let series = try await app.engine.delete(try await app.find("S", 22), scope: .all)
+        await app.engine.refresh()
+        try await app.engine.undo(series)
+        try await expect(app, before)
+
+        let token = try await app.engine.delete(try await app.find("B", 22))
         await app.engine.refresh()
         try await app.engine.undo(token)
-        // The fake server forgets deleted events, so here restoring is refused; what matters is that no copy is made.
         await app.engine.refresh()
         #expect(app.engine.status.lastWriteFailure?.kind == .undo)
+        #expect(try await app.grid().contains { $0.hasPrefix("B ") } == false)
+    }
+
+    @Test func aSplitKeepsWhatTheAppDoesNotShowAndLaterExceptions() async throws {
+        var events = seriesWithExceptions()
+        events[0].providerData = #"{"visibility":"private"}"#; events[1].providerData = #"{"colorId":"5","visibility":"private"}"#
+        let app = try await make(events)
+        let edit = try await app.engine.update(try await app.find("S", 22), EventPatch(title: "N"), scope: .following)
+        let after = ["S 21@9+60", "N 22@9+60", "N 23@9+60", "S late 24@15+60", "N 26@9+60", "N 27@9+60"]
+        try await expect(app, after)
+        let saved = await app.backend.events(in: Self.main)
+        #expect(saved.first { $0.title == "N" && $0.masterID == nil }?.providerData == events[0].providerData)
+        #expect(saved.first { $0.title == "S late" }?.providerData == events[1].providerData)
+        try await app.engine.undo(edit)
+        try await expect(app, ["S 21@9+60", "S 22@9+60", "S 23@9+60", "S late 24@15+60", "S 26@9+60", "S 27@9+60"])
+    }
+
+    @Test func editingAllFromAnExceptionChangesItToo() async throws {
+        let app = try await make(seriesWithExceptions())
+        try await app.engine.update(try await app.find("S late", 24), EventPatch(title: "T"), scope: .all)
+        try await expect(app, ["T 21@9+60", "T 22@9+60", "T 23@9+60", "T 24@15+60", "T 26@9+60", "T 27@9+60"])
+    }
+
+    @Test func anEventWithUnknownPropertiesIsNotCopied() async throws {
+        let store = try Store.inMemory()
+        let account = try await store.openAccount(kind: "test", email: "me@example.com")
+        try await store.saveCalendars([RemoteCalendar(id: Self.main, name: "Main", canEdit: true)], account: account)
+        let calendar = try await store.calendars().fetch()[0].id
+        try await store.apply(CalendarChanges(upserts: [series()], nextCursor: SyncCursor(rawValue: Data())), to: calendar, replacing: true)
+        let window = DateInterval(start: try #require(at(22, 0).start), duration: 86_400)
+        let event = try #require(try await store.occurrences(in: window, zone: zone).fetch().first)
+        let engine = CalendarEngine(store: store, account: account, backend: FakeCalendarBackend())
+        await #expect(throws: CalendarEditError.notLoadedYet) { try await engine.update(event, EventPatch(title: "N"), scope: .following) }
+        try await engine.update(event, EventPatch(title: "N"), scope: .this)
+    }
+
+    // MARK: - Another calendar
+
+    @Test(arguments: [false, true]) func movingWithinAnAccount(afterSending: Bool) async throws {
+        let app = try await make([single()] + seriesWithExceptions())
+        let team = try await app.calendar("Team"), main = try await app.calendar()
+        let grid = try await app.grid().filter { !$0.hasPrefix("Holiday") }
+        for title in ["A", "S"] {
+            let token = try await app.engine.move(try await app.find(title, 22), to: team)
+            #expect(try await app.find(title, 22).calendar == team)
+            #expect(try await app.find(title, 22).event == token.event)
+            if afterSending {
+                try await expect(app, grid)
+                #expect(try await app.find(title, 22).calendar == team)
+                #expect(await app.backend.events(in: Self.team).count == (title == "A" ? 1 : 3))
+                // An edit in the new calendar, sent together with the way back.
+                let edit = try await app.engine.update(try await app.find(title, 22), EventPatch(title: "X"))
+                try await app.engine.undo(edit)
+            }
+            try await app.engine.undo(token)
+            #expect(try await app.find(title, 22).calendar == main)
+            if !afterSending { #expect(try await !app.store.hasCalendarWrites(account: app.account)) }
+            try await expect(app, grid)
+            #expect(await app.backend.events(in: Self.team).isEmpty)
+        }
+    }
+
+    @Test func aRefusedMovePutsTheEventBackWithItsLaterEdits() async throws {
+        let app = try await make([single()])
+        await app.backend.failWrites(with: BackendError.server(status: 403, message: ""))
+        let move = try await app.engine.move(try await app.find("A", 22), to: try await app.calendar("Team"))
+        let edit = try await app.engine.update(try await app.find("A", 22), EventPatch(title: "B"))
+        await app.engine.refresh()
+        let failure = try #require(app.engine.status.lastWriteFailure)
+        #expect(failure.kind == .move && failure.eventTitle == "A" && failure.edits == [move.id, edit.id])
+        #expect(try await app.find("A", 22).calendar == app.calendar())
+        #expect(try await !app.store.hasCalendarWrites(account: app.account))
+    }
+
+    @Test func impossibleMovesAreRefused() async throws {
+        var invitation = single(); invitation.organizer = EmailAddress(email: "ann@example.com")
+        let app = try await make([invitation, series()])
+        let main = try await app.calendar(), holidays = try await app.calendar("Holidays"), team = try await app.calendar("Team")
+        let event = try await app.find("A", 22), own = try await app.find("S", 22), holiday = try await app.find("Holiday", 27)
+        await #expect(throws: CalendarEditError.readOnlyCalendar) { try await app.engine.move(own, to: holidays) }
+        await #expect(throws: CalendarEditError.readOnlyCalendar) { try await app.engine.move(holiday, to: main) }
+        await #expect(throws: CalendarEditError.notOrganizer) { try await app.engine.move(event, to: team) }
+        try await app.engine.undo(try await app.engine.move(own, to: main))
+        #expect(try await !app.store.hasCalendarWrites(account: app.account))
+    }
+
+    private func second(_ app: App) async throws -> (engine: CalendarEngine, backend: FakeCalendarBackend, calendar: CalendarID, account: AccountID) {
+        let backend = FakeCalendarBackend(calendars: [RemoteCalendar(id: .init("other"), name: "Other", canEdit: true)])
+        let account = try await app.store.openAccount(kind: "test", email: "other@example.com")
+        let engine = CalendarEngine(store: app.store, account: account, backend: backend, now: { CalendarDay(year: 2026, month: 12, day: 23).start(in: Self.zone) })
+        await engine.refresh()
+        return (engine, backend, try await app.calendar("Other"), account)
+    }
+
+    @Test(arguments: [false, true]) func movingToAnotherAccount(afterSending: Bool) async throws {
+        var events = seriesWithExceptions()
+        events[0].attendees = [EventAttendee(email: "me@example.com", response: .accepted, isSelf: true), EventAttendee(email: "ann@example.com", response: .accepted)]
+        events[0].providerData = #"{"visibility":"private"}"#
+        let app = try await make(events), other = try await second(app)
+        let grid = try await app.grid()
+        let token = try await app.engine.move(try await app.find("S", 22), to: other.calendar)
+        #expect(try await app.grid() == grid)
+        #expect(try await app.find("S", 22).calendar == other.calendar)
+        #expect(try await app.find("S", 22).event == token.event)
+        if afterSending {
+            // Nothing is deleted before the copy exists.
+            await app.engine.refresh()
+            #expect(await app.backend.writes.isEmpty)
+            await other.engine.refresh(); await app.engine.refresh()
+            #expect(await app.backend.events(in: Self.main).isEmpty)
+            let copy = try #require(await other.backend.events(in: .init("other")).first { $0.masterID == nil })
+            #expect(copy.providerData == events[0].providerData && copy.organizer?.email == "other@example.com")
+            #expect(copy.attendees.map(\.email) == ["ann@example.com"])
+            #expect(try await app.grid() == grid)
+        }
+        try await app.engine.undo(token)
+        #expect(try await app.grid() == grid)
+        for _ in 0..<2 { await app.engine.refresh(); await other.engine.refresh() }
+        #expect(try await app.grid() == grid)
+        #expect(try await app.find("S", 22).calendar == app.calendar())
+        #expect(await other.backend.events(in: .init("other")).isEmpty)
+        #expect(await app.backend.events(in: Self.main).count == 3)
+        #expect(try await !app.store.hasCalendarWrites(account: app.account))
+        #expect(try await !app.store.hasCalendarWrites(account: other.account))
+    }
+
+    @Test func aMoveToAnotherAccountThatFailsLeavesTheEventWhereItWas() async throws {
+        let app = try await make([single()]), other = try await second(app)
+        // Refused by the new account.
+        await other.backend.failWrites(with: BackendError.server(status: 403, message: ""))
+        let first = try await app.engine.move(try await app.find("A", 22), to: other.calendar)
+        await other.engine.refresh()
+        #expect(other.engine.status.lastWriteFailure?.edits == [first.id])
+        #expect(try await app.find("A", 22).calendar == app.calendar())
+        try await app.engine.undo(first)
+        #expect(try await !app.store.hasCalendarWrites(account: app.account))
+        // Copied, but the old one cannot be deleted: the copy goes.
+        await other.backend.failWrites(with: nil)
+        await app.backend.failWrites(with: BackendError.server(status: 403, message: ""))
+        try await app.engine.move(try await app.find("A", 22), to: other.calendar)
+        await other.engine.refresh(); await app.engine.refresh(); await other.engine.refresh()
+        #expect(app.engine.status.lastWriteFailure?.kind == .move)
+        #expect(await other.backend.events(in: .init("other")).isEmpty)
+        #expect(try await app.grid() == ["A 22@10+60", "Holiday 27@1+60"])
+        await app.engine.clearWriteFailure()
+        // The new account is removed before the copy was made: the original must not be deleted.
+        await app.backend.failWrites(with: nil)
+        try await app.engine.move(try await app.find("A", 22), to: other.calendar)
+        try await app.store.removeAccount(other.account)
+        try await expect(app, ["A 22@10+60"])
+    }
+
+    @Test func startedEnginesMoveBetweenAccountsByThemselves() async throws {
+        let app = try await make([single()]), other = try await second(app)
+        await app.engine.start(); await other.engine.start()
+        try await app.engine.move(try await app.find("A", 22), to: other.calendar)
+        for _ in 0..<500 where try await app.store.hasCalendarWrites(account: app.account) { try await Task.sleep(for: .milliseconds(10)) }
         #expect(await app.backend.events(in: Self.main).isEmpty)
+        #expect(await other.backend.events(in: .init("other")).map(\.title) == ["A"])
+        await app.engine.stop(); await other.engine.stop()
+    }
+
+    // MARK: - Joining
+
+    private func hours(_ app: App, _ title: String, _ hours: [Int]) async throws -> [CalendarUndo] {
+        var tokens: [CalendarUndo] = []
+        for hour in hours { tokens.append(try await app.engine.update(try await app.find(title, 22), EventPatch(time: at(22, hour)))) }
+        return tokens
+    }
+
+    @Test(arguments: [false, true]) func editsInARowAreOneRequest(afterAnAttempt: Bool) async throws {
+        let app = try await make([single(), series()])
+        await app.backend.fail(with: BackendError.offline)
+        var tokens = try await hours(app, "A", [11])
+        // Even if the first one may have got through: a patch can be repeated.
+        if afterAnAttempt { await app.engine.refresh() }
+        tokens += try await hours(app, "A", [12, 13, 14])
+        try await app.engine.update(try await app.find("S", 22), EventPatch(title: "T"))
+        tokens.append(try await app.engine.update(try await app.find("A", 22), EventPatch(title: "B")))
+        await app.backend.fail(with: nil)
+        try await expect(app, ["B 22@14+60", "T 22@9+60"] + daily.filter { $0 != "S 22@9+60" })
+        let writes = await app.backend.writes
+        #expect(writes.count == 2 && writes.first?.action == .patch(.event(.init("a")), EventPatch(title: "B", time: at(22, 14))))
+        // Each one can still be undone separately, and those undos are joined too.
+        for (token, expected) in zip(tokens.reversed(), ["A 22@14+60", "A 22@13+60", "A 22@12+60", "A 22@11+60", "A 22@10+60"]) {
+            try await app.engine.undo(token)
+            #expect(try await app.grid().contains(expected))
+        }
+        await app.engine.refresh()
+        #expect(await app.backend.writes.count == 3)
+        #expect(try await app.find("A", 22).time == at(22, 10))
+    }
+
+    @Test func undoBeforeSendingTakesBackOneEditOfSeveral() async throws {
+        let app = try await make([single()])
+        let tokens = try await hours(app, "A", [11, 12])
+        try await app.engine.undo(tokens[1])
+        try await expect(app, ["A 22@11+60"])
+        #expect(await app.backend.writes.count == 1)
+        try await app.engine.undo(tokens[0])
+        try await expect(app, ["A 22@10+60"])
+    }
+
+    @Test func editsOfANewEventAreSentWithIt() async throws {
+        let app = try await make()
+        let create = try await app.engine.create(EventDraft(title: "New", time: at(22, 8), addsConference: true), in: try await app.calendar())
+        _ = try await hours(app, "New", [9, 10])
+        let rename = try await app.engine.update(try await app.find("New", 22), EventPatch(title: "New 2"))
+        try await expect(app, ["New 2 22@10+60"])
+        #expect(await app.backend.writes.count == 1)
+        #expect(await app.backend.events(in: Self.main).first?.conferenceURL != nil)
+        try await app.engine.undo(rename)
+        try await expect(app, ["New 22@10+60"])
+        try await app.engine.undo(create)
+        try await expect(app, [])
+    }
+
+    @Test func anEventCreatedAndDeletedIsNotSent() async throws {
+        let app = try await make()
+        // The network is certainly gone, so the attempt does not count.
+        await app.backend.fail(with: CalendarError.unreachable)
+        try await app.engine.create(EventDraft(title: "New", time: at(22, 8)), in: try await app.calendar())
+        await app.engine.refresh()
+        #expect(app.engine.status.problem == .offline)
+        await app.backend.fail(with: nil)
+        _ = try await hours(app, "New", [9])
+        let delete = try await app.engine.delete(try await app.find("New", 22))
+        try await expect(app, [])
+        #expect(await app.backend.writes.isEmpty)
+        // The server has never seen it, but it can be brought back.
+        try await app.engine.undo(delete)
+        try await expect(app, ["New 22@9+60"])
+    }
+
+    @Test func changesBeforeADeletionAreNotSent() async throws {
+        let app = try await make([single()])
+        _ = try await hours(app, "A", [11, 12])
+        let delete = try await app.engine.delete(try await app.find("A", 22))
+        try await expect(app, [])
+        #expect(await app.backend.writes.map(\.action) == [.delete(.event(.init("a")))])
+        try await app.engine.undo(delete)
+        try await expect(app, ["A 22@12+60"])
+    }
+
+    @Test func anInsertThatMayHaveGotThroughIsNotChanged() async throws {
+        let app = try await make()
+        await app.backend.fail(with: BackendError.offline)
+        try await app.engine.create(EventDraft(title: "New", time: at(22, 8)), in: try await app.calendar())
+        await app.engine.refresh()
+        await app.backend.fail(with: nil)
+        _ = try await hours(app, "New", [9, 10])
+        try await expect(app, ["New 22@10+60"])
+        #expect(await app.backend.writes.count == 2)
+    }
+
+    @Test func differentNotificationsAreNotJoined() async throws {
+        let app = try await make([single()])
+        try await app.engine.update(try await app.find("A", 22), EventPatch(title: "B"))
+        try await app.engine.update(try await app.find("B", 22), EventPatch(title: "C"), notify: .all)
+        try await expect(app, ["C 22@10+60"])
+        #expect(await app.backend.writes.map(\.notify) == [.none, .all])
+    }
+
+    // MARK: - Which edits a failure takes along
+
+    @Test func aFailureNamesTheEditsItInvalidates() async throws {
+        let app = try await make([single(), series()])
+        let good = try await app.engine.update(try await app.find("S", 22), EventPatch(title: "T"))
+        await app.engine.refresh()
+        await app.backend.failWrites(with: BackendError.server(status: 403, message: ""))
+        let joined = try await hours(app, "A", [11, 12])
+        await app.engine.refresh()
+        #expect(app.engine.status.lastWriteFailure?.edits == Set(joined.map(\.id)))
+        // Until the message is dismissed the list grows, so that a slow observer misses nothing.
+        let next = try await app.engine.update(try await app.find("A", 22), EventPatch(title: "B"))
+        await app.engine.refresh()
+        #expect(app.engine.status.lastWriteFailure?.edits == Set(joined.map(\.id) + [next.id]))
+        await app.engine.clearWriteFailure()
+        // An edit of an event that was never created goes with it; one of another event does not.
+        let create = try await app.engine.create(EventDraft(title: "New", time: at(23, 8)), in: try await app.calendar())
+        let edit = try await app.engine.update(try await app.find("New", 23), EventPatch(title: "X"), notify: .all)
+        await app.engine.refresh()
+        #expect(app.engine.status.lastWriteFailure?.edits == [create.id, edit.id])
+        await app.engine.clearWriteFailure()
+        await app.backend.failWrites(with: nil)
+        try await app.engine.undo(good)
+        try await expect(app, ["A 22@10+60"] + daily)
+    }
+
+    @Test func aBadEditDoesNotTakeItsNeighboursAlong() async throws {
+        let app = try await make([single()])
+        let first = try await app.engine.update(try await app.find("A", 22), EventPatch(title: "B"))
+        let bad = try await app.engine.update(try await app.find("B", 22), EventPatch(recurrence: ["RRULE:FREQ=NONSENSE"]))
+        let last = try await app.engine.update(try await app.find("B", 22), EventPatch(location: "Hall"), scope: .all)
+        await app.backend.failWrites(with: BackendError.server(status: 400, message: "Invalid recurrence")) { write in
+            if case let .patch(_, patch) = write.action { patch.recurrence != nil } else { false }
+        }
+        await app.engine.refresh()
+        #expect(app.engine.status.lastWriteFailure?.edits == [bad.id])
+        #expect(await app.backend.events(in: Self.main).first?.location == "Hall")
+        try await app.engine.undo(last)
+        try await app.engine.undo(first)
+        await app.engine.refresh()
+        #expect(try await app.grid() == ["A 22@10+60", "Holiday 27@1+60"])
+        #expect(await app.backend.events(in: Self.main).first?.location == "Room")
     }
 
     // MARK: - Trouble
@@ -265,7 +604,7 @@ struct CalendarEditTests {
         // Another engine over the same database, as after a restart.
         await app.backend.fail(with: nil)
         await CalendarEngine(store: app.store, account: app.account, backend: app.backend).refresh()
-        #expect(await app.backend.writes.count == 3)
+        #expect(await app.backend.writes.count == 3, "the insert may have got through, so its edit goes separately")
         await app.engine.refresh()
         try await expect(app, ["B 22@10+60", "New 24@8+60"])
     }
@@ -304,12 +643,12 @@ struct CalendarEditTests {
         // The exception is cancelled and the series ended; then the new series is refused.
         for _ in 0..<2 {
             let write = try #require(try await app.store.takeCalendarWrite(account: app.account))
-            let event = try await app.backend.apply(write.write, in: write.calendar)
-            _ = try await app.store.confirmCalendarWrite(write.id, event: event)
+            let event = try await app.backend.apply(try #require(write.write), in: write.calendar)
+            _ = try await app.store.confirmCalendarWrite(write, event: event)
         }
         let insert = try #require(try await app.store.takeCalendarWrite(account: app.account))
-        guard case .insert = insert.write.action else { Issue.record("not the insert"); return }
-        #expect(try await app.store.failCalendarWrite(insert.id) == "F")
+        guard case .insert = insert.write?.action else { Issue.record("not the insert"); return }
+        #expect(try await app.store.failCalendarWrite(insert).title == "F")
         try await expect(app, before.filter { $0 != "Holiday 27@1+60" })
     }
 
@@ -319,10 +658,12 @@ struct CalendarEditTests {
         try await app.engine.update(try await app.find("A", 22), EventPatch(title: "B"))
         for _ in 0..<4 {
             await app.engine.refresh()
-            #expect(try await app.find("B", 22).title == "B" && app.engine.status.lastWriteFailure == nil)
+            #expect(try await app.find("B", 22).title == "B")
+            #expect(app.engine.status.lastWriteFailure == nil)
         }
         await app.engine.refresh()
-        #expect(try await app.find("A", 22).title == "A" && app.engine.status.lastWriteFailure != nil)
+        #expect(try await app.find("A", 22).title == "A")
+        #expect(app.engine.status.lastWriteFailure != nil)
     }
 
     @Test func missingAccessKeepsTheEdit() async throws {
@@ -362,4 +703,8 @@ struct CalendarEditTests {
         #expect(await app.backend.events(in: Self.main).map(\.title) == ["C"])
         await app.engine.stop()
     }
+}
+
+private extension EventTime {
+    var start: Date? { if case let .timed(start, _, _) = self { start } else { nil } }
 }

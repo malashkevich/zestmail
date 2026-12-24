@@ -43,6 +43,10 @@ public struct CalendarWriteFailure: Sendable, Equatable, Identifiable {
     public let eventTitle: String
     /// The reason, a text for display.
     public let message: String
+    /// `CalendarUndo.id` of every edit refused since the last `clearWriteFailure()`, this one included. One refusal can
+    /// take several edits along: those sent in the same request, and later ones of an event that was not created. An edit
+    /// that moved an event between accounts can fail in either account's engine.
+    public let edits: Set<UUID>
 }
 
 /// Keeps the calendars of one account in the database up to date and sends the user's edits. The interface learns
@@ -71,8 +75,7 @@ public actor CalendarEngine {
     private var sender: Task<Void, Never>?
     /// Changes on every stop: whoever waited for a pass does not start another one after it.
     private var epoch = 0
-    /// Edits that cannot be undone: already undone, or refused by the server.
-    private var spent: Set<String> = []
+    private var watcher: Task<Void, Never>?
 
     /// After how many server failures in a row an edit is given up.
     private static let maxAttempts = 5
@@ -96,6 +99,12 @@ public actor CalendarEngine {
     public func start() {
         guard loop == nil else { return }
         let pause = pollInterval
+        // A move between accounts is two queues: the deletion here waits until the other engine has created the event.
+        watcher = Task { [weak self, ready = store.readyCalendarWrites(of: account)] in
+            do {
+                for try await writes in ready.values where !writes.isEmpty { await self?.sendSoon() }
+            } catch {}
+        }
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 // After a refusal that a retry cannot cure, wait for `refresh()`.
@@ -109,6 +118,7 @@ public actor CalendarEngine {
     public func stop() async {
         epoch += 1
         loop?.cancel(); loop = nil
+        watcher?.cancel(); watcher = nil
         sender?.cancel(); sender = nil
         running?.cancel()
         await running?.value
@@ -151,16 +161,22 @@ public actor CalendarEngine {
         return undo
     }
 
+    /// Moves an event to another calendar. A series moves as a whole, whichever occurrence is given.
+    ///
+    /// Between accounts the event is created in the other account and then deleted here, so it gets a new identity: a new
+    /// Meet link, and invitations from the new account. The engine of the other account has to be running too.
+    /// - Throws: `CalendarEditError.readOnlyCalendar` if either calendar is, `.notOrganizer` for someone else's event.
+    @discardableResult
+    public func move(_ occurrence: EventOccurrence, to calendar: CalendarID, notify: GuestNotification = .none) async throws -> CalendarUndo {
+        let undo = try await store.moveEvent(occurrence, to: calendar, notify: notify, account: account)
+        sendSoon()
+        return undo
+    }
+
     /// Reverts an edit made by this engine. Guests are notified the way they were about the edit itself. Does
     /// nothing if the edit is already undone or the server refused it.
     public func undo(_ edit: CalendarUndo) async throws {
-        guard spent.insert(edit.group).inserted else { return }
-        do {
-            try await store.undoCalendarEdit(edit, account: account)
-        } catch {
-            spent.remove(edit.group)
-            throw error
-        }
+        try await store.undoCalendarEdit(edit)
         sendSoon()
     }
 
@@ -232,33 +248,37 @@ public actor CalendarEngine {
         while let outgoing = try await store.takeCalendarWrite(account: account) {
             do {
                 try Task.checkCancellation()
-                let event = try await backend.apply(outgoing.write, in: outgoing.calendar)
-                if try await store.confirmCalendarWrite(outgoing.id, event: event) { needsReading = true }
+                let event = if let write = outgoing.write { try await backend.apply(write, in: outgoing.calendar) } else { RemoteEvent?.none }
+                if try await store.confirmCalendarWrite(outgoing, event: event) { needsReading = true }
                 count += 1
                 continue
             } catch let error as CalendarError {
-                try await store.calendarWriteWasNotSent(outgoing.id)
+                try await store.calendarWriteWasNotSent(outgoing)
                 throw error
             } catch {
                 switch Failure(error) {
                 case .offline, .cancelled:
                     throw error
                 case .rateLimited, .authentication:
-                    try await store.calendarWriteWasNotSent(outgoing.id)
+                    try await store.calendarWriteWasNotSent(outgoing)
                     throw error
                 case .transient:
                     guard outgoing.attempts + 1 >= Self.maxAttempts else {
-                        try await store.countCalendarWriteFailure(outgoing.id)
+                        try await store.countCalendarWriteFailure(outgoing)
                         // The order matters, so the rest waits as well. Reading may still work.
                         return (count, needsReading)
                     }
                 case .permanent:
-                    break
+                    if case .server(status: 400, _) = error as? BackendError, outgoing.ids.count > 1 {
+                        try await store.separateCalendarWrites(outgoing)
+                        continue
+                    }
+                    if try await store.copyInsteadOfRestoring(outgoing) { continue }
                 }
-                let title = try await store.failCalendarWrite(outgoing.id)
-                spent.insert(outgoing.group)
+                let refused = try await store.failCalendarWrite(outgoing)
                 needsReading = true
-                let failure = CalendarWriteFailure(id: UUID(), kind: outgoing.kind, eventTitle: title ?? "", message: Self.reason(error))
+                let failure = CalendarWriteFailure(id: UUID(), kind: outgoing.kind, eventTitle: refused.title ?? "", message: Self.reason(error),
+                                                   edits: refused.edits.union(status.lastWriteFailure?.edits ?? []))
                 broadcaster.update { $0.lastWriteFailure = failure }
             }
         }
@@ -295,7 +315,7 @@ public actor CalendarEngine {
         case is CancellationError: nil
         case CalendarError.accessNotGranted: .accessNeeded
         case let CalendarError.serviceUnavailable(message): .unavailable(message)
-        case BackendError.offline: .offline
+        case BackendError.offline, CalendarError.unreachable: .offline
         case BackendError.authenticationRequired: .signInNeeded
         case BackendError.rateLimited: .failed("The calendar service asked to slow down.")
         default: .failed("The calendar service isn’t responding properly. Trying again soon.")

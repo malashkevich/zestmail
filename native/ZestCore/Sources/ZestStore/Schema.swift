@@ -10,6 +10,7 @@ enum Schema {
         migrator.registerMigration("v4-crm") { db in try db.execute(sql: v4) }
         migrator.registerMigration("v5-calendar") { db in try db.execute(sql: v5) }
         migrator.registerMigration("v6-calendar-writes") { db in try db.execute(sql: v6) }
+        migrator.registerMigration("v7-calendar-copies") { db in try db.execute(sql: v7) }
         return migrator
     }
 
@@ -414,5 +415,18 @@ enum Schema {
         events_json TEXT NOT NULL,
         UNIQUE (calendar_id, root_remote_id)
     );
+    """
+
+    private static let v7 = """
+    -- Properties the app does not show but a copy of the event has to keep, as the backend wrote them. NULL: not read
+    -- yet. Dropping the cursors makes the next synchronization read every calendar again and fill them in.
+    ALTER TABLE calendar_event ADD COLUMN provider_data TEXT;
+    UPDATE calendar SET cursor = NULL;
+
+    -- The write was refused together with others in one request and is now sent by itself.
+    ALTER TABLE calendar_write ADD COLUMN is_separate INTEGER NOT NULL DEFAULT 0;
+    -- How many earlier writes of the same edit are not confirmed. More than there are rows: the calendar they were for
+    -- was removed, and this one must not be sent (it may delete the event that was to be created there).
+    ALTER TABLE calendar_write ADD COLUMN waits_for INTEGER NOT NULL DEFAULT 0;
     """
 }
