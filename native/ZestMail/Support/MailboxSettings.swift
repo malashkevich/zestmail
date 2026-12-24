@@ -8,7 +8,7 @@ struct MailboxSettings {
         case remoteImageSenders = "reader.remoteImageSenders"
         case collapsedSections = "list.collapsedSections"
         case hubspotPanelOpen = "hubspot.panelOpen"
-        /// Plain text.
+        /// Plain text, of versions that had only one. It moves to the database at the first launch.
         case signature = "compose.signature"
     }
 
@@ -25,6 +25,7 @@ struct MailboxSettings {
     func strings(_ key: Key) -> [String] { defaults.stringArray(forKey: name(key)) ?? [] }
     func string(_ key: Key) -> String? { defaults.string(forKey: name(key)) }
     func bool(_ key: Key) -> Bool? { defaults.object(forKey: name(key)) as? Bool }
+    func remove(_ key: Key) { defaults.removeObject(forKey: name(key)) }
     func set(_ value: Any, for key: Key) { defaults.set(value, forKey: name(key)) }
 
     /// The mailbox is no longer on this Mac.

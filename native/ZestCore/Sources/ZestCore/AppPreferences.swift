@@ -58,15 +58,19 @@ public struct AppPreferences: Hashable, Sendable, Codable {
     public var replyKey: Reply
     /// The signature goes into replies and forwards too, not only into new messages.
     public var signsReplies: Bool
+    /// Sending a reply also archives the conversation, unless the user chooses the other button.
+    public var sendsAndArchives: Bool
 
     public init(appearance: Appearance = .system, mailNotifications: Bool = true, importantNotificationsOnly: Bool = false,
                 dockBadge: Bool = true, showsRemoteImages: Bool = false, markAsRead: MarkAsRead = .opened,
                 afterRemoval: AfterRemoval = .next, listDensity: ListDensity = .comfortable,
-                undoSendDelay: Int = AppPreferences.defaultUndoSendDelay, replyKey: Reply = .sender, signsReplies: Bool = true) {
+                undoSendDelay: Int = AppPreferences.defaultUndoSendDelay, replyKey: Reply = .sender, signsReplies: Bool = true,
+                sendsAndArchives: Bool = false) {
         self.appearance = appearance; self.mailNotifications = mailNotifications
         self.importantNotificationsOnly = importantNotificationsOnly; self.dockBadge = dockBadge
         self.showsRemoteImages = showsRemoteImages; self.markAsRead = markAsRead; self.afterRemoval = afterRemoval
         self.listDensity = listDensity; self.undoSendDelay = undoSendDelay; self.replyKey = replyKey; self.signsReplies = signsReplies
+        self.sendsAndArchives = sendsAndArchives
     }
 
     /// A setting that is missing or unreadable (another version of the app wrote it) gets its default, the others stay.
@@ -84,7 +88,8 @@ public struct AppPreferences: Hashable, Sendable, Codable {
                   listDensity: read(.listDensity, standard.listDensity),
                   undoSendDelay: Self.undoSendDelays.contains(delay) ? delay : standard.undoSendDelay,
                   replyKey: read(.replyKey, standard.replyKey),
-                  signsReplies: read(.signsReplies, standard.signsReplies))
+                  signsReplies: read(.signsReplies, standard.signsReplies),
+                  sendsAndArchives: read(.sendsAndArchives, standard.sendsAndArchives))
     }
 
     // MARK: - Storage
