@@ -10,13 +10,17 @@ final class ComposeWindows {
     private let store: Store
     private let engine: SyncEngine
     private let directory: PeopleDirectory
+    private let senders: SendersModel
     private let from: MailboxName
     private let preferences: PreferencesModel
     private var controllers: [DraftID: ComposeWindowController] = [:]
     var onSent: (DraftID) -> Void = { _ in }
+    /// A reply is about to be sent and its thread archived. The result is called when that is done.
+    var archivesThread: (ThreadID) -> () -> Void = { _ in {} }
 
-    init(store: Store, engine: SyncEngine, directory: PeopleDirectory, from: MailboxName, preferences: PreferencesModel) {
-        self.store = store; self.engine = engine; self.directory = directory; self.from = from; self.preferences = preferences
+    init(store: Store, engine: SyncEngine, directory: PeopleDirectory, senders: SendersModel, from: MailboxName, preferences: PreferencesModel) {
+        self.store = store; self.engine = engine; self.directory = directory; self.senders = senders
+        self.from = from; self.preferences = preferences
     }
 
     var isEmpty: Bool { controllers.isEmpty }
@@ -34,13 +38,14 @@ final class ComposeWindows {
         guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
         // While the database was being read, a second click may have opened the window.
         if let controller = controllers[id] { return controller.model }
-        let model = ComposeModel(draft: draft, from: from, engine: engine, preferences: preferences) { [directory] in directory.suggest($0) }
+        let model = ComposeModel(draft: draft, from: from, senders: senders, engine: engine, preferences: preferences) { [directory] in directory.suggest($0) }
         let controller = ComposeWindowController(model: model, after: controllers.values.first { $0.window.isKeyWindow }?.window)
         controller.onClosed = { [weak self] in self?.controllers[id] = nil }
         model.onSent = { [weak self, weak controller] in
             controller?.closeNow()
             self?.onSent(id)
         }
+        model.archivesThread = { [weak self] in self?.archivesThread($0) ?? {} }
         model.onDiscarded = { [weak controller] in controller?.closeNow() }
         controllers[id] = controller
         controller.show()
@@ -56,12 +61,15 @@ final class ComposeWindows {
     }
 }
 
-/// A compose window. The window itself catches ⌘⏎: otherwise the editor would take it for a line break.
+/// A compose window. The window itself catches ⌘⏎ and ⇧⌘⏎: otherwise the editor would take them for a line break.
 final class ComposeWindow: NSWindow {
     var onSend: () -> Void = {}
+    /// The other way to send, see `ComposeModel.canArchive`.
+    var onSendOtherwise: () -> Void = {}
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command, [36, 76].contains(event.keyCode) {
-            if !event.isARepeat { onSend() }
+        let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+        if [36, 76].contains(event.keyCode), modifiers == .command || modifiers == [.command, .shift] {
+            if !event.isARepeat { modifiers == .command ? onSend() : onSendOtherwise() }
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -74,6 +82,8 @@ final class ComposeWindowController: NSObject, NSWindowDelegate {
     let window: ComposeWindow
     var onClosed: () -> Void = {}
     private var isClosing = false
+    /// The questions before sending are being asked.
+    private var isAsking = false
 
     init(model: ComposeModel, after previous: NSWindow?) {
         self.model = model
@@ -86,10 +96,12 @@ final class ComposeWindowController: NSObject, NSWindowDelegate {
         window.delegate = self
         window.contentView = NSHostingView(rootView: ComposeView(model: model, actions: ComposeActions(
             send: { [weak self] in self?.send() },
+            sendOtherwise: { [weak self] in self?.sendOtherwise() },
             attach: { [weak self] in self?.chooseFiles() },
             discard: { [weak self] in self?.discard() },
             titleChanged: { [weak window] in window?.title = $0 })))
         window.onSend = { [weak self] in self?.send() }
+        window.onSendOtherwise = { [weak self] in self?.sendOtherwise() }
         if let previous {
             window.setFrame(previous.frame, display: false)
             window.setFrameTopLeftPoint(window.cascadeTopLeft(from: NSPoint(x: previous.frame.minX + 24, y: previous.frame.maxY - 24)))
@@ -122,21 +134,33 @@ final class ComposeWindowController: NSObject, NSWindowDelegate {
         if window.firstResponder is NSText { window.makeFirstResponder(nil) }
     }
 
-    func send() {
+    /// The way the settings say.
+    func send() { send(archiving: model.archivesByDefault) }
+
+    /// The other way. A message that answers nothing has only one.
+    func sendOtherwise() {
+        guard model.canArchive else { return NSSound.beep() }
+        send(archiving: !model.archivesByDefault)
+    }
+
+    private func send(archiving: Bool) {
+        guard !isAsking, !model.isSending else { return }
         commitFields()
-        guard model.mayHaveBeenSent else { return sendAskingForSubject() }
-        confirm(SendAgainQuestion.title, text: SendAgainQuestion.text, button: SendAgainQuestion.button) { [weak self] in
-            // The next question needs this one's sheet to be gone.
-            Task { self?.sendAskingForSubject() }
+        isAsking = true
+        Task {
+            defer { isAsking = false }
+            if await isReadyToSend() { await model.send(archiving: archiving) }
         }
     }
 
-    private func sendAskingForSubject() {
-        guard model.subject.allSatisfy(\.isWhitespace) else {
-            Task { await model.send() }
-            return
-        }
-        confirm("Send this message without a subject?", button: "Send") { [model] in Task { await model.send() } }
+    /// Asks about whatever may be a mistake, one thing after another.
+    private func isReadyToSend() async -> Bool {
+        if model.mayHaveBeenSent,
+           await !confirm(SendAgainQuestion.title, text: SendAgainQuestion.text, button: SendAgainQuestion.button) { return false }
+        if model.subject.allSatisfy(\.isWhitespace), await !confirm("Send this message without a subject?", button: "Send") { return false }
+        if await model.lacksAttachment(),
+           await !confirm("Send without an attachment?", text: "The message mentions an attachment, but nothing is attached.", button: "Send") { return false }
+        return true
     }
 
     private func discard() {
@@ -144,18 +168,18 @@ final class ComposeWindowController: NSObject, NSWindowDelegate {
             Task { await model.discard() }
             return
         }
-        confirm("Discard this draft?", text: "You can’t undo this.", button: "Discard", isDestructive: true) { [model] in
-            Task { await model.discard() }
+        Task {
+            if await confirm("Discard this draft?", text: "You can’t undo this.", button: "Discard", isDestructive: true) { await model.discard() }
         }
     }
 
-    private func confirm(_ title: String, text: String = "", button: String, isDestructive: Bool = false, action: @escaping () -> Void) {
+    private func confirm(_ title: String, text: String = "", button: String, isDestructive: Bool = false) async -> Bool {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
         alert.addButton(withTitle: button).hasDestructiveAction = isDestructive
         alert.addButton(withTitle: "Cancel")
-        alert.beginSheetModal(for: window) { if $0 == .alertFirstButtonReturn { action() } }
+        return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
     }
 
     private func chooseFiles() {

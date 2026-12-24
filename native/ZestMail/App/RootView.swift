@@ -32,7 +32,7 @@ struct RootView: View {
         .sheet(isPresented: Binding { model.isAddingAccount } set: { if !$0 { model.cancelAddingAccount() } }) {
             AddAccountSheet(model: model)
         }
-        .frame(minWidth: 900, minHeight: 520)
+        .frame(minWidth: 960, minHeight: 520)
         .ignoresSafeArea()
         .onAppear {
             let openWindow = self.openWindow

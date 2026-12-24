@@ -72,7 +72,14 @@ enum GoogleEndpoints {
         "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
         "https://www.googleapis.com/auth/calendar.freebusy",
     ]
-    static let scopes = ["openid", "email", mailScope] + calendarScopes
+    static let people = "https://people.googleapis.com/v1/"
+    /// Reading the address book: the user's contacts, and those Google collects from the correspondence. Optional like the
+    /// calendar. The addresses the user can send from need nothing more than `mailScope`.
+    static let contactScopes = [
+        "https://www.googleapis.com/auth/contacts.readonly",
+        "https://www.googleapis.com/auth/contacts.other.readonly",
+    ]
+    static let scopes = ["openid", "email", mailScope] + calendarScopes + contactScopes
 }
 
 /// Token endpoint response: https://developers.google.com/identity/protocols/oauth2/native-app

@@ -250,10 +250,10 @@ public final class GoogleConnector: BrowserSignInConnector {
 
     private func account(for stored: StoredTokens) -> ConnectedAccount {
         let tokens = TokenProvider(client: client, store: store, email: stored.email, initial: stored, now: now)
-        return ConnectedAccount(kind: kind, email: stored.email,
-                                backend: GmailBackend(tokens: tokens, transport: transport,
-                                                      pollInterval: pollInterval, sleep: sleep),
-                                calendar: GoogleCalendarBackend(tokens: tokens, transport: transport, sleep: sleep))
+        let mail = GmailBackend(tokens: tokens, transport: transport, pollInterval: pollInterval, sleep: sleep)
+        return ConnectedAccount(kind: kind, email: stored.email, backend: mail,
+                                calendar: GoogleCalendarBackend(tokens: tokens, transport: transport, sleep: sleep),
+                                identities: mail, contacts: GooglePeopleBackend(tokens: tokens, transport: transport, sleep: sleep))
     }
 
     /// The mailbox address, and at the same time a check that Gmail lets us in: otherwise an API that is not

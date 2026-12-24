@@ -44,6 +44,21 @@ public struct EventID: Hashable, Sendable, Codable, RawRepresentable, DatabaseVa
     public init(rawValue: Int64) { self.rawValue = rawValue }
 }
 
+public struct IdentityID: Hashable, Sendable, Codable, RawRepresentable, DatabaseValueConvertible {
+    public let rawValue: Int64
+    public init(rawValue: Int64) { self.rawValue = rawValue }
+}
+
+public struct SignatureID: Hashable, Sendable, Codable, RawRepresentable, DatabaseValueConvertible {
+    public let rawValue: Int64
+    public init(rawValue: Int64) { self.rawValue = rawValue }
+}
+
+public struct ContactID: Hashable, Sendable, Codable, RawRepresentable, DatabaseValueConvertible {
+    public let rawValue: Int64
+    public init(rawValue: Int64) { self.rawValue = rawValue }
+}
+
 /// Dates are stored as an integer number of milliseconds: comparison in SQL is exact, indexes are compact.
 extension Date {
     var databaseMillis: Int64 { Int64((timeIntervalSince1970 * 1000).rounded(.down)) }

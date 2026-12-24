@@ -42,10 +42,8 @@ final class MailSession: Identifiable {
     /// The settings shared by all mailboxes.
     let preferences: PreferencesModel
     let remoteImages: RemoteImages
-    /// Plain text that new messages start with; empty means none.
-    var signature: String {
-        didSet { if signature != oldValue { settings.set(signature, for: .signature) } }
-    }
+    /// The addresses to write from, and the signatures.
+    let senders: SendersModel
     private let calendar: CalendarLink?
     private let notifier: MailNotifier
 
@@ -129,7 +127,7 @@ final class MailSession: Identifiable {
         needsSignIn = isSignedOut
         self.settings = settings
         self.preferences = preferences
-        signature = settings.string(.signature) ?? ""
+        senders = SendersModel(store: store, account: accountID)
         let remoteImages = RemoteImages(settings: settings, preferences: preferences)
         self.remoteImages = remoteImages
         self.calendar = calendar
@@ -142,7 +140,7 @@ final class MailSession: Identifiable {
         conversation = ConversationModel(store: store, engine: engine, images: remoteImages, calendar: calendar)
         directory = PeopleDirectory(store: store, account: accountID, owner: email)
         search = SearchModel(store: store, engine: engine, account: accountID, directory: directory, owner: email, settings: settings)
-        composers = ComposeWindows(store: store, engine: engine, directory: directory, from: name, preferences: preferences)
+        composers = ComposeWindows(store: store, engine: engine, directory: directory, senders: senders, from: name, preferences: preferences)
         self.hubspot = hubspot.map { HubspotModel(service: $0, owner: email, settings: settings) }
         notifier = MailNotifier(store: store, account: accountID, center: notifications)
         self.hubspot?.aliases = { [weak self] in self?.messageList.inbox.aliases ?? [] }
@@ -152,6 +150,8 @@ final class MailSession: Identifiable {
         search.containers = { [weak self] in self?.sidebar.searchContainers ?? [] }
         directory.onChange = { [weak self] in self?.search.directoryChanged() }
         composers.onSent = { [weak self] id in self?.toast = .queued(id) }
+        composers.archivesThread = { [weak self] in self?.leavingThread($0) ?? {} }
+        senders.onProblem = { [weak self] in self?.showNotice($0) }
         conversation.onOpenFollowsEarlier = { [weak self] in self?.reader.followsEarlier = $0 }
         // The message disappeared from the database (deleted for good on the server): close it.
         reader.onMessageGone = { [weak self] id in
@@ -168,6 +168,7 @@ final class MailSession: Identifiable {
         sidebar.start()
         messageList.start()
         directory.start()
+        senders.start(earlier: settings.string(.signature)) { [settings] in settings.remove(.signature) }
         hubspot?.start()
         notifier.start(newMail: engine.newMail())
         let store = self.store, engine = self.engine, account = accountID
@@ -388,44 +389,34 @@ final class MailSession: Identifiable {
     // MARK: - Composing
 
     func compose() {
-        let signature = signature
-        openComposer { try await $0.createDraft(signature: signature) }
+        openComposer { try await $0.createDraft(signed: true) }
     }
 
     func compose(to address: EmailAddress) {
-        let signature = signature
-        openComposer { try await $0.createDraft(DraftContent(to: [address]), signature: signature) }
+        openComposer { try await $0.createDraft(DraftContent(to: [address]), signed: true) }
     }
 
     /// A `mailto:` link: from a message or from another app.
     func compose(_ link: MailtoURL) {
         func addresses(_ list: [ParsedAddress]) -> [EmailAddress] { list.map { EmailAddress(name: $0.name, email: $0.email) } }
         var content = DraftContent(to: addresses(link.to), cc: addresses(link.cc), bcc: addresses(link.bcc), subject: link.subject)
-        let signature = signature
-        guard let text = link.html else { return openComposer { [content] in try await $0.createDraft(content, signature: signature) } }
-        // The engine signs only an empty message: this one gets the signature under its text here.
-        content.html = text
-        if let html = MessageSignature.html(signature) {
-            content.html += "<p></p>" + html
-            content.signature = signature
-        }
-        openComposer { [content] in try await $0.createDraft(content) }
+        // The engine puts the signature under the text of the link, if there is any.
+        content.html = link.html ?? ""
+        openComposer { [content] in try await $0.createDraft(content, signed: true, underText: true) }
     }
 
     /// Reply to the open message or forward it. The draft opens for editing.
     func reply(_ kind: ReplyKind) {
         guard let row = reader.currentRow ?? selectedMessageID.flatMap(row(for:)) else { return }
-        let signature = replySignature
-        openComposer { try await row.isDraft ? $0.editDraft(row.id) : $0.createDraft(kind, to: row.id, signature: signature) }
+        let signed = preferences.value.signsReplies
+        openComposer { try await row.isDraft ? $0.editDraft(row.id) : $0.createDraft(kind, to: row.id, signed: signed) }
     }
 
     /// Reply to a message that is not necessarily open.
     func reply(_ kind: ReplyKind, to id: MessageID) {
-        let signature = replySignature
-        openComposer { try await $0.createDraft(kind, to: id, signature: signature) }
+        let signed = preferences.value.signsReplies
+        openComposer { try await $0.createDraft(kind, to: id, signed: signed) }
     }
-
-    private var replySignature: String? { preferences.value.signsReplies ? signature : nil }
 
     /// R replies the way the user has chosen, A the other way.
     func replyKey(for kind: ReplyKind) -> String {
@@ -916,6 +907,18 @@ final class MailSession: Identifiable {
         selectedMessageID = preferences.value.afterRemoval.successor(of: index, in: order, leaving: Set(ids))
     }
 
+    /// A reply is about to go out and archive its conversation, which the engine does together with sending.
+    /// - Returns: to be called when it has: opens what the settings say, if the conversation is still open.
+    private func leavingThread(_ thread: ThreadID) -> () -> Void {
+        guard isActive, !search.isActive, selectedMailboxRole == .inbox, let current = selectedMessageID,
+              row(for: current)?.threadID == thread, let shown = messageList.rowID(for: current),
+              let index = displayOrder.firstIndex(of: shown) else { return {} }
+        let next = preferences.value.afterRemoval.successor(of: index, in: displayOrder, leaving: [shown])
+        return { [weak self] in
+            if self?.selectedMessageID == current { self?.selectedMessageID = next }
+        }
+    }
+
     private static func failureText(_ item: ActionItem) -> String {
         let what = switch item.action {
         case .setRead(true): "mark as read"
@@ -1071,6 +1074,7 @@ final class MailSession: Identifiable {
         conversation.cancel()
         search.cancel()
         directory.cancel()
+        senders.cancel()
         hubspot?.cancel()
     }
 

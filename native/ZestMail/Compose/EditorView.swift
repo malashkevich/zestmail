@@ -7,6 +7,8 @@ struct EditorFormat: Equatable {
     var bold = false, italic = false, underline = false
     var bulletList = false, orderedList = false, blockquote = false
     var link = ""
+    /// There is a signature with a layout of its own, which can be replaced but not edited.
+    var hasLaidOutSignature = false
 }
 
 /// The message text editor: TipTap in WKWebView.
@@ -15,6 +17,8 @@ struct EditorFormat: Equatable {
 /// navigation is cancelled. The editor script is ours, from the app's resources, and runs in a separate world.
 @MainActor
 final class EditorController: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    /// What is being written. A signature in the settings has no block around it, unlike the one in a message.
+    enum Mode: String { case message, signature }
     enum Command: String { case toggleBold, toggleItalic, toggleUnderline, toggleBulletList, toggleOrderedList, toggleBlockquote }
 
     let webView: ComposeWebView
@@ -26,13 +30,15 @@ final class EditorController: NSObject, WKNavigationDelegate, WKScriptMessageHan
     private static let world = WKContentWorld.world(name: "zestmail.editor")
     private let html: String
     private let quote: String?
+    private let mode: Mode
     private var expectingLoad = false
     private(set) var isReady = false
     private var wantsFocus = false
 
-    init(html: String, quote: String?) {
+    init(html: String, quote: String? = nil, mode: Mode = .message) {
         self.html = html
         self.quote = quote
+        self.mode = mode
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.defaultWebpagePreferences.allowsContentJavaScript = false
@@ -76,6 +82,12 @@ final class EditorController: NSObject, WKNavigationDelegate, WKScriptMessageHan
 
     func run(_ command: Command) { Task { await call("zest.run(command)", ["command": command.rawValue]) } }
     func setLink(_ url: String) { Task { await call("zest.link(url)", ["url": url]) } }
+    /// Puts the signature in the place of the one in the message, or at its end. nil removes it.
+    func setSignature(_ html: String?) async {
+        // It may be chosen before the page has loaded.
+        for _ in 0..<100 where !isReady { try? await Task.sleep(for: .milliseconds(50)) }
+        await call("zest.setSignature(html)", ["html": html ?? ""])
+    }
     func insert(_ html: String) async { await call("zest.insert(html)", ["html": html]) }
 
     func focus() {
@@ -107,7 +119,8 @@ final class EditorController: NSObject, WKNavigationDelegate, WKScriptMessageHan
             func flag(_ name: String) -> Bool { body[name] as? Bool ?? false }
             onFormat(EditorFormat(bold: flag("bold"), italic: flag("italic"), underline: flag("underline"),
                                   bulletList: flag("bulletList"), orderedList: flag("orderedList"),
-                                  blockquote: flag("blockquote"), link: body["link"] as? String ?? ""))
+                                  blockquote: flag("blockquote"), link: body["link"] as? String ?? "",
+                                  hasLaidOutSignature: flag("hasLayout")))
         default: break
         }
     }
@@ -118,7 +131,8 @@ final class EditorController: NSObject, WKNavigationDelegate, WKScriptMessageHan
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         Task {
-            guard await call("zest.init(html, quote); return 'ok'", ["html": html, "quote": quote ?? ""]) == "ok" else {
+            guard await call("zest.init(html, quote, mode); return 'ok'",
+                             ["html": html, "quote": quote ?? "", "mode": mode.rawValue]) == "ok" else {
                 return onProblem("The editor couldn’t be loaded.")
             }
             isReady = true
@@ -160,6 +174,11 @@ final class EditorController: NSObject, WKNavigationDelegate, WKScriptMessageHan
         .tiptap img.ProseMirror-selectednode { outline: 2px solid var(--accent); }
         .tiptap pre { white-space: pre-wrap; font: 12px ui-monospace, monospace; }
         .tiptap p.is-editor-empty:first-child::before { content: attr(data-placeholder); color: var(--dim); float: left; height: 0; pointer-events: none; }
+        /* Laid out by someone else, like the quote: on white. */
+        @media (prefers-color-scheme: dark) { .zest-signature[contenteditable="false"] { background: #fff; color: #222; color-scheme: light; padding: 8px; border-radius: 6px; } }
+        .zest-signature.ProseMirror-selectednode { outline: 2px solid var(--accent); }
+        /* Nothing is loaded from the network here, so an image from the web shows as a tile. */
+        .zest-signature img:not([src^="data:"]) { min-width: 32px; min-height: 32px; background: var(--line); border-radius: 4px; }
         #quote { padding: 0 20px 16px; }
         #quote button { font: 600 11px -apple-system; color: var(--dim); background: none; border: 1px solid var(--line); border-radius: 4px; padding: 1px 7px; margin-right: 6px; }
         /* The quote is someone else's message with its own colors: it stays on white in the dark theme too. */

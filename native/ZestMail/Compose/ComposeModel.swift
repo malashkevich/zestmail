@@ -3,6 +3,7 @@ import Observation
 import UniformTypeIdentifiers
 import ZestCore
 import ZestEngine
+import ZestMime
 import ZestStore
 
 /// One open message being written. Edits are saved to the database while typing.
@@ -11,6 +12,10 @@ final class ComposeModel {
     let id: DraftID
     /// The mailbox the message is sent from.
     let from: MailboxName
+    /// The address in From, one of `senders`. nil: the mailbox's own.
+    private(set) var sender: String?
+    /// The signature the message has, as far as the app has put it there.
+    private(set) var signature: SignatureID?
     var to: [EmailAddress] { didSet { changed() } }
     var cc: [EmailAddress] { didSet { changed() } }
     var bcc: [EmailAddress] { didSet { changed() } }
@@ -25,7 +30,10 @@ final class ComposeModel {
 
     @ObservationIgnored let editor: EditorController
     @ObservationIgnored let suggest: @MainActor (String) -> [EmailAddress]
+    @ObservationIgnored let senders: SendersModel
     @ObservationIgnored private let preferences: PreferencesModel
+    /// See `ComposeWindows`.
+    @ObservationIgnored var archivesThread: (ThreadID) -> () -> Void = { _ in {} }
     @ObservationIgnored var onSent: () -> Void = {}
     @ObservationIgnored var onDiscarded: () -> Void = {}
 
@@ -34,15 +42,19 @@ final class ComposeModel {
     @ObservationIgnored private var saved: DraftContent
     @ObservationIgnored private var html: String
     @ObservationIgnored private var quote: String?
+    @ObservationIgnored private var signatureHTML: String?
+    /// Another signature is on its way into the text.
+    @ObservationIgnored private var signing: Task<Void, Never>?
     @ObservationIgnored private var autosave: Task<Void, Never>?
     @ObservationIgnored private var lastSave: Task<Void, any Error>?
     @ObservationIgnored private var isFinished = false
 
-    init(draft: DraftItem, from: MailboxName, engine: SyncEngine, preferences: PreferencesModel,
+    init(draft: DraftItem, from: MailboxName, senders: SendersModel, engine: SyncEngine, preferences: PreferencesModel,
          suggest: @escaping @MainActor (String) -> [EmailAddress]) {
         id = draft.id
         mayHaveBeenSent = draft.mayHaveBeenSent
         self.from = from
+        self.senders = senders
         self.engine = engine
         self.suggest = suggest
         self.preferences = preferences
@@ -54,6 +66,9 @@ final class ComposeModel {
         subject = content.subject
         html = content.html
         quote = content.quote
+        sender = content.from
+        signature = content.signatureID
+        signatureHTML = content.signatureHTML
         attachments = draft.attachments
         showsCopies = !content.cc.isEmpty || !content.bcc.isEmpty
         editor = EditorController(html: content.html, quote: content.quote)
@@ -72,8 +87,39 @@ final class ComposeModel {
         var content = saved
         content.to = to; content.cc = cc; content.bcc = bcc
         content.subject = subject; content.html = html; content.quote = quote
+        content.from = sender; content.signatureID = signature; content.signatureHTML = signatureHTML
         return content
     }
+
+    // MARK: - The sender
+
+    /// nil: the address has been removed since, so the message cannot go out from it.
+    var identity: SenderIdentity? { sender == nil ? senders.settings.defaultIdentity : senders.settings.identity(sender) }
+
+    /// The signature follows the address, unless the user has chosen another one or none for this message.
+    func write(from identity: SenderIdentity) {
+        guard identity.email != sender else { return }
+        let settings = senders.settings, usual = settings.signature(of: self.identity)?.id
+        sender = identity.email
+        changed()
+        // An unsigned reply stays unsigned.
+        if signature == usual, signature != nil || !isReply || preferences.value.signsReplies { sign(with: settings.signature(of: identity)) }
+    }
+
+    /// Puts the signature in the place of the one that is there. nil removes it.
+    func sign(with new: MailSignature?) {
+        let html = new.flatMap { MessageSignature.isEmpty($0.html) ? nil : $0.html }
+        signature = new?.id
+        signatureHTML = html
+        changed()
+        let previous = signing
+        signing = Task { [editor] in
+            await previous?.value
+            await editor.setSignature(html)
+        }
+    }
+
+    private var isReply: Bool { saved.kind != .new }
 
     // MARK: - Saving
 
@@ -103,6 +149,7 @@ final class ComposeModel {
 
     private func flush() async throws {
         autosave?.cancel()
+        await signing?.value
         if let html = await editor.currentHTML() { self.html = html }
         try await save()
     }
@@ -137,7 +184,23 @@ final class ComposeModel {
 
     // MARK: - Finishing
 
-    func send() async {
+    /// The message answers a conversation that can be archived together with sending.
+    var canArchive: Bool { saved.kind == .reply && saved.threadID != nil }
+    /// What the main button does.
+    var archivesByDefault: Bool { canArchive && preferences.value.sendsAndArchives }
+
+    /// The text speaks of an attachment and there is none.
+    func lacksAttachment() async -> Bool {
+        await signing?.value
+        if let html = await editor.currentHTML() { self.html = html }
+        // One may be being copied.
+        _ = await lastSave?.result
+        guard attachments.isEmpty, AttachmentMention.isPresent(in: html) else { return false }
+        // A pasted picture may be what is meant.
+        return !MessageSignature.removed(from: html).contains("<img src=\"data:")
+    }
+
+    func send(archiving: Bool = false) async {
         guard !isSending, !isFinished else { return }
         isSending = true
         problem = nil
@@ -148,7 +211,14 @@ final class ComposeModel {
             _ = await lastSave?.result
             if problem != nil { return }
             let delay = preferences.undoSendDelay
-            if mayHaveBeenSent { try await engine.sendAgain(id, undoDelay: delay) } else { try await engine.send(id, undoDelay: delay) }
+            let isArchiving = archiving && canArchive
+            let leave = isArchiving ? saved.threadID.map(archivesThread) : nil
+            if mayHaveBeenSent {
+                try await engine.sendAgain(id, undoDelay: delay, archiving: isArchiving)
+            } else {
+                try await engine.send(id, undoDelay: delay, archiving: isArchiving)
+            }
+            leave?()
             isFinished = true
             onSent()
         } catch {

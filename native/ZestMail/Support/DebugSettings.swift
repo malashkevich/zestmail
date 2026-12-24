@@ -3,6 +3,7 @@ import AppKit
 import ZestCore
 import ZestDesktop
 import ZestEngine
+import ZestMime
 import ZestStore
 
 // `-debug-settings`: what the settings change in the app, then the settings window itself, every section in both themes.
@@ -22,7 +23,7 @@ extension DebugSupport {
         await settingsReading(model: model, session: session, fake: fake)
         await settingsSections(model: model, session: session, fake: fake)
         check("settings: they are saved", AppPreferences(from: model.environment.settings) == model.preferences.value
-              && session.settings.string(.signature) == session.signature)
+              && session.senders.settings.signature(of: session.senders.settings.defaultIdentity)?.html.contains("Alex Morgan") == true)
         log("DONE")
     }
 
@@ -46,6 +47,13 @@ extension DebugSupport {
         preferences.value.dockBadge = true
         check("settings: the badge", badge != nil && isOff && NSApp.dockTile.badgeLabel == badge, badge ?? "-")
         session.selectedMessageID = nil
+    }
+
+    /// Gives the mailbox this signature.
+    private static func sign(_ text: String, in session: MailSession) async {
+        guard let html = MessageSignature.html(text) else { return }
+        try? await session.store.adoptSignature(html: html, account: session.accountID)
+        _ = await wait(seconds: 3) { session.senders.settings.signature(of: session.senders.settings.defaultIdentity)?.html == html }
     }
 
     private static func settingsNotifications(model: AppModel, session: MailSession, fake: FakeBackend) async {
@@ -180,7 +188,7 @@ extension DebugSupport {
             controller?.window.performClose(nil)
             _ = await wait(seconds: 5) { session.composers.isEmpty }
         }
-        session.signature = "Debug Signature\nR&D <team>"
+        await sign("Debug Signature\nR&D <team>", in: session)
 
         // A new message that nobody wrote in leaves nothing behind.
         session.compose()
@@ -313,7 +321,7 @@ extension DebugSupport {
     private static func settingsSections(model: AppModel, session: MailSession, fake: FakeBackend) async {
         // Something to show in every list.
         for sender in ["news@harbor.example", "hello@studio-north.example"] { session.remoteImages.setTrusted(sender, true) }
-        session.signature = "Alex Morgan\nProduct, Northwind\n+1 555 010 0199"
+        await sign("Alex Morgan\nProduct, Northwind\n+1 555 010 0199", in: session)
         guard let main = mainWindow, let comma = key(43, ",", .command, in: main) else { return check("settings: open", false) }
         model.settingsPane = .general
         _ = NSApp.mainMenu?.performKeyEquivalent(with: comma)

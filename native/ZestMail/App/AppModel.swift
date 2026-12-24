@@ -40,6 +40,8 @@ final class AppModel {
     }
     /// The calendars of every account. nil until the database is open.
     private(set) var calendar: CalendarModel?
+    /// The address book of every account. nil until the database is open.
+    private(set) var contacts: ContactsModel?
 
     /// All mailboxes, in the order they were added.
     private(set) var sessions: [MailSession] = [] {
@@ -122,6 +124,7 @@ final class AppModel {
             self?.session?.wasLookedAt()
             self?.sessions.forEach { $0.refresh() }
             self?.calendar?.refresh()
+            self?.contacts?.refresh()
         }
     }
 
@@ -153,6 +156,8 @@ final class AppModel {
                 if let self, section == .mail { session?.showNotice(text) }
             }
             self.calendar = calendar
+            let contacts = ContactsModel(store: store)
+            self.contacts = contacts
             let reminders = EventReminderNotifier(store: store, center: environment.notifications, settings: environment.settings,
                                                   isEnabled: calendar.preferences.remindersEnabled)
             calendar.onPreferencesChange = { [weak calendar, weak reminders] in
@@ -173,6 +178,7 @@ final class AppModel {
                 do {
                     sessions.append(try await makeSession(account, backend: backend, isSignedOut: connected == nil))
                     calendar.attach(account.id, backend: connected?.calendar)
+                    contacts.attach(account.id, to: connected)
                 } catch {
                     problems.append("Couldn’t open \(account.email). \(ErrorText.describe(error))")
                 }
@@ -183,6 +189,7 @@ final class AppModel {
                     let account = try await register(connected)
                     sessions.append(try await makeSession(account, backend: connected.backend))
                     calendar.attach(account.id, backend: connected.calendar)
+                    contacts.attach(account.id, to: connected)
                 } catch {
                     problems.append("Couldn’t open \(connected.email). \(ErrorText.describe(error))")
                 }
@@ -306,6 +313,26 @@ final class AppModel {
         show(session)
     }
 
+    /// A conversation chosen outside the main window.
+    func open(_ conversation: PersonConversation) {
+        guard let session = sessions.first(where: { $0.accountID == conversation.accountID }) else { return }
+        section = .mail
+        show(session)
+        showMainWindow()
+        session.openFromInbox(conversation.id)
+    }
+
+    /// VIPs are kept per mailbox, and a person is the same in all of them.
+    func isVIP(_ emails: [String]) -> Bool {
+        sessions.contains { session in emails.contains { session.isVIP(EmailAddress(email: $0)) } }
+    }
+
+    func setVIP(_ emails: [String], _ isVIP: Bool) {
+        for session in sessions {
+            for email in emails { session.setVIP(EmailAddress(email: email), isVIP) }
+        }
+    }
+
     // MARK: - Adding a mailbox
 
     func addAccount() {
@@ -359,8 +386,9 @@ final class AppModel {
             show(session)
             session.start()
         }
-        // Always anew: calendar access may be what this sign-in was for, and only the new backend has it.
+        // Always anew: calendar or contacts access may be what this sign-in was for, and only the new backend has it.
         calendar?.attach(account.id, backend: connected.calendar)
+        contacts?.attach(account.id, to: connected)
         updateSystemEvents()
         isAddingAccount = false
         // The user is in the browser now.
@@ -396,6 +424,7 @@ final class AppModel {
         guard let index = sessions.firstIndex(where: { $0 === session }) else { return }
         sessions.remove(at: index)
         calendar?.detach(session.accountID)
+        contacts?.detach(session.accountID)
         if activeID == session.accountID {
             activeID = nil
             if !sessions.isEmpty { show(sessions[min(index, sessions.count - 1)]) }

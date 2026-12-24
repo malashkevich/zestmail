@@ -5,7 +5,11 @@ import ZestCore
 public struct SavedContact: Sendable, Hashable {
     public var name: String
     public var emails: [String]
-    public init(name: String, emails: [String]) { self.name = name; self.emails = emails }
+    /// The mail service has collected the address by itself: worth suggesting, but nobody the user has chosen to keep.
+    public var isCollected: Bool
+    public init(name: String, emails: [String], isCollected: Bool = false) {
+        self.name = name; self.emails = emails; self.isCollected = isCollected
+    }
 }
 
 /// A person from the contacts and correspondence of one account: suggestions, recognizing a name in the query,
@@ -60,8 +64,9 @@ public func buildMailPeople(contacts: [SavedContact] = [], messages: some Sequen
         return position
     }
 
-    for contact in contacts {
-        for email in contact.emails { _ = add(email, name: contact.name, saved: true) }
+    // The saved ones first: their names win, and an address in both lists counts as saved.
+    for contact in contacts.filter({ !$0.isCollected }) + contacts.filter(\.isCollected) {
+        for email in contact.emails { _ = add(email, name: contact.name, saved: !contact.isCollected) }
     }
     for message in messages {
         var isOwn = false
@@ -219,11 +224,13 @@ private func peopleNamed(_ words: [String], in people: [MailPerson]) -> [EmailAd
     return best.map(\.address)
 }
 
-/// Mutual correspondence, then recent outgoing, contacts, frequency. The volume of incoming mail is capped: a
+/// Mutual correspondence, then contacts and those written to often, recent outgoing, frequency. The volume of incoming mail is capped: a
 /// newsletter must not push people out.
 private func hasCloserHistory(_ a: MailPerson, than b: MailPerson) -> Bool {
     let mutualA = a.sent > 0 && a.received > 0, mutualB = b.sent > 0 && b.received > 0
     if mutualA != mutualB { return mutualA }
+    let familiarA = a.isSaved || a.sent >= 3, familiarB = b.isSaved || b.sent >= 3
+    if familiarA != familiarB { return familiarA }
     if a.lastSent != b.lastSent { return (a.lastSent ?? .distantPast) > (b.lastSent ?? .distantPast) }
     if a.isSaved != b.isSaved { return a.isSaved }
     if a.sent != b.sent { return a.sent > b.sent }

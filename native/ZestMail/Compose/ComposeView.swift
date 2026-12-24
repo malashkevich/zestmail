@@ -3,6 +3,8 @@ import ZestStore
 
 struct ComposeActions {
     var send: () -> Void
+    /// The other of "Send" and "Send & Archive".
+    var sendOtherwise: () -> Void
     var attach: () -> Void
     var discard: () -> Void
     var titleChanged: (String) -> Void
@@ -17,10 +19,14 @@ struct ComposeView: View {
     var body: some View {
         VStack(spacing: 0) {
             row("From") {
-                Text(model.from.text)
-                    .font(Theme.Font.body)
-                    .foregroundStyle(Theme.Palette.textSecondary)
-                    .textSelection(.enabled)
+                if model.senders.settings.identities.count > 1 || model.identity == nil {
+                    SenderMenu(model: model)
+                } else {
+                    Text(model.from.text)
+                        .font(Theme.Font.body)
+                        .foregroundStyle(Theme.Palette.textSecondary)
+                        .textSelection(.enabled)
+                }
                 Spacer(minLength: 0)
             }
             row("To") {
@@ -131,10 +137,15 @@ struct ComposeView: View {
     private var toolbar: some View {
         HStack(spacing: Theme.Space.xs) {
             Button(action: actions.send) {
-                Label(model.isSending ? "Sending…" : "Send", systemImage: "paperplane.fill")
+                Label(model.isSending ? "Sending…" : sendTitle(archiving: model.archivesByDefault), systemImage: "paperplane.fill")
             }
             .buttonStyle(ZestButtonStyle())
-            .help(ActionHint.text("Send", key: "⌘⏎"))
+            .help(ActionHint.text(sendTitle(archiving: model.archivesByDefault), key: "⌘⏎"))
+            if model.canArchive {
+                Button(sendTitle(archiving: !model.archivesByDefault), action: actions.sendOtherwise)
+                    .buttonStyle(SubtleButtonStyle(height: 30))
+                    .help(ActionHint.text(sendTitle(archiving: !model.archivesByDefault), key: "⇧⌘⏎"))
+            }
             Spacer().frame(width: Theme.Space.s)
             tool("bold", "Bold", "⌘B", model.format.bold, .toggleBold)
             tool("italic", "Italic", "⌘I", model.format.italic, .toggleItalic)
@@ -144,6 +155,7 @@ struct ComposeView: View {
             tool("text.quote", "Quote", nil, model.format.blockquote, .toggleBlockquote)
             LinkButton(current: model.format.link) { model.editor.setLink($0) }
             Spacer(minLength: 0)
+            if !model.senders.settings.signatures.isEmpty { SignatureMenu(model: model) }
             ComposeToolButton(systemImage: "paperclip", help: "Attach Files", action: actions.attach)
             ComposeToolButton(systemImage: "trash", help: "Discard Draft", action: actions.discard)
         }
@@ -151,13 +163,83 @@ struct ComposeView: View {
         .frame(height: 48)
     }
 
+    private func sendTitle(archiving: Bool) -> String { archiving ? "Send & Archive" : "Send" }
+
     private func tool(_ icon: String, _ title: String, _ key: String?, _ isOn: Bool, _ command: EditorController.Command) -> some View {
         ComposeToolButton(systemImage: icon, help: ActionHint.text(title, key: key), isOn: isOn) { model.editor.run(command) }
     }
 }
 
+/// The address in From, when there is more than one to choose from.
+private struct SenderMenu: View {
+    let model: ComposeModel
+
+    var body: some View {
+        let identity = model.identity, text = identity.map { MailFormat.fullAddress($0.address) } ?? model.sender ?? ""
+        Menu {
+            Picker("From", selection: Binding { identity?.id } set: { id in
+                if let chosen = model.senders.settings.identities.first(where: { $0.id == id }) { model.write(from: chosen) }
+            }) {
+                ForEach(model.senders.settings.identities) { Text(MailFormat.fullAddress($0.address)).tag(Optional($0.id)) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            HStack(spacing: 6) {
+                Text(text).lineLimit(1).truncationMode(.middle)
+                Image(systemName: "chevron.down")
+                    .font(Theme.Font.smallIcon)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+            }
+            .font(Theme.Font.body)
+            .foregroundStyle(identity == nil ? Theme.Palette.danger : Theme.Palette.textSecondary)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .help(identity == nil ? "This address is no longer yours to write from. Choose another one." : "Choose the address to write from")
+        .accessibilityLabel("From")
+        .accessibilityValue(text)
+    }
+}
+
+/// Puts another signature in the place of the one in the message.
+private struct SignatureMenu: View {
+    let model: ComposeModel
+
+    @State private var isHovered = false
+
+    var body: some View {
+        Menu {
+            Picker("Signature", selection: Binding { model.signature } set: { id in
+                model.sign(with: model.senders.settings.signatures.first { $0.id == id })
+            }) {
+                Text("No Signature").tag(SignatureID?.none)
+                ForEach(model.senders.settings.signatures) { Text($0.name).tag(Optional($0.id)) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            Image(systemName: "signature")
+                .font(Theme.Font.icon)
+                .foregroundStyle(Theme.Palette.textSecondary)
+                .frame(width: 28, height: 28)
+                .background(RoundedRectangle(cornerRadius: 7).fill(isHovered ? Theme.Palette.hover : .clear))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .onHover { isHovered = $0 }
+        .help("Signature")
+        .accessibilityLabel("Signature")
+    }
+}
+
 /// A flat icon button of the compose toolbar: no border, a fill on hover and while the format is on.
-private struct ComposeToolButton: View {
+struct ComposeToolButton: View {
     let systemImage: String
     let help: String
     var isOn = false
@@ -213,7 +295,7 @@ struct ZestButtonStyle: ButtonStyle {
     }
 }
 
-private struct LinkButton: View {
+struct LinkButton: View {
     let current: String
     let apply: (String) -> Void
     @State private var isOpen = false

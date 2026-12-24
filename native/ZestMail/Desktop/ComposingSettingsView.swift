@@ -5,6 +5,7 @@ import ZestStore
 struct ComposingSettingsView: View {
     @Bindable var preferences: PreferencesModel
     let sessions: [MailSession]
+    let contacts: ContactsModel?
 
     @State private var mailbox: AccountID?
 
@@ -19,47 +20,32 @@ struct ComposingSettingsView: View {
                         $0 == .sender ? "Reply" : "Reply All"
                     }
                 }
+                SettingsToggle(title: "Archive after replying", detail: preferences.value.sendsAndArchives
+                                   ? "⌘⏎ sends a reply and archives the conversation. ⇧⌘⏎ only sends."
+                                   : "⌘⏎ only sends a reply. ⇧⌘⏎ sends and archives the conversation.",
+                               isOn: $preferences.value.sendsAndArchives)
             }
             if let session = sessions.chosen(mailbox) {
-                SettingsSection("Signature", detail: "Plain text, added to new messages. In a message you can change or remove it.") {
+                let isOnServer = contacts?.serverSenders[session.accountID]
+                SettingsSection("Addresses", detail: note(isOnServer)) {
                     SettingsMailboxRow(sessions: sessions, selection: Binding { session.accountID } set: { mailbox = $0 })
-                    SignatureField(session: session)
+                    SenderSettingsRows(session: session, isOnServer: isOnServer)
+                        .id(session.id)
+                }
+                SettingsSection("Signatures", detail: "Added to new messages. In a message you can change it, choose another one or remove it.") {
+                    SignatureSettingsRows(session: session)
                         .id(session.id)
                     SettingsToggle(title: "Add to replies and forwards", isOn: $preferences.value.signsReplies)
                 }
             }
         }
     }
-}
 
-private struct SignatureField: View {
-    @Bindable var session: MailSession
-    @FocusState private var isFocused: Bool
-
-    var body: some View {
-        TextEditor(text: $session.signature)
-            .font(Theme.Font.body)
-            .foregroundStyle(Theme.Palette.textPrimary)
-            .scrollContentBackground(.hidden)
-            .focused($isFocused)
-            .padding(.horizontal, Theme.Space.s)
-            .padding(.vertical, Theme.Space.m)
-            .frame(height: 116)
-            .settingsField(isFocused: isFocused)
-            .overlay(alignment: .topLeading) {
-                if session.signature.isEmpty {
-                    Text("No signature")
-                        .font(Theme.Font.body)
-                        .foregroundStyle(Theme.Palette.textTertiary)
-                        // The text view insets its text by 5.
-                        .padding(.horizontal, Theme.Space.s + 5)
-                        .padding(.vertical, Theme.Space.m)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            .accessibilityLabel("Signature of \(session.name.text)")
-            .padding(.top, Theme.Space.m)
-            .padding(.bottom, Theme.Space.l)
+    private func note(_ isOnServer: Bool?) -> String {
+        switch isOnServer {
+        case true?: "A reply goes out from the address the message came to. The addresses, their names and the default one are set up in the mailbox on the web."
+        case false?: "A reply goes out from the address the message came to. A new message goes out from the default one."
+        case nil: "Sign in again to change the addresses."
+        }
     }
 }

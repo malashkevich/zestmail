@@ -31,14 +31,22 @@ public struct DraftContent: Hashable, Sendable, Codable {
     public var inReplyTo: String?
     public var references: [String]
     public var threadID: ThreadID?
-    /// The signature `html` started with, as plain text.
+    /// The signature `html` started with, as plain text. Only in drafts of earlier versions.
     public var signature: String?
+    /// The address the message goes out from, one of `SenderSettings.identities`. nil: the account's own.
+    public var from: String?
+    /// The signature the message has now, and how it looked when it was put there.
+    public var signatureID: SignatureID?
+    public var signatureHTML: String?
+    /// The messages that were archived together with sending this one: they come back if the sending is undone.
+    public var archived: [MessageID]?
 
     public init(kind: Kind = .new, to: [EmailAddress] = [], cc: [EmailAddress] = [], bcc: [EmailAddress] = [],
                 subject: String = "", html: String = "", quote: String? = nil, inReplyTo: String? = nil,
-                references: [String] = [], threadID: ThreadID? = nil) {
+                references: [String] = [], threadID: ThreadID? = nil, from: String? = nil) {
         self.kind = kind; self.to = to; self.cc = cc; self.bcc = bcc; self.subject = subject; self.html = html
         self.quote = quote; self.inReplyTo = inReplyTo; self.references = references; self.threadID = threadID
+        self.from = from
     }
 
     public var recipients: [EmailAddress] { to + cc + bcc }
@@ -159,6 +167,26 @@ extension Store {
     }
 
     private static let edited = "is_dirty = 1, push_error = NULL, revision = revision + 1, updated_at = ?"
+
+    /// Not an edit of the message: a repeat of the same message stays the same one.
+    package func setArchived(_ messages: [MessageID]?, with id: DraftID) async throws {
+        try await write { db in
+            guard let json = try String.fetchOne(db, sql: "SELECT content_json FROM draft WHERE id = ?", arguments: [id]) else { return }
+            var content = try DatabaseJSON.decode(DraftContent.self, from: json)
+            content.archived = messages
+            try db.execute(sql: "UPDATE draft SET content_json = ? WHERE id = ?", arguments: [try DatabaseJSON.encode(content), id])
+        }
+    }
+
+    /// The messages of the conversation a draft answers that are in the Inbox now.
+    package func inboxMessages(answeredBy content: DraftContent, account: AccountID) async throws -> [MessageID] {
+        try await read { db in
+            try MessageID.fetchAll(db, sql: """
+                SELECT m.id FROM mailbox b JOIN message_mailbox mm ON mm.mailbox_id = b.id JOIN message m ON m.id = mm.message_id
+                WHERE b.account_id = ?1 AND b.role = 'inbox' AND m.detached_at IS NULL AND (m.thread_id = ?2 OR m.rfc_message_id = ?3) ORDER BY m.id
+                """, arguments: [account, content.threadID, content.inReplyTo])
+        }
+    }
 
     package func setDraftOpen(_ id: DraftID, _ isOpen: Bool) async throws {
         try await write { db in

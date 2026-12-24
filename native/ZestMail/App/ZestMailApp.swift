@@ -41,6 +41,15 @@ struct ZestMailApp: App {
                 AccountMenuItems(model: model, isMenuBar: true)
             }
         }
+        Window("Contacts", id: ContactsView.windowID) {
+            ContactsView(model: model)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(ContactsView.size)
+        .defaultLaunchBehavior(.suppressed)
+        // Its menu item is with the sections.
+        .commandsRemoved()
         Settings {
             SettingsView(model: model)
         }
@@ -105,10 +114,13 @@ private struct CreateEventCommand: View {
 private struct SectionCommands: View {
     let model: AppModel
 
+    @Environment(\.openWindow) private var openWindow
+
     var body: some View {
         Button("Refresh") {
             model.session?.refresh()
             model.calendar?.refresh()
+            model.contacts?.refresh()
         }
         .keyboardShortcut("r", modifiers: .command)
         Divider()
@@ -117,6 +129,8 @@ private struct SectionCommands: View {
             .keyboardShortcut("1", modifiers: [.command, .option])
         Button("Calendar") { show(.calendar) }
             .keyboardShortcut("2", modifiers: [.command, .option])
+        Button("Contacts") { openWindow(id: ContactsView.windowID) }
+            .keyboardShortcut("3", modifiers: [.command, .option])
     }
 
     private func show(_ section: AppModel.Section) {
