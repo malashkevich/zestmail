@@ -282,11 +282,11 @@ import ZestStore
         #expect(try await !h.isOnServer("My reply", in: .trash))
     }
 
-    @Test(arguments: modes) func marksHaveNothingToUndo(mode: ContainerKind) async throws {
+    @Test(arguments: modes) func nothingToUndo(mode: ContainerKind) async throws {
         let h = try await harness(mode)
         let id = try await h.row("Message 3").id
-        #expect(try await h.engine.perform(.setRead([id], true)).isEmpty)
-        #expect(try await h.engine.perform(.setFlagged([id], true)).isEmpty)
+        #expect(try await h.engine.perform(.setRead([id], false)).isEmpty)
+        #expect(try await h.engine.perform(.setFlagged([id], false)).isEmpty)
         #expect(try await h.engine.perform(.moveToInbox([id])).isEmpty)
     }
 

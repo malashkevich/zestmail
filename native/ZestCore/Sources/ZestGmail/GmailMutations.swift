@@ -8,9 +8,10 @@ extension GmailBackend {
 
     /// All label changes go through messages.batchModify (50 quota units per 1000 messages).
     ///
-    /// Trash goes through messages.trash, one message at a time (20 units). The documentation also allows the
-    /// TRASH label in batchModify but does not promise that it is the same thing; trash is the documented "move
-    /// to Trash", and it reports a missing message separately. The price is about 300 messages per minute.
+    /// Trash goes through messages.trash, one message at a time (20 units): it is the documented "move to Trash", and it
+    /// reports a missing message separately. That is about 300 messages per minute, too slow for a large selection, so
+    /// from `bulkTrashSize` on the TRASH label is set with batchModify: the documentation lists it among the labels that
+    /// can be applied by hand. If Gmail refuses, the messages go one by one.
     public func apply(_ mutation: Mutation) async throws {
         switch mutation {
         case .setRead(let ids, let isRead):
@@ -58,7 +59,15 @@ extension GmailBackend {
         }
     }
 
+    /// How many messages are worth trashing in one request.
+    static let bulkTrashSize = 50
+
     private func trash(_ ids: [RemoteMessageID]) async throws {
+        if ids.count >= Self.bulkTrashSize {
+            do { return try await modify(ids, add: ["TRASH"], remove: ["INBOX", "SPAM"]) } catch BackendError.server(400, _) {
+                GmailLog.event("batchModify refused TRASH for \(ids.count) messages, trashing one by one")
+            }
+        }
         _ = try await concurrentMap(Self.unique(ids)) { id in
             try await self.skippingMissing {
                 _ = try await self.send(GmailRequest(method: "POST", path: "messages/\(URLEncoding.escape(id))/trash",

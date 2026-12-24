@@ -18,7 +18,7 @@ extension SyncEngine {
     /// Throws `EngineError` if the action is impossible for this account; then nothing has changed. A refusal
     /// by the server comes later: the change is undone and the reason appears in `Store.failedActions(of:)`.
     ///
-    /// The result can be given to `undo`. It is empty for marks and for permanent deletion.
+    /// The result can be given to `undo`: however many messages there are, it is one step. It is empty for permanent deletion.
     @discardableResult
     public func perform(_ intent: MailIntent) async throws -> MailUndo {
         let (action, messages) = try await resolve(intent)
@@ -27,7 +27,7 @@ extension SyncEngine {
         return MailUndo(changes: changes)
     }
 
-    /// Puts the messages back where they were before the action: at once in the database, and through the queue on the
+    /// Puts the messages back where they were before the action, or gives them back their marks: at once in the database, and through the queue on the
     /// server. An action that has not been sent yet is never sent. Works offline.
     public func undo(_ undo: MailUndo) async throws {
         try await store.undo(undo.changes, account: account)
@@ -142,12 +142,8 @@ extension SyncEngine {
         case let .deletePermanently(ids):
             guard capabilities.deletesPermanently else { throw EngineError.permanentDeletionNotSupported }
             let discarded = Set(mailboxes.filter { $0.role == .trash || $0.role == .junk }.map(\.id))
-            var allowed: [MessageID] = []
-            for id in ids {
-                guard let message = try await store.message(id).fetch(), !discarded.isDisjoint(with: message.mailboxIDs) else { continue }
-                allowed.append(id)
-            }
-            return (.deletePermanently, allowed)
+            let places = try await store.mailboxIDs(ofMessages: ids).fetch()
+            return (.deletePermanently, ids.filter { !discarded.isDisjoint(with: places[$0] ?? []) })
         }
     }
 
@@ -252,13 +248,16 @@ extension SyncEngine {
                 try await store.fail(outgoing.items, failure: failure, account: account)
                 return []
             }
-            // A single message of the batch may be to blame: the others must not suffer.
+            // A single message of the batch may be to blame: the others must not suffer. The parts get smaller and
+            // smaller, so a large batch does not turn into hundreds of requests.
             var scopes: [StoredScope] = []
-            for (index, item) in outgoing.items.enumerated() {
+            let size = max(1, outgoing.items.count / 10)
+            for start in stride(from: 0, to: outgoing.items.count, by: size) {
+                let end = min(start + size, outgoing.items.count)
                 do {
-                    scopes += try await send(OutgoingActions(action: outgoing.action, items: [item]))
+                    scopes += try await send(OutgoingActions(action: outgoing.action, items: Array(outgoing.items[start..<end])))
                 } catch {
-                    let rest = OutgoingActions(action: outgoing.action, items: Array(outgoing.items[(index + 1)...]))
+                    let rest = OutgoingActions(action: outgoing.action, items: Array(outgoing.items[end...]))
                     try await store.requeue(rest, neverSent: false)
                     throw error
                 }

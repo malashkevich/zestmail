@@ -2,9 +2,7 @@ import Foundation
 
 /// The messages of one thread that are in the shown list: one row on the screen.
 public struct ListConversation: Identifiable, Hashable, Sendable {
-    public enum ID: Hashable, Sendable {
-        case thread(ThreadID), message(MessageID)
-    }
+    public typealias ID = ConversationKey
     public var id: ID
     /// Newest first, never empty.
     public var messages: [MessageRow]

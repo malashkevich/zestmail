@@ -140,7 +140,7 @@ struct MailTransaction {
     }
 
     /// Applies the action and queues it.
-    /// - Returns: whether something was added to the queue, and how the message moved (nil: it did not).
+    /// - Returns: whether something was added to the queue, and what has changed (nil: nothing).
     mutating func enqueue(_ action: MessageAction, on id: MessageID) throws -> (hasWork: Bool, change: MessageChange?) {
         guard let record = try self.record(id), !record.isDetached else { return (false, nil) }
         let existing = try actions(of: id)
@@ -171,6 +171,13 @@ struct MailTransaction {
             return (addNew, nil)
         }
         try recompute(record)
+        switch action {
+        case let .setRead(value):
+            return (addNew, value == record.state.isRead ? nil : MessageChange(id: id, wasRead: !value))
+        case let .setFlagged(value):
+            return (addNew, value == record.state.isFlagged ? nil : MessageChange(id: id, wasFlagged: !value))
+        default: break
+        }
         guard action.isLocation || action.isLabel, let after = try self.record(id)?.state.mailboxes,
               after != record.state.mailboxes else { return (addNew, nil) }
         return (addNew, MessageChange(id: id, before: record.state.mailboxes, after: after))

@@ -126,6 +126,79 @@ extension Store {
         }
     }
 
+    // MARK: Many messages at once
+
+    /// All conversations of the container that the list can show, newest first, also those it has not been scrolled to.
+    /// A message without a thread stands for itself.
+    /// - Parameter byThread: false gives every message a row of its own.
+    public func conversationKeys(in mailbox: MailboxID, byThread: Bool = true) -> StoreQuery<[ConversationKey]> {
+        query { db in
+            var seen = Set<ConversationKey>()
+            return try Row.fetchAll(db, sql: """
+                SELECT m.id, m.thread_id FROM message_mailbox mm JOIN message m ON m.id = mm.message_id
+                WHERE mm.mailbox_id = ?1 AND \(Self.isLoaded("mm.date", in: "?1")) ORDER BY mm.date DESC, mm.message_id DESC
+                """, arguments: [mailbox]).compactMap { row in
+                let key = (byThread ? row["thread_id"] as ThreadID? : nil).map(ConversationKey.thread) ?? .message(row["id"])
+                return seen.insert(key).inserted ? key : nil
+            }
+        }
+    }
+
+    /// The messages of these conversations that are in the container, newest first.
+    public func messages(ofConversations keys: [ConversationKey], in mailbox: MailboxID) -> StoreQuery<[MessageMarks]> {
+        var threads: [ThreadID] = [], messages: [MessageID] = []
+        for key in keys {
+            switch key {
+            case let .thread(id): threads.append(id)
+            case let .message(id): messages.append(id)
+            }
+        }
+        let lists = (Self.list(threads.map(\.rawValue)), Self.list(messages.map(\.rawValue)))
+        return query { db in
+            try Row.fetchAll(db, sql: """
+                SELECT m.id, m.thread_id, m.is_read, m.is_flagged FROM message m
+                JOIN message_mailbox mm ON mm.message_id = m.id AND mm.mailbox_id = ?1
+                WHERE m.detached_at IS NULL AND (m.thread_id IN (SELECT value FROM json_each(?2)) OR m.id IN (SELECT value FROM json_each(?3)))
+                ORDER BY m.date DESC, m.id DESC
+                """, arguments: [mailbox, lists.0, lists.1]).map(MessageMarks.init(row:))
+        }
+    }
+
+    /// The marks of these messages, in the order of `ids`. Messages that no longer exist are skipped.
+    public func marks(ofMessages ids: [MessageID]) -> StoreQuery<[MessageMarks]> {
+        let list = Self.list(ids.map(\.rawValue))
+        return query { db in
+            try Row.fetchAll(db, sql: """
+                SELECT m.id, m.thread_id, m.is_read, m.is_flagged FROM json_each(?) j JOIN message m ON m.id = j.value
+                WHERE m.detached_at IS NULL ORDER BY j.key
+                """, arguments: [list]).map(MessageMarks.init(row:))
+        }
+    }
+
+    /// Where these messages are.
+    public func mailboxIDs(ofMessages ids: [MessageID]) -> StoreQuery<[MessageID: Set<MailboxID>]> {
+        let list = Self.list(ids.map(\.rawValue))
+        return query { db in
+            var found: [MessageID: Set<MailboxID>] = [:]
+            for row in try Row.fetchAll(db, sql: """
+                SELECT message_id, mailbox_id FROM message_mailbox WHERE message_id IN (SELECT value FROM json_each(?))
+                """, arguments: [list]) { found[row["message_id"], default: []].insert(row["mailbox_id"]) }
+            return found
+        }
+    }
+
+    /// Every unread message of the container that is in the database.
+    public func unreadMessageIDs(in mailbox: MailboxID) -> StoreQuery<[MessageID]> {
+        query { db in
+            try MessageID.fetchAll(db, sql: """
+                SELECT message_id FROM message_mailbox WHERE mailbox_id = ? AND is_unread = 1 ORDER BY date DESC, message_id DESC
+                """, arguments: [mailbox])
+        }
+    }
+
+    /// The number of SQL parameters is limited, the length of a JSON text is not.
+    private static func list(_ ids: [Int64]) -> String { "[" + ids.map(String.init).joined(separator: ",") + "]" }
+
     // MARK: Message and thread
 
     /// The whole message. nil means it no longer exists.
@@ -200,6 +273,14 @@ extension Store {
     /// Actions not yet confirmed by the server, in order.
     public func pendingActions(of account: AccountID) -> StoreQuery<[ActionItem]> {
         actions(of: account, condition: "p.state <> 'failed'")
+    }
+
+    /// How many actions the server has not confirmed yet.
+    public func pendingActionCount(of account: AccountID) -> StoreQuery<Int> {
+        query { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM pending_action WHERE account_id = ? AND state <> 'failed'",
+                             arguments: [account]) ?? 0
+        }
     }
 
     /// Actions the server refused. Their result in the database is already undone.
@@ -282,6 +363,10 @@ extension MessageRow {
                   isDraft: row["is_draft"], hasAttachments: row["has_attachments"], hasInvitation: row["has_invitation"],
                   threadID: row["thread_id"], threadMessageCount: row["thread_count"])
     }
+}
+
+extension MessageMarks {
+    init(row: Row) { self.init(id: row["id"], threadID: row["thread_id"], isRead: row["is_read"], isFlagged: row["is_flagged"]) }
 }
 
 extension MessageDetail {

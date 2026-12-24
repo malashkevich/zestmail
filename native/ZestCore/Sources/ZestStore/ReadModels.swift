@@ -36,6 +36,24 @@ public struct MailboxPaging: Hashable, Sendable {
     }
 }
 
+/// What a row of a grouped list stands for. Unlike the id of the newest message, it does not change when mail arrives.
+public enum ConversationKey: Hashable, Sendable {
+    case thread(ThreadID)
+    /// Not part of a conversation, or the list is not grouped.
+    case message(MessageID)
+}
+
+/// The little that an action on many messages has to know about each of them.
+public struct MessageMarks: Hashable, Sendable, Identifiable {
+    public var id: MessageID
+    public var threadID: ThreadID?
+    public var isRead: Bool
+    public var isFlagged: Bool
+    public init(id: MessageID, threadID: ThreadID?, isRead: Bool, isFlagged: Bool) {
+        self.id = id; self.threadID = threadID; self.isRead = isRead; self.isFlagged = isFlagged
+    }
+}
+
 /// The position of a row in the list: newest first, by id for equal dates.
 public struct ListCursor: Hashable, Sendable {
     let date: Int64

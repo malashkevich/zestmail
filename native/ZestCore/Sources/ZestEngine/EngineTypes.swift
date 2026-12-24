@@ -15,8 +15,9 @@ public struct EngineConfiguration: Sendable {
     public var changesLimit = 100
     /// How many pages per container to reread when the cursor is stale.
     public var rebuildPageLimit = 6
-    /// How many identical actions to send in one request.
-    public var actionBatchSize = 100
+    /// How many identical actions to send in one request. Gmail takes 1000 ids; an IMAP command has to stay a line of
+    /// reasonable length.
+    public var actionBatchSize = 500
     /// After how many server errors in a row an action is cancelled. No network does not count.
     public var maxActionAttempts = 5
     /// The pause before an automatic retry; doubles up to `retryMaxDelay`.
@@ -66,7 +67,7 @@ public enum MailIntent: Sendable, Equatable {
 /// What `SyncEngine.undo` needs to take an action back. Lives in memory only.
 public struct MailUndo: Sendable, Equatable {
     let changes: [MessageChange]
-    /// The action moved nothing and changed no labels.
+    /// The action has changed nothing.
     public var isEmpty: Bool { changes.isEmpty }
     public var messages: [MessageID] { changes.map(\.id) }
 }

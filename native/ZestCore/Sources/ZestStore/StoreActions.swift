@@ -24,11 +24,14 @@ package struct ConfirmedAction: Sendable {
     package var mailboxes: Set<MailboxID>
 }
 
-/// Where a message was before an action and where the action put it.
+/// What an action has changed: where the message was and where the action put it, or the mark it had.
 package struct MessageChange: Hashable, Sendable {
     package var id: MessageID
-    var before: Set<MailboxID>
-    var after: Set<MailboxID>
+    var before: Set<MailboxID> = []
+    var after: Set<MailboxID> = []
+    /// nil: the action did not change this mark.
+    var wasRead: Bool?
+    var wasFlagged: Bool?
 }
 
 extension Store {
@@ -43,20 +46,24 @@ extension Store {
         }
     }
 
-    /// The same, but returns what `undo` needs: the messages that changed place or labels.
+    /// The same, but returns what `undo` needs: only the messages the action has changed.
     package func enqueueUndoable(_ action: MessageAction, messages: [MessageID], account: AccountID) async throws -> [MessageChange] {
         try await mailWrite(account) { mail in try messages.compactMap { try mail.enqueue(action, on: $0).change } }
     }
 
     /// Takes back earlier actions. It is one more action in the queue: if the earlier one has not been sent yet, neither
-    /// of them will be; otherwise the server gets the opposite one after it. Marks and later label changes stay.
+    /// of them will be; otherwise the server gets the opposite one after it. Later changes of other kinds stay.
     package func undo(_ changes: [MessageChange], account: AccountID) async throws {
         try await mailWrite(account) { mail in
             for change in changes {
-                guard let record = try mail.record(change.id), !record.isDetached,
-                      let action = mail.rules.inverse(before: change.before, after: change.after,
-                                                      current: record.state.mailboxes) else { continue }
-                _ = try mail.enqueue(action, on: change.id)
+                guard let record = try mail.record(change.id), !record.isDetached else { continue }
+                if let value = change.wasRead, value != record.state.isRead { _ = try mail.enqueue(.setRead(value), on: change.id) }
+                if let value = change.wasFlagged, value != record.state.isFlagged {
+                    _ = try mail.enqueue(.setFlagged(value), on: change.id)
+                }
+                if let action = mail.rules.inverse(before: change.before, after: change.after, current: record.state.mailboxes) {
+                    _ = try mail.enqueue(action, on: change.id)
+                }
             }
         }
     }

@@ -71,6 +71,21 @@ private let noContent = StubTransport.Reply(status: 204)
         #expect(transport.requests.allSatisfy { $0.httpBody == nil })
     }
 
+    @Test func largeTrashIsOneRequest() async throws {
+        let (backend, transport) = try makeBackend { _ in noContent }
+        try await backend.apply(.trash((0..<500).map { RemoteMessageID("m\($0)") }))
+        #expect(transport.requests.map(\.call) == ["POST messages/batchModify"])
+        #expect(transport.requests.first?.bodyText.contains(#""addLabelIds":["TRASH"]"#) == true)
+    }
+
+    @Test func largeTrashThatIsRefusedGoesOneByOne() async throws {
+        let (backend, transport) = try makeBackend { request in
+            request.path.hasSuffix("batchModify") ? .json(#"{"error":{"code":400,"message":"Invalid label: TRASH"}}"#, status: 400) : .json(#"{"id":"x"}"#)
+        }
+        try await backend.apply(.trash((0..<60).map { RemoteMessageID("m\($0)") }))
+        #expect(transport.requests.filter { $0.path.hasSuffix("/trash") }.count == 60)
+    }
+
     @Test func missingMessageInBatchFallsBackToSingleRequests() async throws {
         let (backend, transport) = try makeBackend { request in
             request.path.hasSuffix("batchModify") || request.path.contains("gone") ? notFoundReply : .json(#"{"id":"a"}"#)

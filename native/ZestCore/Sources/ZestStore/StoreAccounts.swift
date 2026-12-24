@@ -36,9 +36,12 @@ extension Store {
     }
 
     /// Removes the record of a refused action (the user has seen it).
-    public func dismissFailedAction(_ id: ActionID) async throws {
+    public func dismissFailedAction(_ id: ActionID) async throws { try await dismissFailedActions([id]) }
+
+    /// All at once: every write wakes the observers.
+    public func dismissFailedActions(_ ids: [ActionID]) async throws {
         try await write { db in
-            try db.execute(sql: "DELETE FROM pending_action WHERE id = ? AND state = 'failed'", arguments: [id])
+            for id in ids { try db.execute(sql: "DELETE FROM pending_action WHERE id = ? AND state = 'failed'", arguments: [id]) }
         }
     }
 }
