@@ -39,15 +39,18 @@ public struct FakeMessage: Hashable, Sendable {
     public var extraLabels: [String]
     /// key of the message this one replies to.
     public var replyTo: Int?
+    /// Lines on top of the header of the raw message, as "Name: value".
+    public var headerLines: [String] = []
 
     public init(key: Int, from: EmailAddress, to: [EmailAddress], cc: [EmailAddress] = [],
                 subject: String, text: String, html: String? = nil, attachments: [FakeAttachment] = [],
                 date: Date, isRead: Bool = true, isFlagged: Bool = false,
-                location: FakeLocation = .role(.inbox), extraLabels: [String] = [], replyTo: Int? = nil) {
+                location: FakeLocation = .role(.inbox), extraLabels: [String] = [], replyTo: Int? = nil, headerLines: [String] = []) {
         self.key = key; self.from = from; self.to = to; self.cc = cc
         self.subject = subject; self.text = text; self.html = html; self.attachments = attachments
         self.date = date; self.isRead = isRead; self.isFlagged = isFlagged
         self.location = location; self.extraLabels = extraLabels; self.replyTo = replyTo
+        self.headerLines = headerLines
     }
 
     public var rfcMessageID: String { "fake-\(key)@zestmail.example" }
@@ -72,6 +75,19 @@ public struct FakeDataset: Sendable {
 }
 
 // MARK: - Sample data set
+
+extension FakeMessage {
+    /// The header of a mailing list as it arrives: with the mark of the receiving server and a signature over the offer.
+    /// - Parameter dkim: what the receiving server says about the signature; nil: it says nothing.
+    public static func listHeader(id: String, links: [String], oneClick: Bool = false, dkim: String? = "pass") -> [String] {
+        let domain = id.split(separator: ".").suffix(2).joined(separator: ".")
+        return ["Received: from out.\(domain) by mx.zestmail.example with ESMTPS id 1"]
+            + (dkim.map { ["Authentication-Results: mx.zestmail.example; dkim=\($0) header.d=\(domain)"] } ?? [])
+            + ["DKIM-Signature: v=1; a=rsa-sha256; d=\(domain); s=s1; h=From:Subject:List-Unsubscribe:List-Unsubscribe-Post; bh=eA==; b=eA==",
+               "List-Id: <\(id)>", "List-Unsubscribe: " + links.map { "<\($0)>" }.joined(separator: ",\r\n ")]
+            + (oneClick ? ["List-Unsubscribe-Post: List-Unsubscribe=One-Click"] : [])
+    }
+}
 
 extension FakeDataset {
     /// A deterministic set of about 120 messages. Dates count back from `now`.
@@ -233,7 +249,9 @@ private struct SampleBuilder {
                 <p><a href="https://weekly.example/read">Read online</a></p>
                 </body></html>
                 """,
-                date: date, isRead: false, location: .role(.inbox))
+                date: date, isRead: false, location: .role(.inbox),
+                headerLines: FakeMessage.listHeader(id: "letter.weekly.example", links: ["mailto:leave@weekly.example?subject=leave", "https://weekly.example/unsubscribe?id=1"],
+                                                    oneClick: true))
         }
 
         // Attachments, including one with a non-ASCII name.
@@ -264,7 +282,8 @@ private struct SampleBuilder {
                 <img src="https://track.lumen.example/open.gif?u=alex" width="1" height="1" alt="">
                 </body></html>
                 """,
-                date: date, isRead: true, location: .role(.inbox))
+                date: date, isRead: true, location: .role(.inbox),
+                headerLines: FakeMessage.listHeader(id: "deals.lumen.example", links: ["mailto:unsubscribe@lumen.example?subject=unsubscribe%20deals"]))
         }
 
         // Non-ASCII subjects and names.

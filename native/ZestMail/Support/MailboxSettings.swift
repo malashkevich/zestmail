@@ -10,6 +10,8 @@ struct MailboxSettings {
         case hubspotPanelOpen = "hubspot.panelOpen"
         /// Plain text.
         case signature = "compose.signature"
+        /// What was searched for, newest first.
+        case recentSearches = "search.recent"
     }
 
     private let defaults: UserDefaults

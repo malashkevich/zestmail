@@ -120,14 +120,14 @@ extension FakeBackend {
                         attachments: [FakeAttachment] = [], date: Date? = nil,
                         isRead: Bool = false, isFlagged: Bool = false,
                         rfcMessageID: String? = nil, replyingTo parent: RemoteMessageID? = nil,
-                        to mailbox: RemoteMailboxID? = nil) throws -> RemoteMessageID {
+                        to mailbox: RemoteMailboxID? = nil, headerLines: [String] = []) throws -> RemoteMessageID {
         guard let target = mailbox ?? mailboxID(for: .inbox), mailboxes.contains(where: { $0.id == target }) else {
             throw BackendError.notFound
         }
         let newest = records.values.map(\.message.date).max() ?? Date()
         let message = FakeMessage(key: takeKey(), from: from, to: [owner], subject: subject, text: text, html: html,
                                   attachments: attachments, date: date ?? newest.addingTimeInterval(60),
-                                  isRead: isRead, isFlagged: isFlagged)
+                                  isRead: isRead, isFlagged: isFlagged, headerLines: headerLines)
         var record = Record(message: message, mailboxes: [target], rfcMessageID: rfcMessageID)
         if let parent {
             guard let original = records[parent] else { throw BackendError.notFound }

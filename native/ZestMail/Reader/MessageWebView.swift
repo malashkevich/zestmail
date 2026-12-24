@@ -1,16 +1,18 @@
 import AppKit
 import SwiftUI
 import WebKit
+import ZestMime
 
 /// Shows the prepared HTML of a message. Protection: JavaScript is off, storage is not persisted to disk,
 /// baseURL is empty, all network loads are blocked by content rules (images only after "Show images"), any
-/// navigation is cancelled, http/https/mailto links open in the system. The content height is measured after
+/// navigation is cancelled, http/https links open in the system, mailto links in our compose window. The content height is measured after
 /// loading (by an app script in a separate world, message scripts are still off) and reported outside: the card
 /// grows with the message.
 struct MessageWebView: NSViewRepresentable {
     /// nil means the message is still being prepared: the previous page stays (the view hides it).
     let html: String?
     let allowRemoteImages: Bool
+    let openMailLink: (MailtoURL) -> Void
     /// The content height and the HTML it refers to (what is really on the screen).
     var onContentHeight: (CGFloat, String) -> Void = { _, _ in }
 
@@ -30,6 +32,7 @@ struct MessageWebView: NSViewRepresentable {
 
     func updateNSView(_ webView: EmbeddedWebView, context: Context) {
         context.coordinator.onContentHeight = onContentHeight
+        context.coordinator.openMailLink = openMailLink
         if let html {
             context.coordinator.show(html: html, allowRemoteImages: allowRemoteImages, in: webView)
         }
@@ -49,6 +52,7 @@ struct MessageWebView: NSViewRepresentable {
         /// Exactly one navigation is allowed: loading our HTML.
         private var expectingLoad = false
         var onContentHeight: (CGFloat, String) -> Void = { _, _ in }
+        var openMailLink: (MailtoURL) -> Void = { _ in }
         /// The HTML whose loading has finished.
         private var displayedHTML: String?
 
@@ -121,7 +125,7 @@ struct MessageWebView: NSViewRepresentable {
                 return
             }
             if navigationAction.navigationType == .linkActivated, let url {
-                Self.openExternally(url)
+                open(url)
             }
             decisionHandler(.cancel)
         }
@@ -132,14 +136,13 @@ struct MessageWebView: NSViewRepresentable {
         func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration,
                      for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
             if navigationAction.navigationType == .linkActivated, let url = navigationAction.request.url {
-                Self.openExternally(url)
+                open(url)
             }
             return nil
         }
 
-        private static func openExternally(_ url: URL) {
-            guard let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else { return }
-            NSWorkspace.shared.open(url)
+        private func open(_ url: URL) {
+            if let link = MailtoURL(url) { openMailLink(link) } else { ExternalLinks.open(url) }
         }
 
         private static let rulesErrorPage = """

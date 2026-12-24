@@ -35,6 +35,8 @@ public struct EngineConfiguration: Sendable {
     /// How many times to try sending a message if each time it turns out it was not sent. After an unknown outcome
     /// that the backend cannot clear up (`BackendCapabilities.confirmsUnsent`) there are no more attempts.
     public var maxSendAttempts = 3
+    /// Sends the one-click unsubscribe request (RFC 8058). Replaced where nothing may leave the Mac.
+    public var sendOneClick: @Sendable (URL) async throws -> Void = { try await OneClickRequest.send(to: $0) }
     public init() {}
 }
 

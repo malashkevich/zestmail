@@ -18,8 +18,8 @@ extension ImapBackend {
         }
         let ids = try await reportingErrors {
             try await self.connections.foreground.run { work in
-                let folders = Self.searched(try await self.folders(work), mailbox: query.mailbox, isGmail: self.credentials.settings.isGmail)
-                if query.mailbox != nil, folders.isEmpty { throw BackendError.notFound }
+                let folders = Self.searched(try await self.folders(work), query, isGmail: self.credentials.settings.isGmail)
+                if query.places.count == 1, folders.isEmpty { throw BackendError.notFound }
                 var found: [(id: RemoteMessageID, date: Date)] = []
                 for folder in folders where !folder.isMissing {
                     let selection: ImapSelection
@@ -45,8 +45,10 @@ extension ImapBackend {
 
     /// Without a folder: everywhere except Trash and Junk. Folders that only show messages of other folders would
     /// give the same message twice.
-    private static func searched(_ folders: [ImapFolder], mailbox: RemoteMailboxID?, isGmail: Bool) -> [ImapFolder] {
-        if let mailbox { return folders.filter { $0.id == mailbox } }
+    private static func searched(_ folders: [ImapFolder], _ query: RemoteQuery, isGmail: Bool) -> [ImapFolder] {
+        let folders = folders.filter { !query.excludedMailboxes.contains($0.id) }
+        // A message is in one folder, so it cannot be in two at once.
+        if let place = query.places.first { return query.places.count == 1 ? folders.filter { $0.id == place } : [] }
         if isGmail, let all = folders.first(where: { $0.role == .archive }) { return [all] }
         return folders.filter { ![.trash, .junk, .flagged, .all].contains($0.role) }
     }
@@ -81,9 +83,56 @@ enum SearchTerms {
             case .with: parts.append(.or(.from(email), .or(.to(email), .cc(email))))
             }
         }
-        guard let first = parts.first else { return nil }
-        return Criteria(exact: parts.count == 1 ? first : .and(parts),
-                        simple: .text(email.isEmpty ? words.max { $0.count < $1.count } ?? "" : email))
+        let conditions = query.conditions.compactMap(criterion)
+        parts += conditions
+        // A folder alone is a query too: everything in it.
+        guard !parts.isEmpty || !query.mailboxes.isEmpty || !query.conditions.isEmpty else { return nil }
+        let word = email.isEmpty ? words.max { $0.count < $1.count } : email
+        return Criteria(exact: parts.isEmpty ? .all : parts.count == 1 ? parts[0] : .and(parts),
+                        simple: word.map(ImapSearch.text) ?? conditions.first { isSimple($0) } ?? .undeleted)
+    }
+
+    /// Every server understands these.
+    private static func isSimple(_ search: ImapSearch) -> Bool {
+        switch search {
+        case .and, .or, .not, .header: false
+        default: true
+        }
+    }
+
+    /// The IMAP key for a condition, or a wider one; nil if there is none.
+    static func criterion(_ condition: SearchCondition) -> ImapSearch? {
+        func matching(_ search: ImapSearch) -> ImapSearch { condition.isNegated ? .not(search) : search }
+        func either(_ parts: [ImapSearch]) -> ImapSearch? { parts.dropLast().reversed().reduce(parts.last) { rest, part in rest.map { .or(part, $0) } } }
+        switch condition.test {
+        case let .person(names, role):
+            let keys = names.map(clean).filter { !$0.isEmpty }.flatMap { name -> [ImapSearch] in
+                switch role {
+                case .from: [.from(name)]
+                case .to: [.to(name)]
+                case .cc: [.cc(name)]
+                case .with: [.from(name), .to(name), .cc(name)]
+                }
+            }
+            return either(keys).map(matching)
+        case .subject(let text): return clean(text).isEmpty ? nil : matching(.subject(clean(text)))
+        case .text(let text): return clean(text).isEmpty ? nil : matching(.text(clean(text)))
+        case .isUnread: return condition.isNegated ? .seen : .unseen
+        case .isFlagged: return condition.isNegated ? .unflagged : .flagged
+        case .hasAttachment, .filename:
+            // IMAP has no such key. A message with files is nearly always "mixed" or a file itself; the opposite is not
+            // true, so there is nothing to ask for a message without them. The names of files cannot be asked for at all.
+            return condition.isNegated ? nil : .or(.header("Content-Type", "multipart/mixed"), .header("Content-Type", "application/"))
+        case let .date(from, until):
+            // The server compares days in its own time zone, which can be a day off either way; "before" does not include
+            // its day. The date of a message here is when it was sent, but not later than it arrived.
+            let day: TimeInterval = 86400
+            func early(_ date: Date) -> ImapSearch { .or(.before(date + 2 * day), .sentBefore(date + 2 * day)) }
+            func late(_ date: Date) -> ImapSearch { .since(date - day) }
+            if condition.isNegated { return either([from.map(early), until.map(late)].compactMap { $0 }) }
+            let parts = [from.map(late), until.map(early)].compactMap { $0 }
+            return parts.count > 1 ? .and(parts) : parts.first
+        }
     }
 
     /// Words, and phrases in double quotes.

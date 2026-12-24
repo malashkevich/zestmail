@@ -46,6 +46,7 @@ enum MimeParsing {
         parsed.bcc = addresses(message.bcc)
         parsed.replyTo = addresses(message.replyTo)
         parsed.calendar = collector.calendar ?? collector.calendarFile
+        parsed.unsubscribe = ListUnsubscribe(MessageHeaders(raw: raw))
         return parsed
     }
 
@@ -58,6 +59,13 @@ enum MimeParsing {
             let name = mailbox.name.map(cleanHeaderText).flatMap(nonEmpty)
             return ParsedAddress(name: name, email: email)
         }
+    }
+
+    /// RFC 2047 encoded words, as in a header.
+    static func decodedWords(_ value: String) -> String {
+        let line = value.split(whereSeparator: \.isNewline).joined(separator: " ")
+        let message = try? MimeMessage.load(MemoryStream([UInt8]("Subject: \(line)\r\n\r\n".utf8), writable: false))
+        return message?.subject ?? value
     }
 
     /// Line breaks inside a header (leftovers of folding) and control characters become spaces.

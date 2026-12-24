@@ -525,9 +525,11 @@ struct MailTransaction {
             try db.execute(sql: "UPDATE attachment SET message_id = ? WHERE message_id = ?", arguments: [record.id, twin.id])
             try db.execute(sql: "DELETE FROM invitation WHERE message_id = ?", arguments: [record.id])
             try db.execute(sql: "UPDATE invitation SET message_id = ? WHERE message_id = ?", arguments: [record.id, twin.id])
+            try db.execute(sql: "DELETE FROM unsubscribe_offer WHERE message_id = ?", arguments: [record.id])
+            try db.execute(sql: "UPDATE unsubscribe_offer SET message_id = ? WHERE message_id = ?", arguments: [record.id, twin.id])
             try db.execute(sql: """
-                UPDATE message SET (body_state, has_attachments, has_invitation, preview) =
-                    (SELECT body_state, has_attachments, has_invitation, preview FROM message WHERE id = ?) WHERE id = ?
+                UPDATE message SET (body_state, has_attachments, has_invitation, has_unsubscribe, preview) =
+                    (SELECT body_state, has_attachments, has_invitation, has_unsubscribe, preview FROM message WHERE id = ?) WHERE id = ?
                 """, arguments: [twin.id, record.id])
             try db.execute(sql: """
                 UPDATE message_fts SET (body_text, preview) =

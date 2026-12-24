@@ -8,7 +8,8 @@ import Testing
     @Test func capabilities() async throws {
         let backend = try makeBackend(transport: StubTransport { _ in .init() }, store: InMemoryTokenStore(validTokens()))
         #expect(backend.capabilities == BackendCapabilities(containerKind: .labels, serverThreads: true,
-                                                            syncScope: .account, keepsSentCopy: true, customLabels: true))
+                                                            syncScope: .account, keepsSentCopy: true, customLabels: true,
+                                                            searchesFilenames: true))
     }
 
     // MARK: - Labels

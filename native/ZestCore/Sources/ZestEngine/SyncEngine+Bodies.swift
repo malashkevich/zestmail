@@ -104,7 +104,7 @@ extension SyncEngine {
             parts: parsed.attachments.map {
                 .init(id: $0.id, filename: $0.filename, mimeType: $0.mimeType, contentID: $0.contentID,
                       isInline: $0.isInline, data: $0.data)
-            }, calendar: parsed.calendar)
+            }, calendar: parsed.calendar, unsubscribe: parsed.unsubscribe.map(UnsubscribeOffer.init))
     }
 
     /// Bodies loaded by a version that did not look for invitations are looked through once, newest first.
@@ -140,6 +140,7 @@ extension SyncEngine {
         prefetchTask = Task(priority: .utility) {
             await prefetch()
             await examineOldBodies()
+            await examineOldHeaders()
             prefetchTask = nil
             if prefetchAgain { schedulePrefetch() }
         }

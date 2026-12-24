@@ -71,7 +71,8 @@ private let ada = "ada@example.org"
         #expect(query.terms == ["late", "spring", "invoice", "open"])
         let partial = SearchQuery("from:ada re:mark", syntax: .operators)
         #expect(partial.participant == nil)
-        #expect(partial.terms == ["from:ada", "re:mark"])
+        #expect(partial.terms == ["re:mark"])
+        #expect(partial.conditions == [.init(.person(["ada"], .from))])
         #expect(SearchQuery("  ").isEmpty)
     }
 }

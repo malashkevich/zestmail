@@ -248,6 +248,57 @@ private func isServerError(_ status: Int) -> (any Error) -> Bool {
         await #expect(performing: { _ = try await mailbox.backend.search(RemoteQuery(text: "Hello"), page: PageToken("old:50")) }, throws: isServerError(400))
     }
 
+    @Test func conditions() async throws {
+        let mailbox = try await Mailbox(count: 0)
+        func add(_ subject: String, _ folder: String = "INBOX", day: Double, from: String = "Ann Lee <ann@example.com>", flags: Set<String> = [], extra: String = "", text: String = "Hello") {
+            let date = start.addingTimeInterval(day * 86400)
+            mailbox.imap.add(mail(subject, from: from, sent: date, extra: extra, text: text), to: folder, flags: flags, received: date)
+        }
+        add("Read", day: 10, flags: ["\\Seen"])
+        add("Starred", day: 20, from: "Bob <bob@example.com>", flags: ["\\Flagged"])
+        add("Filed", "Work", day: 30, flags: ["\\Seen"], text: "secret word")
+        add("Thrown", "Trash", day: 40)
+        func found(_ tests: SearchCondition..., text: String = "", mailboxes: [String] = [], excluded: [String] = []) async throws -> [String] {
+            try await subjects(mailbox, RemoteQuery(text: text, conditions: tests, mailboxes: mailboxes.map { .init($0) }, excludedMailboxes: excluded.map { .init($0) }))
+        }
+        #expect(try await found(.init(.isUnread)) == ["Starred"])
+        #expect(try await found(.init(.isUnread, isNegated: true)) == ["Filed", "Read"])
+        #expect(try await found(.init(.isFlagged)) == ["Starred"])
+        #expect(try await found(.init(.person(["ann lee", "nobody"], .from))) == ["Filed", "Read"])
+        #expect(try await found(.init(.person(["ann"], .with), isNegated: true)) == ["Starred"])
+        #expect(try await found(.init(.subject("starr"))) == ["Starred"])
+        #expect(try await found(.init(.subject("starr"), isNegated: true)) == ["Filed", "Read"])
+        #expect(try await found(.init(.text("secret"), isNegated: true)) == ["Starred", "Read"])
+        #expect(try await found(.init(.isUnread, isNegated: true), text: "secret") == ["Filed"])
+        // Places.
+        #expect(try await found(mailboxes: ["Trash"]) == ["Thrown"])
+        #expect(try await found(mailboxes: ["Trash", "Work"]) == [])
+        #expect(try await found(.init(.isUnread, isNegated: true), excluded: ["Work"]) == ["Read"])
+        // Dates are approximate, but never lose anything.
+        let middle = start.addingTimeInterval(20 * 86400)
+        #expect(try await found(.init(.date(from: middle, until: nil))) == ["Filed", "Starred"])
+        #expect(try await found(.init(.date(from: nil, until: middle.addingTimeInterval(1)))) == ["Starred", "Read"])
+        #expect(try await found(.init(.date(from: middle, until: middle.addingTimeInterval(86400)))) == ["Starred"])
+        #expect(try await found(.init(.date(from: middle, until: middle.addingTimeInterval(86400)), isNegated: true)) == ["Filed", "Starred", "Read"])
+    }
+
+    @Test func criteria() {
+        func keys(_ test: SearchCondition.Test, not isNegated: Bool = false) -> ImapSearch? { SearchTerms.criterion(.init(test, isNegated: isNegated)) }
+        #expect(keys(.person(["ann", "bob"], .to)) == .or(.to("ann"), .to("bob")))
+        #expect(keys(.person(["ann"], .with), not: true) == .not(.or(.from("ann"), .or(.to("ann"), .cc("ann")))))
+        #expect(keys(.person(["a\nb"], .cc)) == .cc("a b"))
+        #expect(keys(.isFlagged, not: true) == .unflagged)
+        // What the server cannot answer is left to the app.
+        #expect(keys(.hasAttachment, not: true) == nil)
+        #expect(keys(.filename("pdf"), not: true) == nil)
+        #expect(keys(.filename("pdf")) == keys(.hasAttachment))
+        #expect(SearchTerms.criteria(RemoteQuery(text: "")) == nil)
+        #expect(SearchTerms.criteria(RemoteQuery(text: "", mailbox: .init("Work"))) == nil)
+        #expect(SearchTerms.criteria(RemoteQuery(text: "", mailboxes: [.init("Work")]))?.exact == .all)
+        let mixed = SearchTerms.criteria(RemoteQuery(text: "big report", conditions: [.init(.isUnread)]))
+        #expect(mixed == .init(exact: .and([.text("big"), .text("report"), .unseen]), simple: .text("report")))
+    }
+
     @Test func refusedQueryIsSimplified() async throws {
         let mailbox = try await filled()
         mailbox.imap.plan(.refuse("too complex"), on: "UID SEARCH")

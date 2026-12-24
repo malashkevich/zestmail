@@ -1,4 +1,5 @@
 import Foundation
+import ZestCore
 
 /// An expression for `message_fts MATCH ?` that gives the same candidates as `MailIndex`.
 ///
@@ -23,10 +24,11 @@ public enum FullTextQuery: Sendable, Equatable {
     /// An address is selected approximately, as a phrase in `participants`: `ParticipantFilter.matches` (or a
     /// join with the address table) must check the role and the exact match.
     public init(_ query: SearchQuery) {
-        self.init(terms: query.terms, phrases: query.phrases, participant: query.participant?.email)
+        self.init(terms: query.terms, phrases: query.phrases, participant: query.participant?.email, conditions: query.conditions)
     }
 
-    public init(terms: [String], phrases: [String] = [], participant: String? = nil) {
+    /// - Parameter conditions: those the index can narrow down. The store checks all of them in any case.
+    public init(terms: [String], phrases: [String] = [], participant: String? = nil, conditions narrowing: [SearchCondition] = []) {
         var seen = Set<String>()
         let words = SearchText.tokens(terms.joined(separator: " ")).filter { seen.insert($0).inserted }
         if !terms.isEmpty, words.isEmpty { self = .nothing; return }
@@ -39,7 +41,26 @@ public enum FullTextQuery: Sendable, Equatable {
             guard !address.isEmpty else { self = .nothing; return }
             conditions.append("\(Column.participants.rawValue) : \(Self.quote(address.joined(separator: " ")))")
         }
+        for condition in narrowing where !condition.isNegated {
+            switch condition.test {
+            case .subject(let text): if let part = Self.beginning(text, in: .subject) { conditions.append(part) }
+            case .person(let names, _):
+                let parts = names.map { Self.beginning($0, in: .participants) }
+                guard parts.allSatisfy({ $0 != nil }), !parts.isEmpty else { continue }
+                let any = parts.compactMap { $0 }.joined(separator: " OR ")
+                conditions.append(parts.count == 1 ? any : "(\(any))")
+            default: break
+            }
+        }
         self = conditions.isEmpty ? .unconstrained : .match(conditions.joined(separator: " AND "))
+    }
+
+    /// Consecutive words, the last one by its beginning. nil: the index cannot be asked, because Chinese and Japanese
+    /// have no spaces and a word may be in the middle of what the index takes for one.
+    private static func beginning(_ text: String, in column: Column) -> String? {
+        let words = SearchText.tokens(text)
+        guard !words.isEmpty, !text.unicodeScalars.contains(where: { $0.value >= 0x2E80 }) else { return nil }
+        return "\(column.rawValue) : \(quote(words.joined(separator: " ")))*"
     }
 
     /// An FTS5 string: inside quotes AND, OR, NOT and NEAR are ordinary words, and a quote inside is doubled.

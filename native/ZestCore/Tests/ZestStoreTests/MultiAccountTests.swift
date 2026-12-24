@@ -15,11 +15,11 @@ private struct Dump: Equatable {
     private static let ownedBy: [String: String] = {
         var tables = ["account": "id = ?1"]
         for table in ["mailbox", "thread", "thread_reference", "message", "retired_remote_id", "sync_state", "pending_action", "outbox",
-                      "draft", "inbox_vip", "inbox_mark", "written_to", "crm_logged", "calendar"] { tables[table] = "account_id = ?1" }
+                      "draft", "inbox_vip", "inbox_mark", "written_to", "crm_logged", "calendar", "unsubscribed_list"] { tables[table] = "account_id = ?1" }
         for table in ["calendar_event", "calendar_write", "calendar_server_state"] {
             tables[table] = "calendar_id IN (SELECT id FROM calendar WHERE account_id = ?1)"
         }
-        for table in ["message_mailbox", "server_state", "body", "attachment", "invitation"] {
+        for table in ["message_mailbox", "server_state", "body", "attachment", "invitation", "unsubscribe_offer"] {
             tables[table] = "message_id IN (SELECT id FROM message WHERE account_id = ?1)"
         }
         tables["message_fts"] = "rowid IN (SELECT id FROM message WHERE account_id = ?1)"
@@ -68,7 +68,7 @@ private func fill(_ box: Box, word: String) async throws -> Filled {
     try await store.saveBody(raw: Data(word.utf8), content: BodyContent(
         html: nil, text: word, searchText: word, preview: word,
         parts: [.init(id: "1", filename: "\(word).txt", mimeType: "text/plain", contentID: nil, isInline: false, data: Data(word.utf8))],
-        calendar: "BEGIN:VCALENDAR \(word)"),
+        calendar: "BEGIN:VCALENDAR \(word)", unsubscribe: UnsubscribeOffer(web: URL(string: "https://\(word).example"), listID: "zebra.list")),
         message: ids[0], account: account)
     try await store.enqueue(.setRead(true), messages: [ids[1]], account: account)
 
@@ -85,6 +85,7 @@ private func fill(_ box: Box, word: String) async throws -> Filled {
 
     try await store.setVIP("ann@example.com", true, account: account)
     try await store.setImportance(true, of: ids[0])
+    try await store.setUnsubscribed(.page, listOf: ids[0], account: account)
     try await store.setCrmRecord("record \(word)", for: "m1@x", account: account)
     try await store.write { db in try Store.rememberWrittenTo([bob], account: account, in: db) }
     try await store.saveCalendars([RemoteCalendar(id: .init("main"), name: "Main", isPrimary: true, canEdit: true)], account: account)

@@ -10,8 +10,8 @@ extension GmailBackend {
     public func search(_ query: RemoteQuery, page: PageToken?) async throws -> SearchPage {
         let text = GmailSearchQuery.translate(query)
         // Without conditions this would not be a search but a list of all mail
-        guard !text.isEmpty else { return SearchPage(ids: []) }
-        return try await list(in: query.mailbox, matching: text, before: page, limit: Self.searchPageSize)
+        guard !text.isEmpty || !query.mailboxes.isEmpty else { return SearchPage(ids: []) }
+        return try await list(in: query.places, matching: text.isEmpty ? nil : text, before: page, limit: Self.searchPageSize)
     }
 }
 
@@ -24,7 +24,51 @@ extension GmailBackend {
 /// the quotes themselves are dropped.
 enum GmailSearchQuery {
     static func translate(_ query: RemoteQuery) -> String {
-        [query.participant.map(person), translate(query.text)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+        ([query.participant.map(person), translate(query.text)] + query.conditions.map(condition) + query.excludedMailboxes.map(excluded))
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// Operators from https://support.google.com/mail/answer/7190. nil: nothing sensible is left of the condition.
+    private static func condition(_ condition: SearchCondition) -> String? {
+        let minus = condition.isNegated ? "-" : ""
+        switch condition.test {
+        case let .person(names, role):
+            let roles: [ParticipantRole] = role == .with ? [.from, .to, .cc] : [role]
+            let terms = roles.flatMap { role in names.compactMap(value).map { "\(role.rawValue):\($0)" } }
+            if terms.isEmpty { return nil }
+            // "None of them" is each of them with a minus.
+            if condition.isNegated { return terms.map { minus + $0 }.joined(separator: " ") }
+            return terms.count == 1 ? terms[0] : "{\(terms.joined(separator: " "))}"
+        case .subject(let text): return value(text).map { "\(minus)subject:\($0)" }
+        case .text(let text): return value(text).map { minus + $0 }
+        case .filename(let text): return value(text).map { "\(minus)filename:\($0)" }
+        case .hasAttachment: return minus + "has:attachment"
+        case .isUnread: return condition.isNegated ? "is:read" : "is:unread"
+        case .isFlagged: return minus + "is:starred"
+        case let .date(from, until):
+            // In seconds: a date would be midnight in California. A second more, because it is not documented whether
+            // "after" includes the moment itself.
+            let after = from.map { Int($0.timeIntervalSince1970.rounded(.down)) }, before = until.map { Int($0.timeIntervalSince1970.rounded(.up)) }
+            if condition.isNegated {
+                let terms = [after.map { "before:\($0 + 1)" }, before.map { "after:\($0 - 1)" }].compactMap { $0 }
+                return terms.count > 1 ? "{\(terms.joined(separator: " "))}" : terms.first
+            }
+            return [after.map { "after:\($0 - 1)" }, before.map { "before:\($0 + 1)" }].compactMap { $0 }.joined(separator: " ")
+        }
+    }
+
+    /// The value of an operator: without anything that could end it, in quotes if there is more than one word.
+    private static func value(_ text: String) -> String? {
+        let clean = String(text.map { "\"“”„«»(){}|:".contains($0) ? " " : $0 }).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard clean.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+        return clean.contains(" ") || needsQuotes(clean) ? "\"\(clean)\"" : clean
+    }
+
+    /// Labels are excluded by name, and a query has only their ids. The system ones are known; the rest the app filters
+    /// by itself.
+    private static func excluded(_ mailbox: RemoteMailboxID) -> String? {
+        let names = ["INBOX": "in:inbox", "SENT": "in:sent", "DRAFT": "in:drafts", "STARRED": "is:starred"]
+        return names[mailbox.rawValue].map { "-" + $0 }
     }
 
     /// Curly braces in Gmail mean "any of the conditions".

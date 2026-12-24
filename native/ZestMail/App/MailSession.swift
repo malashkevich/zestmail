@@ -3,6 +3,8 @@ import ZestCore
 import ZestDesktop
 import ZestEngine
 import ZestHubspot
+import ZestMime
+import ZestSearch
 import ZestSmartInbox
 import ZestStore
 import Foundation
@@ -139,7 +141,7 @@ final class MailSession: Identifiable {
         reader = ReaderModel(store: store, engine: engine, images: remoteImages, calendar: calendar)
         conversation = ConversationModel(store: store, engine: engine, images: remoteImages, calendar: calendar)
         directory = PeopleDirectory(store: store, account: accountID, owner: email)
-        search = SearchModel(store: store, engine: engine, account: accountID, directory: directory)
+        search = SearchModel(store: store, engine: engine, account: accountID, directory: directory, owner: email, settings: settings)
         composers = ComposeWindows(store: store, engine: engine, directory: directory, from: name, preferences: preferences)
         self.hubspot = hubspot.map { HubspotModel(service: $0, owner: email, settings: settings) }
         notifier = MailNotifier(store: store, account: accountID, center: notifications)
@@ -147,6 +149,7 @@ final class MailSession: Identifiable {
         self.hubspot?.onNotice = { [weak self] in self?.showNotice($0) }
         notifier.select = { [weak self] in await self?.worthNotifying($0) ?? [] }
         remoteImages.onChange = { [weak self] in self?.remoteImagesChanged() }
+        search.containers = { [weak self] in self?.sidebar.searchContainers ?? [] }
         directory.onChange = { [weak self] in self?.search.directoryChanged() }
         composers.onSent = { [weak self] id in self?.toast = .queued(id) }
         conversation.onOpenFollowsEarlier = { [weak self] in self?.reader.followsEarlier = $0 }
@@ -392,6 +395,21 @@ final class MailSession: Identifiable {
     func compose(to address: EmailAddress) {
         let signature = signature
         openComposer { try await $0.createDraft(DraftContent(to: [address]), signature: signature) }
+    }
+
+    /// A `mailto:` link: from a message or from another app.
+    func compose(_ link: MailtoURL) {
+        func addresses(_ list: [ParsedAddress]) -> [EmailAddress] { list.map { EmailAddress(name: $0.name, email: $0.email) } }
+        var content = DraftContent(to: addresses(link.to), cc: addresses(link.cc), bcc: addresses(link.bcc), subject: link.subject)
+        let signature = signature
+        guard let text = link.html else { return openComposer { [content] in try await $0.createDraft(content, signature: signature) } }
+        // The engine signs only an empty message: this one gets the signature under its text here.
+        content.html = text
+        if let html = MessageSignature.html(signature) {
+            content.html += "<p></p>" + html
+            content.signature = signature
+        }
+        openComposer { [content] in try await $0.createDraft(content) }
     }
 
     /// Reply to the open message or forward it. The draft opens for editing.

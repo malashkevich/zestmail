@@ -3,6 +3,7 @@ import ZestCore
 import ZestDesktop
 import ZestEngine
 import ZestHubspot
+import ZestMime
 import ZestStore
 import Foundation
 import Observation
@@ -63,6 +64,7 @@ final class AppModel {
 
     let environment: AppEnvironment
     let loginItem: LoginItem
+    let mailHandler: MailHandler
     let preferences: PreferencesModel
     /// Brings the main window back, even if the user has closed it. Set by the window itself.
     var showMainWindow: () -> Void = {}
@@ -83,6 +85,8 @@ final class AppModel {
     @ObservationIgnored private var removal: Task<Void, Never>?
     /// A notification clicked before the mailboxes were open: the click may have launched the app.
     private var pendingResponse: NotificationResponse?
+    /// A `mailto:` link that launched the app.
+    private var pendingLinks: [MailtoURL] = []
 
     private static let activeMailboxKey = "app.activeMailbox"
     private static let inboxCollapsedKey = "sidebar.inboxCollapsed"
@@ -96,6 +100,7 @@ final class AppModel {
         settingsPane = environment.settings.string(forKey: Self.settingsPaneKey).flatMap(SettingsPane.init) ?? .general
         signIn = AccountSignIn(providers: environment.providers)
         loginItem = LoginItem(service: environment.loginItem)
+        mailHandler = MailHandler(service: environment.mailHandler)
         preferences = PreferencesModel(settings: environment.settings)
         preferences.onChange = { [weak self] in self?.preferencesChanged(from: $0) }
         (environment.notifications as? SystemNotifications)?.onResponse = { [weak self] in self?.respond(to: $0) }
@@ -196,6 +201,9 @@ final class AppModel {
                 pendingResponse = nil
                 respond(to: response)
             }
+            let links = pendingLinks
+            pendingLinks = []
+            links.forEach(compose)
         } catch {
             failure = "\(Brand.name) couldn’t open its mail database. \(error.localizedDescription)"
         }
@@ -224,6 +232,7 @@ final class AppModel {
         var configuration = EngineConfiguration()
         // Sent is needed right away: Smart Inbox and the suggestions learn from it who the user writes to.
         configuration.eagerRoles = [.inbox, .sent]
+        if let demo = environment.demoUnsubscribe { configuration.sendOneClick = { try await demo.send($0) } }
         let engine = try await SyncEngine(store: store, account: account.id, backend: backend, configuration: configuration)
         let settings = MailboxSettings(defaults: environment.settings, kind: account.kind, email: account.email)
         if sessions.isEmpty { settings.adoptSharedValues() }
@@ -475,6 +484,21 @@ final class AppModel {
     private func applyAppearance() { NSApp.appearance = preferences.appearance }
 
     func unread(in session: MailSession) -> Int { unreadCounts[session.accountID] ?? 0 }
+
+    // MARK: - Links from other apps
+
+    /// macOS brings `mailto:` links here. A new message opens in the mailbox on the screen.
+    func open(_ urls: [URL]) {
+        for link in urls.compactMap({ MailtoURL($0) }) {
+            if hasLaunched { compose(link) } else { pendingLinks.append(link) }
+        }
+    }
+
+    private func compose(_ link: MailtoURL) {
+        NSApp.activate()
+        // Without a mailbox there is nothing to write from: the sign-in screen says what to do.
+        if let session { session.compose(link) } else { showMainWindow() }
+    }
 
     // MARK: - Notifications
 

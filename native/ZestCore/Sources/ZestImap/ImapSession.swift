@@ -166,9 +166,12 @@ struct ImapAppended: Sendable, Equatable {
 }
 
 indirect enum ImapSearch: Sendable, Equatable {
-    case all, undeleted, deleted, unseen, flagged, answered
-    case text(String), from(String), to(String), cc(String)
+    case all, undeleted, deleted, seen, unseen, flagged, unflagged, answered
+    case text(String), subject(String), from(String), to(String), cc(String)
     case header(String, String)
+    /// By the day the message arrived and by its Date field. The server compares days and ignores time zones.
+    case since(Date), before(Date), sentBefore(Date)
+    case not(ImapSearch)
     case and([ImapSearch])
     case or(ImapSearch, ImapSearch)
 }

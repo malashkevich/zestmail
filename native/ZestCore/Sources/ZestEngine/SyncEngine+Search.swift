@@ -7,10 +7,16 @@ public struct ServerSearch: Sendable, Hashable {
     /// Words separated by spaces; phrases in double quotes.
     public var text: String
     public var participant: RemoteQuery.Participant?
-    /// nil means the whole account without Trash and Junk.
+    /// nil means the whole account without Trash and Junk, unless `mailboxes` names some.
     public var mailbox: MailboxID?
-    public init(text: String, participant: RemoteQuery.Participant? = nil, mailbox: MailboxID? = nil) {
-        self.text = text; self.participant = participant; self.mailbox = mailbox
+    public var conditions: [SearchCondition]
+    /// The message must be in each of them, see `RemoteQuery.mailboxes`.
+    public var mailboxes: [MailboxID]
+    public var excludedMailboxes: [MailboxID]
+    public init(text: String, participant: RemoteQuery.Participant? = nil, mailbox: MailboxID? = nil, conditions: [SearchCondition] = [],
+                mailboxes: [MailboxID] = [], excludedMailboxes: [MailboxID] = []) {
+        self.text = text; self.participant = participant; self.mailbox = mailbox; self.conditions = conditions
+        self.mailboxes = mailboxes; self.excludedMailboxes = excludedMailboxes
     }
 }
 
@@ -25,6 +31,8 @@ public struct ServerSearchPage: Sendable, Equatable {
     public var downloaded: Int
     /// nil means the server has looked through all the mail.
     public var next: Position?
+    /// The server has compared the names of attachments, see `SearchLimits.trustsServerFilenames`.
+    public var checkedFilenames = false
 }
 
 // Server search: messages that are not on this Mac yet.
@@ -36,16 +44,20 @@ extension SyncEngine {
     /// There are no automatic retries: the user's query may have changed already. Cancelling the task stops the
     /// search.
     public func search(_ query: ServerSearch, from position: ServerSearchPage.Position? = nil) async throws -> ServerSearchPage {
-        var remoteMailbox: RemoteMailboxID?
-        if let mailbox = query.mailbox {
+        func remoteID(_ mailbox: MailboxID) async throws -> RemoteMailboxID {
             guard let remote = try await store.remoteID(of: mailbox, account: account) else { throw StoreError.mailboxNotFound }
-            remoteMailbox = remote
+            return remote
         }
-        let remote = RemoteQuery(text: query.text, participant: query.participant, mailbox: remoteMailbox)
-        let found = try await call { [backend] in try await backend.search(remote, page: position?.token) }
+        var remote = RemoteQuery(text: query.text, participant: query.participant, conditions: query.conditions)
+        if let mailbox = query.mailbox { remote.mailbox = try await remoteID(mailbox) }
+        for mailbox in query.mailboxes { remote.mailboxes.append(try await remoteID(mailbox)) }
+        for mailbox in query.excludedMailboxes { remote.excludedMailboxes.append(try await remoteID(mailbox)) }
+        let request = remote
+        let found = try await call { [backend] in try await backend.search(request, page: position?.token) }
         let unknown = try await store.unknown(found.ids, account: account).count
         let messages = try await receive(found.ids)
-        return ServerSearchPage(messages: messages, downloaded: unknown, next: found.nextToken.map(ServerSearchPage.Position.init))
+        return ServerSearchPage(messages: messages, downloaded: unknown, next: found.nextToken.map(ServerSearchPage.Position.init),
+                                checkedFilenames: capabilities.searchesFilenames)
     }
 
     /// Downloads the missing messages. The protection against stale responses is the same as for list pages.

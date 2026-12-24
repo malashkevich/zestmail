@@ -49,7 +49,7 @@ enum DocumentBuilder {
         <html>
         <head>
         \(head)</head>
-        <body class="zestmail-html"\(bodyStyle)><div class="zestmail-message">\(clean.body)</div></body>
+        <body class="zestmail-html"\(bodyStyle)>\(printedHeader(options.header))<div class="zestmail-message">\(clean.body)</div></body>
         </html>
         """
         return RenderedMessage(html: document, blockedRemoteImages: policy.blockedRemote, isOnPaper: scheme == .paper)
@@ -101,10 +101,28 @@ enum DocumentBuilder {
         <html>
         <head>
         \(head)</head>
-        <body class="zestmail-text"><div class="zestmail-message zestmail-plain">\(TextToHtml.convert(text))</div></body>
+        <body class="zestmail-text">\(printedHeader(options.header))<div class="zestmail-message zestmail-plain">\(TextToHtml.convert(text))</div></body>
         </html>
         """
         return RenderedMessage(html: document, blockedRemoteImages: false)
+    }
+
+    /// The styles are inline and start from nothing: those of the message must not reach it.
+    private static func printedHeader(_ header: PrintedHeader?) -> String {
+        guard let header else { return "" }
+        let font = "font-family: -apple-system, sans-serif; color: #1d1d1f;"
+        let lines = header.lines.map { line in
+            """
+            <span style="all: initial; display: block; margin: 0 0 2px; font-size: 11px; line-height: 1.4; overflow-wrap: anywhere; \(font)">\
+            <span style="all: initial; font-size: 11px; \(font) color: #6b6b6b;">\(HtmlSanitizer.escapeText(line.label)): </span>\
+            \(HtmlSanitizer.escapeText(line.value))</span>
+            """
+        }.joined()
+        return """
+        <div style="all: initial; display: block; margin: 0 0 16px; padding: 0 0 10px; border-bottom: 1px solid #c8c8c8;">\
+        <span style="all: initial; display: block; margin: 0 0 8px; font-size: 17px; font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; \(font)">\
+        \(HtmlSanitizer.escapeText(header.title))</span>\(lines)</div>
+        """
     }
 
     // MARK: - Common head

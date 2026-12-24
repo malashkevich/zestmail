@@ -34,6 +34,7 @@ enum DebugSupport {
         if arguments.contains("-debug-calendar") { Task { await calendarSnapshots(model: model) } }
         if arguments.contains("-debug-settings") { Task { await settingsScenario(model: model) } }
         if arguments.contains("-debug-mail-actions") { Task { await mailActionsScenario(model: model) } }
+        if arguments.contains("-debug-reading") { Task { await readingScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
     }

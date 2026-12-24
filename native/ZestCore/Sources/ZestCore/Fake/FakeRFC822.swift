@@ -6,7 +6,7 @@ import Foundation
 enum FakeRFC822 {
     /// `messageID == nil` means a Message-ID made from the message's number in the data set.
     static func build(_ message: FakeMessage, messageID: String? = nil, references: [String]) -> Data {
-        var lines: [String] = []
+        var lines = message.headerLines
         lines.append("Message-ID: <\(messageID ?? message.rfcMessageID)>")
         lines.append("Date: \(rfc5322Date(message.date))")
         lines.append(header("From", addressList([message.from])))

@@ -296,6 +296,43 @@ private let noContent = StubTransport.Reply(status: 204)
         #expect(q("", "a{b@example.com", .from) == #""a{b@example.com""#)
     }
 
+    @Test func conditions() {
+        func q(_ test: SearchCondition.Test, not isNegated: Bool = false) -> String {
+            GmailSearchQuery.translate(RemoteQuery(text: "", conditions: [.init(test, isNegated: isNegated)]))
+        }
+        let from = Date(timeIntervalSince1970: 1_700_000_000), until = Date(timeIntervalSince1970: 1_700_086_400)
+        #expect(q(.person(["ann"], .from)) == "from:ann")
+        #expect(q(.person(["Ann Lee", "@example.com"], .from)) == #"{from:"Ann Lee" from:@example.com}"#)
+        #expect(q(.person(["ann"], .with)) == "{from:ann to:ann cc:ann}")
+        #expect(q(.person(["ann", "bob"], .to), not: true) == "-to:ann -to:bob")
+        #expect(q(.subject("spring invoice")) == #"subject:"spring invoice""#)
+        #expect(q(.text("spring invoice"), not: true) == #"-"spring invoice""#)
+        #expect(q(.text("draft"), not: true) == "-draft")
+        #expect(q(.filename("pdf")) == "filename:pdf")
+        #expect(q(.hasAttachment) == "has:attachment" && q(.hasAttachment, not: true) == "-has:attachment")
+        #expect(q(.isUnread) == "is:unread" && q(.isUnread, not: true) == "is:read")
+        #expect(q(.isFlagged) == "is:starred" && q(.isFlagged, not: true) == "-is:starred")
+        #expect(q(.date(from: from, until: nil)) == "after:1699999999")
+        #expect(q(.date(from: from, until: until)) == "after:1699999999 before:1700086401")
+        #expect(q(.date(from: from, until: until), not: true) == "{before:1700000001 after:1700086399}")
+        // A value cannot add conditions of its own.
+        #expect(q(.subject(#"a" OR in:trash {b"#)) == #"subject:"a OR in trash b""#)
+        #expect(q(.subject("OR")) == #"subject:"OR""#)
+        #expect(q(.subject("()")) == "")
+        #expect(GmailSearchQuery.translate(RemoteQuery(text: "invoice", participant: .init(email: "ann@example.com", role: .from), conditions: [.init(.isUnread)],
+                                                       excludedMailboxes: [.init("INBOX"), .init("Label_1")]))
+            == "from:ann@example.com invoice is:unread -in:inbox")
+    }
+
+    @Test func requiredLabels() async throws {
+        let (backend, transport) = try makeBackend { _ in .json(#"{"resultSizeEstimate":0}"#) }
+        _ = try await backend.search(RemoteQuery(text: "", mailboxes: [.init("INBOX"), .init("Label_1")]), page: nil)
+        _ = try await backend.search(RemoteQuery(text: "x", mailbox: .init("INBOX"), mailboxes: [.init("TRASH"), .init("INBOX")]), page: nil)
+        #expect(transport.requests.map { $0.query("labelIds") } == [["INBOX", "Label_1"], ["INBOX", "TRASH"]])
+        #expect(transport.requests.map { $0.query("q") } == [[], ["x"]])
+        #expect(transport.requests.map { $0.query("includeSpamTrash") } == [[], ["true"]])
+    }
+
     @Test func threadRequest() async throws {
         let (backend, transport) = try makeBackend { request in
             request.path.hasSuffix("/threads/t1") ? .json(#"{"messages":[{"id":"a","threadId":"t1"},{"id":"b","threadId":"t1"}]}"#) : notFoundReply
