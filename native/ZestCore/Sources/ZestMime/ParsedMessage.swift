@@ -78,9 +78,23 @@ public struct RenderOptions: Sendable, Equatable {
     /// Allow loading remote images (http/https). Blocked by default.
     public var allowRemoteImages: Bool
     public var darkMode: Bool
-    public init(allowRemoteImages: Bool = false, darkMode: Bool = false) {
-        self.allowRemoteImages = allowRemoteImages; self.darkMode = darkMode
+    /// Shown above the message, for paper.
+    public var header: PrintedHeader?
+    public init(allowRemoteImages: Bool = false, darkMode: Bool = false, header: PrintedHeader? = nil) {
+        self.allowRemoteImages = allowRemoteImages; self.darkMode = darkMode; self.header = header
     }
+}
+
+/// What the reader shows around a message, and a printed page would otherwise lack. Plain text.
+public struct PrintedHeader: Sendable, Equatable {
+    public struct Line: Sendable, Equatable {
+        public var label: String
+        public var value: String
+        public init(_ label: String, _ value: String) { self.label = label; self.value = value }
+    }
+    public var title: String
+    public var lines: [Line]
+    public init(title: String, lines: [Line]) { self.title = title; self.lines = lines }
 }
 
 public struct RenderedMessage: Sendable, Equatable {
