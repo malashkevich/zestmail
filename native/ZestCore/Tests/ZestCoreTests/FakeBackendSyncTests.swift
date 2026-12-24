@@ -547,6 +547,7 @@ struct FakeFailureTests {
         case .saveDraft: _ = try await f.backend.saveDraft(rfc822("Subject: d"), replacing: nil)
         case .search: _ = try await f.backend.search(RemoteQuery(text: "a"), page: nil)
         case .fetchHeaders: _ = try await f.backend.fetchHeaders([])
+        case .fetchListHeaders: _ = try await f.backend.fetchListHeaders([])
         case .saveSentCopy: try await f.backend.saveSentCopy(rfc822("Subject: c"))
         case .thread: _ = try await f.backend.messages(inThread: #require(await f.backend.headersByMailbox().values.joined().lazy.compactMap(\.threadID).first ?? RemoteThreadID("none")))
         }

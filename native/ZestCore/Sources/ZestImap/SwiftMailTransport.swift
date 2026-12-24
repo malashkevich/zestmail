@@ -1,6 +1,7 @@
 import Foundation
 import Logging
 import SwiftMail
+import ZestCore
 
 // The only place that knows the protocol library. Its connections never reconnect on their own: a command must not
 // run in a session where the backend has not selected a folder.
@@ -183,7 +184,16 @@ private final class SwiftMailSession: ImapSession {
             ? [.internalDate, .flags, .size] : [.internalDate, .flags, .size, .envelope, .bodyStructure]
         let fields = headersOnly
             ? ["Date", "Subject", "From", "To", "Cc", "Message-ID", "In-Reply-To", "References"] : ["References"]
-        return try await infos(uids, options, fields: fields, chunk: 50).map(message)
+        return try await infos(uids, options, fields: fields + ListHeaders.fields, chunk: 50).map(message)
+    }
+
+    func listHeaders(of uids: IndexSet) async throws -> [Int: ListHeaders] {
+        let infos = try await infos(uids, .internalDate, fields: ListHeaders.fields)
+        return Dictionary(infos.map { (Int($0.uid!.value), list($0)) }, uniquingKeysWith: { $1 })
+    }
+
+    private func list(_ info: MessageInfo) -> ListHeaders {
+        ListHeaders { name in (info.additionalHeaderFields ?? []).filter { $0.name == name.lowercased() }.map(\.value) }
     }
 
     private func message(_ info: MessageInfo) -> ImapMessage {
@@ -198,6 +208,7 @@ private final class SwiftMailSession: ImapSession {
         message.messageID = info.messageId?.description
         message.inReplyTo = info.inReplyTo?.description
         message.references = info.references?.map(\.description).joined(separator: " ")
+        message.list = list(info)
         message.parts = info.parts.map { part in
             ImapMessage.Part(section: part.section.description,
                              type: (part.contentType.split(separator: ";").first.map(String.init) ?? "").trimmingCharacters(in: .whitespaces).lowercased(),

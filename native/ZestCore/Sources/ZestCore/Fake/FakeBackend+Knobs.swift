@@ -58,6 +58,9 @@ extension FakeBackend {
     /// Page size of `search` (25 by default).
     public func setSearchPageSize(_ size: Int) { searchPageSize = max(size, 1) }
 
+    /// false: headers come without `RemoteHeader.list`, as before the app asked for it.
+    public func setHeadersHaveLists(_ have: Bool) { headersHaveLists = have }
+
     /// false: a plain SMTP server that accepts messages and keeps no copy; `findSent` finds nothing until
     /// `saveSentCopy`.
     public func setSavesSentCopies(_ saves: Bool) { savesSentCopies = saves }

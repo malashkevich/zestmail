@@ -22,7 +22,7 @@ public final class ImapBackend: MailBackend {
         capabilities = BackendCapabilities(containerKind: .folders, serverThreads: false, syncScope: .mailbox,
                                            keepsSentCopy: credentials.settings.isGmail, customLabels: false,
                                            // Even Gmail can hide its Sent folder from IMAP
-                                           confirmsUnsent: false, deletesPermanently: true)
+                                           confirmsUnsent: false, deletesPermanently: true, listHeaderBatch: 200)
     }
 
     // MARK: - Folders
@@ -207,6 +207,25 @@ public final class ImapBackend: MailBackend {
                     for header in try await self.headers(uids, in: key.folder, validity: key.validity, work).values { found[header.id] = header }
                 }
                 return ids.compactMap { found[$0] }
+            }
+        }
+    }
+
+    public func fetchListHeaders(_ ids: [RemoteMessageID]) async throws -> [RemoteMessageID: ListHeaders] {
+        let groups = Self.grouped(ids)
+        guard !groups.isEmpty else { return [:] }
+        return try await reportingErrors {
+            try await self.connections.foreground.run { work in
+                var found: [RemoteMessageID: ListHeaders] = [:]
+                for (key, uids) in groups {
+                    do {
+                        guard try await self.open(ImapMessageKey(folder: key.folder, validity: key.validity, uid: 1), work) else { continue }
+                    } catch ImapFailure.folderMissing { continue }
+                    for (uid, list) in try await work.session.listHeaders(of: uids) {
+                        found[ImapMessageKey(folder: key.folder, validity: key.validity, uid: uid).id] = list
+                    }
+                }
+                return found
             }
         }
     }

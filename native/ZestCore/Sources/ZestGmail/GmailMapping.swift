@@ -183,7 +183,7 @@ enum GmailLabels {
 enum GmailHeaderMapper {
     /// The headers we ask for with format=metadata.
     static let metadataHeaders = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "In-Reply-To", "References",
-                                  "Content-Type"]
+                                  "Content-Type"] + ListHeaders.fields
 
     static func header(from message: GmailMessage) -> RemoteHeader {
         let labels = message.labelIds ?? []
@@ -191,7 +191,8 @@ enum GmailHeaderMapper {
 
         // Header names are case-insensitive: Message-Id, Message-ID, MESSAGE-ID
         var values: [String: String] = [:]
-        for header in message.payload?.headers ?? [] {
+        let fields = message.payload?.headers ?? []
+        for header in fields {
             guard let name = header.name?.lowercased(), values[name] == nil else { continue }
             values[name] = header.value
         }
@@ -218,7 +219,8 @@ enum GmailHeaderMapper {
             // Gmail has no "answered" attribute
             isAnswered: false,
             isDraft: labels.contains("DRAFT"),
-            hasAttachments: hasAttachments(message.payload, contentType: values["content-type"]))
+            hasAttachments: hasAttachments(message.payload, contentType: values["content-type"]),
+            list: ListHeaders { name in fields.filter { $0.name?.caseInsensitiveCompare(name) == .orderedSame }.compactMap(\.value) })
     }
 
     /// The message's containers. A message in Trash or Junk keeps its labels, but Gmail does not show it in any

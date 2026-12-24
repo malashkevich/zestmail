@@ -45,7 +45,9 @@ public final class GmailBackend: MailBackend {
 
     public var capabilities: BackendCapabilities {
         BackendCapabilities(containerKind: .labels, serverThreads: true, syncScope: .account,
-                            keepsSentCopy: true, customLabels: true, searchesFilenames: true)
+                            keepsSentCopy: true, customLabels: true, searchesFilenames: true,
+                            // A header costs 20 units of the 6000 a minute
+                            listHeaderBatch: 25)
     }
 
     // MARK: - Containers
