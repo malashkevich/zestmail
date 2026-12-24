@@ -13,6 +13,7 @@ enum Schema {
         migrator.registerMigration("v7-calendar-copies") { db in try db.execute(sql: v7) }
         migrator.registerMigration("v8-invitations") { db in try db.execute(sql: v8) }
         migrator.registerMigration("v9-reminders") { db in try db.execute(sql: v9) }
+        migrator.registerMigration("v12-unsubscribe") { db in try db.execute(sql: v12) }
         return migrator
     }
 
@@ -458,5 +459,29 @@ enum Schema {
     -- EventReminders. NULL: not known. As in v7, the next synchronization reads every calendar again and fills them in.
     ALTER TABLE calendar_event ADD COLUMN reminders_json TEXT;
     UPDATE calendar SET cursor = NULL;
+    """
+
+    // Mailing lists, see StoreUnsubscribe.
+    private static let v12 = """
+    -- Whether the message says how to unsubscribe. NULL: not known, because the body is not loaded or was loaded before
+    -- this column existed; the engine looks through the latter ones.
+    ALTER TABLE message ADD COLUMN has_unsubscribe INTEGER;
+    CREATE INDEX message_unsubscribe_unexamined ON message(account_id, date) WHERE body_state = 'loaded' AND has_unsubscribe IS NULL;
+    CREATE TABLE unsubscribe_offer (
+        message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+        -- List-Id, or the sender's address if there is none.
+        list_key TEXT NOT NULL,
+        offer_json TEXT NOT NULL
+    );
+    CREATE INDEX unsubscribe_offer_list ON unsubscribe_offer(list_key);
+    -- Lists the user has left. Not tied to messages: those get deleted.
+    CREATE TABLE unsubscribed_list (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        list_key TEXT NOT NULL,
+        way TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        UNIQUE (account_id, list_key)
+    );
     """
 }
