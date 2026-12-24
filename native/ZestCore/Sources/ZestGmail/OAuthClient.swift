@@ -79,7 +79,9 @@ enum GoogleEndpoints {
         "https://www.googleapis.com/auth/contacts.readonly",
         "https://www.googleapis.com/auth/contacts.other.readonly",
     ]
-    static let scopes = ["openid", "email", mailScope] + calendarScopes + contactScopes
+    /// Creating and deleting filters, to block senders also when this Mac is off. Optional like the calendar.
+    static let filterScope = "https://www.googleapis.com/auth/gmail.settings.basic"
+    static let scopes = ["openid", "email", mailScope] + calendarScopes + contactScopes + [filterScope]
 }
 
 /// Token endpoint response: https://developers.google.com/identity/protocols/oauth2/native-app

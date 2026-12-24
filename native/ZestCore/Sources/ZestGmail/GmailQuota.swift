@@ -20,6 +20,7 @@ enum GmailCost {
     static let draftUpdate = 15
     static let draftDelete = 10
     static let settings = 1
+    static let settingsChange = 5
 }
 
 /// Keeps us within the Gmail quota: 6000 units per minute per user. A message with format=metadata costs 20, so

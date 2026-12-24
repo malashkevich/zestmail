@@ -103,6 +103,12 @@ struct GmailErrorEnvelope: Decodable, Sendable {
             || error?.status == "RESOURCE_EXHAUSTED"
     }
 
+    /// The user has not granted the permission the request needs.
+    var lacksScope: Bool {
+        let reasons = Set((error?.errors ?? []).compactMap(\.reason) + (error?.details ?? []).compactMap(\.reason))
+        return !reasons.isDisjoint(with: ["insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"])
+    }
+
     /// When Gmail allows a retry. The documentation promises a "retry time" with 429 but does not say where; in
     /// practice it can be the text "… Retry after 2026-12-22T10:00:00.000Z" rather than a Retry-After header.
     func retryAfter(now: Date) -> TimeInterval? {

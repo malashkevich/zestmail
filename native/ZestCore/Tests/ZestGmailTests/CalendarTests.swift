@@ -180,7 +180,8 @@ struct CalendarTests {
                            "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
                            "https://www.googleapis.com/auth/calendar.freebusy",
                            "https://www.googleapis.com/auth/contacts.readonly",
-                           "https://www.googleapis.com/auth/contacts.other.readonly"])
+                           "https://www.googleapis.com/auth/contacts.other.readonly",
+                           "https://www.googleapis.com/auth/gmail.settings.basic"])
     }
 
     @Test func calendarIdsStayOutOfTheLog() {

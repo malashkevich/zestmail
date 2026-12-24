@@ -213,6 +213,8 @@ public final class GmailBackend: MailBackend {
                 }
                 refreshed = true
                 token = try await tokens.tokenRejected(token)
+            case 403 where gmail.needsOwnScope && envelope?.lacksScope == true:
+                throw FilterError.accessNotGranted
             case 404:
                 throw BackendError.notFound
             case _ where status == 429 || (status == 403 && envelope?.isRateLimit == true) || [500, 502, 503, 504].contains(status):
@@ -273,6 +275,8 @@ struct GmailRequest: Sendable {
     /// An action the user is waiting for: may use the reserved quota.
     var interactive = false
     var maxRetries = GmailBackend.maxRetries
+    /// The user can sign in without the permission this request needs: a refusal is `FilterError.accessNotGranted`.
+    var needsOwnScope = false
     /// false means a retry would create a second message or draft, so we don't retry after 5xx.
     var repeatable = true
 }
