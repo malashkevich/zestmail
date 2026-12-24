@@ -48,6 +48,8 @@ public struct ParsedMessage: Sendable {
     /// The text of the iCalendar part, if the message has one: an invitation, an answer to one, or an attached event.
     /// Many senders put it among the alternatives of the body, where it is not an attachment.
     public var calendar: String?
+    /// How to leave the mailing list the message came from; nil if it does not say.
+    public var unsubscribe: ListUnsubscribe?
 
     public init(subject: String = "", from: [ParsedAddress] = [], to: [ParsedAddress] = [],
                 cc: [ParsedAddress] = [], date: Date? = nil, messageID: String? = nil,
