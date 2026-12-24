@@ -289,7 +289,7 @@ private struct MoreMenu: View {
             case .hasInvitation: EmptyView()
             case let .unavailable(reason): Button("Create Event…") {}.disabled(true).help(reason)
             }
-            if let sender { Toggle("Always Show Images from \(sender)", isOn: $reader.alwaysShowsImagesFromSender) }
+            if let sender, !reader.showsAllRemoteImages { Toggle("Always Show Images from \(sender)", isOn: $reader.alwaysShowsImagesFromSender) }
             if let row = reader.currentRow { PriorityMenu(session: session, row: row) }
         } label: {
             ToolIcon(systemImage: "ellipsis",
@@ -887,14 +887,14 @@ private struct ReplyDock: View {
             } else {
                 DockMainButton(title: firstName.map { "Reply to \($0)" } ?? "Reply",
                                systemImage: "arrowshape.turn.up.left",
-                               help: ActionHint.text("Reply", key: "R"), label: "Reply") {
+                               help: ActionHint.text("Reply", key: session?.replyKey(for: .reply)), label: "Reply") {
                     session?.reply(.reply)
                 }
                 Hairline(color: Theme.Palette.hairlineStrong, vertical: true)
                     .frame(height: 18)
                     .padding(.horizontal, Theme.Space.xs)
                 DockButton(title: "Reply all", systemImage: "arrowshape.turn.up.left.2", showsTitle: showsTitles,
-                           help: ActionHint.text("Reply All", key: "A"), label: "Reply All") {
+                           help: ActionHint.text("Reply All", key: session?.replyKey(for: .replyAll)), label: "Reply All") {
                     session?.reply(.replyAll)
                 }
                 DockButton(title: "Forward", systemImage: "arrowshape.turn.up.right", showsTitle: showsTitles,

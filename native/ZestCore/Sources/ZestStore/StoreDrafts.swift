@@ -31,6 +31,8 @@ public struct DraftContent: Hashable, Sendable, Codable {
     public var inReplyTo: String?
     public var references: [String]
     public var threadID: ThreadID?
+    /// The signature `html` started with, as plain text.
+    public var signature: String?
 
     public init(kind: Kind = .new, to: [EmailAddress] = [], cc: [EmailAddress] = [], bcc: [EmailAddress] = [],
                 subject: String = "", html: String = "", quote: String? = nil, inReplyTo: String? = nil,

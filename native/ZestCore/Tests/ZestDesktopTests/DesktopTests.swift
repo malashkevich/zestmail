@@ -118,6 +118,18 @@ private func row(_ id: Int64, from: EmailAddress? = EmailAddress(name: "Ann", em
         try await Self.eventually { desk.center.visible.map(\.subtitle) == ["Stays", "Foreign"] }
     }
 
+    /// What the settings leave out is never shown, and does not come later either.
+    @Test func onlySelectedMailIsAnnounced() async throws {
+        let desk = try await Desk(.labels)
+        desk.notifier.select = { $0.filter { $0.subject.hasPrefix("Wanted") } }
+        try await desk.backend.deliver(subject: "Other", date: Date())
+        try await desk.engine.refresh()
+        _ = try await desk.receive("Wanted")
+        desk.notifier.select = { $0 }
+        _ = try await desk.receive("Anything")
+        #expect(desk.center.posted.map(\.subtitle) == ["Wanted", "Anything"])
+    }
+
     @Test(arguments: modes) func summaryOfManyMessages(mode: ContainerKind) async throws {
         let desk = try await Desk(mode)
         for number in 1...8 { try await desk.backend.deliver(subject: "Batch \(number)", date: Date()) }

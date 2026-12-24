@@ -87,7 +87,9 @@ final class ReaderModel {
 
     private let store: Store
     private let engine: SyncEngine
-    private var remoteImages: RemoteImagePermissions
+    private let images: RemoteImages
+    /// Messages whose images are shown until the end of the session.
+    @ObservationIgnored private var allowedOnce: Set<MessageID> = []
 
     @ObservationIgnored private var openID: MessageID?
     /// The message whose body is shown or being prepared for display.
@@ -100,11 +102,11 @@ final class ReaderModel {
     /// How long to wait before asking the server for the body.
     private let loadDelay: Duration
 
-    init(store: Store, engine: SyncEngine, settings: MailboxSettings, calendar: CalendarLink? = nil, loadDelay: Duration = .zero) {
+    init(store: Store, engine: SyncEngine, images: RemoteImages, calendar: CalendarLink? = nil, loadDelay: Duration = .zero) {
         self.loadDelay = loadDelay
         self.store = store
         self.engine = engine
-        remoteImages = RemoteImagePermissions(settings: settings)
+        self.images = images
         invitation = InvitationModel(store: store, link: calendar)
     }
 
@@ -182,23 +184,44 @@ final class ReaderModel {
     /// "Show Images": show remote images in this message (until the end of the session).
     func allowRemoteImages() {
         guard let source else { return }
-        remoteImages.allow(source.id)
+        allowedOnce.insert(source.id)
         render()
     }
 
     /// The sender's address for which the choice can be remembered.
-    var remoteImagesSender: String? { currentRow.flatMap(RemoteImagePermissions.sender) }
+    var remoteImagesSender: String? { currentRow.flatMap(Self.sender) }
+
+    /// The settings show everyone's images, so there is nothing to remember about one sender.
+    var showsAllRemoteImages: Bool { images.showsAll }
 
     /// Always show images in messages from this sender. Remembered between launches. Turning it off hides the
     /// images in the open message too.
     var alwaysShowsImagesFromSender: Bool {
-        get { remoteImagesSender.map(remoteImages.isRemembered) ?? false }
+        get { remoteImagesSender.map(images.trusts) ?? false }
         set {
             guard let header, let sender = remoteImagesSender else { return }
-            remoteImages.remember(sender, newValue)
-            if !newValue { remoteImages.disallow(header.id) }
+            if !newValue { allowedOnce.remove(header.id) }
+            images.setTrusted(sender, newValue)
             render()
         }
+    }
+
+    /// The settings or the trusted senders have changed.
+    func remoteImagesChanged() { render() }
+
+    private static func sender(of row: MessageRow) -> String? {
+        guard let email = row.from.first?.email.trimmingCharacters(in: .whitespaces).lowercased(), !email.isEmpty else { return nil }
+        return email
+    }
+
+    private func allowsRemoteImages(_ message: MessageDetail) -> Bool {
+        if allowedOnce.contains(message.id) || Self.sender(of: message.row).map(images.trusts) == true { return true }
+        return images.showsAll && !isInJunk(message)
+    }
+
+    private func isInJunk(_ message: MessageDetail) -> Bool {
+        let mailboxes = header?.id == message.id ? header?.mailboxIDs ?? [] : message.mailboxIDs
+        return mailboxes.contains { ((try? store.mailbox($0).fetchNow()) ?? nil)?.role == .junk }
     }
 
     // MARK: - Message from the database
@@ -278,7 +301,7 @@ final class ReaderModel {
     private func render() {
         guard let source else { return }
         renderTask?.cancel()
-        let options = RenderOptions(allowRemoteImages: remoteImages.isAllowed(source.row), darkMode: darkMode)
+        let options = RenderOptions(allowRemoteImages: allowsRemoteImages(source), darkMode: darkMode)
         let followsEarlier = followsEarlier
         renderTask = Task { [weak self] in
             let rendered = await Self.render(source, options: options, followsEarlier: followsEarlier)
@@ -295,38 +318,5 @@ final class ReaderModel {
                                            followsEarlier: Bool) async -> (message: RenderedMessage, quote: RenderedMessage?)? {
         guard !Task.isCancelled, let message = ParsedMessage(detail) else { return nil }
         return MessageRenderer.renderParts(message, options: options, followsEarlier: followsEarlier)
-    }
-}
-
-/// Who is allowed remote images: individual messages until the end of the session, senders permanently.
-struct RemoteImagePermissions {
-    private let settings: MailboxSettings
-    private var messages: Set<MessageID> = []
-
-    init(settings: MailboxSettings) {
-        self.settings = settings
-    }
-
-    static func sender(of row: MessageRow) -> String? {
-        guard let email = row.from.first?.email.trimmingCharacters(in: .whitespaces).lowercased(), !email.isEmpty else { return nil }
-        return email
-    }
-
-    func isAllowed(_ row: MessageRow) -> Bool {
-        messages.contains(row.id) || Self.sender(of: row).map(isRemembered) ?? false
-    }
-
-    /// Always from the settings: every open message of a conversation has its own copy of this value.
-    private var senders: Set<String> { Set(settings.strings(.remoteImageSenders)) }
-
-    func isRemembered(_ sender: String) -> Bool { senders.contains(sender) }
-
-    mutating func allow(_ id: MessageID) { messages.insert(id) }
-    mutating func disallow(_ id: MessageID) { messages.remove(id) }
-
-    mutating func remember(_ sender: String, _ isRemembered: Bool) {
-        var senders = senders
-        if isRemembered { senders.insert(sender) } else { senders.remove(sender) }
-        settings.set(senders.sorted(), for: .remoteImageSenders)
     }
 }

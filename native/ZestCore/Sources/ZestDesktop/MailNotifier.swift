@@ -23,6 +23,8 @@ public final class MailNotifier {
     private let store: Store
     private let account: AccountID
     private let center: any NotificationCenterClient
+    /// Which of the new messages to tell about, by the user's settings. Everything by default.
+    public var select: @MainActor ([MessageRow]) async -> [MessageRow] = { $0 }
     private var tasks: [Task<Void, Never>] = []
 
     public init(store: Store, account: AccountID, center: any NotificationCenterClient) {
@@ -73,7 +75,9 @@ public final class MailNotifier {
     }
 
     private func announce(_ ids: [MessageID]) async {
-        guard let rows = try? await store.rows(ids).fetch() else { return }
+        guard let new = try? await store.rows(ids).fetch() else { return }
+        let rows = await select(new)
+        guard !rows.isEmpty else { return }
         for notification in MailNotification.make(for: rows, account: account) {
             guard !Task.isCancelled else { return }
             await center.post(notification)

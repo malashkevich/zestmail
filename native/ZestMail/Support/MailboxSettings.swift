@@ -8,6 +8,8 @@ struct MailboxSettings {
         case remoteImageSenders = "reader.remoteImageSenders"
         case collapsedSections = "list.collapsedSections"
         case hubspotPanelOpen = "hubspot.panelOpen"
+        /// Plain text.
+        case signature = "compose.signature"
     }
 
     private let defaults: UserDefaults
@@ -21,6 +23,7 @@ struct MailboxSettings {
     private func name(_ key: Key) -> String { "mailbox/\(mailbox)/\(key.rawValue)" }
 
     func strings(_ key: Key) -> [String] { defaults.stringArray(forKey: name(key)) ?? [] }
+    func string(_ key: Key) -> String? { defaults.string(forKey: name(key)) }
     func bool(_ key: Key) -> Bool? { defaults.object(forKey: name(key)) as? Bool }
     func set(_ value: Any, for key: Key) { defaults.set(value, forKey: name(key)) }
 

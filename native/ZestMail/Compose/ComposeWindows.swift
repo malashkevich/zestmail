@@ -11,11 +11,12 @@ final class ComposeWindows {
     private let engine: SyncEngine
     private let directory: PeopleDirectory
     private let from: MailboxName
+    private let preferences: PreferencesModel
     private var controllers: [DraftID: ComposeWindowController] = [:]
     var onSent: (DraftID) -> Void = { _ in }
 
-    init(store: Store, engine: SyncEngine, directory: PeopleDirectory, from: MailboxName) {
-        self.store = store; self.engine = engine; self.directory = directory; self.from = from
+    init(store: Store, engine: SyncEngine, directory: PeopleDirectory, from: MailboxName, preferences: PreferencesModel) {
+        self.store = store; self.engine = engine; self.directory = directory; self.from = from; self.preferences = preferences
     }
 
     var isEmpty: Bool { controllers.isEmpty }
@@ -33,7 +34,7 @@ final class ComposeWindows {
         guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
         // While the database was being read, a second click may have opened the window.
         if let controller = controllers[id] { return controller.model }
-        let model = ComposeModel(draft: draft, from: from, engine: engine) { [directory] in directory.suggest($0) }
+        let model = ComposeModel(draft: draft, from: from, engine: engine, preferences: preferences) { [directory] in directory.suggest($0) }
         let controller = ComposeWindowController(model: model, after: controllers.values.first { $0.window.isKeyWindow }?.window)
         controller.onClosed = { [weak self] in self?.controllers[id] = nil }
         model.onSent = { [weak self, weak controller] in

@@ -25,6 +25,7 @@ final class ComposeModel {
 
     @ObservationIgnored let editor: EditorController
     @ObservationIgnored let suggest: @MainActor (String) -> [EmailAddress]
+    @ObservationIgnored private let preferences: PreferencesModel
     @ObservationIgnored var onSent: () -> Void = {}
     @ObservationIgnored var onDiscarded: () -> Void = {}
 
@@ -37,12 +38,14 @@ final class ComposeModel {
     @ObservationIgnored private var lastSave: Task<Void, any Error>?
     @ObservationIgnored private var isFinished = false
 
-    init(draft: DraftItem, from: MailboxName, engine: SyncEngine, suggest: @escaping @MainActor (String) -> [EmailAddress]) {
+    init(draft: DraftItem, from: MailboxName, engine: SyncEngine, preferences: PreferencesModel,
+         suggest: @escaping @MainActor (String) -> [EmailAddress]) {
         id = draft.id
         mayHaveBeenSent = draft.mayHaveBeenSent
         self.from = from
         self.engine = engine
         self.suggest = suggest
+        self.preferences = preferences
         let content = draft.content
         saved = content
         to = content.to
@@ -144,7 +147,8 @@ final class ComposeModel {
             // An attachment may have been dropped while the text was being saved.
             _ = await lastSave?.result
             if problem != nil { return }
-            if mayHaveBeenSent { try await engine.sendAgain(id) } else { try await engine.send(id) }
+            let delay = preferences.undoSendDelay
+            if mayHaveBeenSent { try await engine.sendAgain(id, undoDelay: delay) } else { try await engine.send(id, undoDelay: delay) }
             isFinished = true
             onSent()
         } catch {
@@ -181,5 +185,5 @@ final class ComposeModel {
     }
 
     /// There is something to lose on "Discard".
-    var hasContent: Bool { content != DraftContent() || !attachments.isEmpty }
+    var hasContent: Bool { !content.isBlank || !attachments.isEmpty }
 }

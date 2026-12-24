@@ -38,7 +38,7 @@ final class ConversationModel {
 
     private let store: Store
     private let engine: SyncEngine
-    private let settings: MailboxSettings
+    private let images: RemoteImages
     private let calendar: CalendarLink?
     private var readers: [MessageID: ReaderModel] = [:]
     @ObservationIgnored private var threadID: ThreadID?
@@ -47,11 +47,11 @@ final class ConversationModel {
     /// Threads the server has been asked about: new messages come with synchronization.
     @ObservationIgnored private var complete: Set<ThreadID> = []
 
-    init(store: Store, engine: SyncEngine, settings: MailboxSettings, calendar: CalendarLink? = nil) {
+    init(store: Store, engine: SyncEngine, images: RemoteImages, calendar: CalendarLink? = nil) {
         self.calendar = calendar
         self.store = store
         self.engine = engine
-        self.settings = settings
+        self.images = images
     }
 
     /// There is something to show besides the open message.
@@ -62,6 +62,9 @@ final class ConversationModel {
     /// A single hidden message is shown right away: its line would take almost as much place.
     var visibleEarlier: ArraySlice<ConversationMessage> { earlier.suffix(earlier.count <= shownEarlier + 1 ? earlier.count : shownEarlier) }
     var hiddenCount: Int { earlier.count - visibleEarlier.count }
+
+    /// See `ReaderModel.remoteImagesChanged()`.
+    func remoteImagesChanged() { for reader in readers.values { reader.remoteImagesChanged() } }
 
     func reader(for id: MessageID) -> ReaderModel? { readers[id] }
 
@@ -185,7 +188,7 @@ final class ConversationModel {
 
     private func load(_ id: MessageID) {
         guard readers[id] == nil else { return }
-        let reader = ReaderModel(store: store, engine: engine, settings: settings, calendar: calendar, loadDelay: .milliseconds(300))
+        let reader = ReaderModel(store: store, engine: engine, images: images, calendar: calendar, loadDelay: .milliseconds(300))
         reader.darkMode = darkMode
         reader.onMessageGone = { [weak self] in self?.close($0) }
         readers[id] = reader

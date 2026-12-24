@@ -3,6 +3,7 @@ import ZestCore
 import ZestDesktop
 import ZestEngine
 import ZestHubspot
+import ZestSmartInbox
 import ZestStore
 import Foundation
 import Observation
@@ -36,6 +37,13 @@ final class MailSession: Identifiable {
     /// nil: this build has no HubSpot app set up.
     let hubspot: HubspotModel?
     let settings: MailboxSettings
+    /// The settings shared by all mailboxes.
+    let preferences: PreferencesModel
+    let remoteImages: RemoteImages
+    /// Plain text that new messages start with; empty means none.
+    var signature: String {
+        didSet { if signature != oldValue { settings.set(signature, for: .signature) } }
+    }
     private let calendar: CalendarLink?
     private let notifier: MailNotifier
 
@@ -61,7 +69,7 @@ final class MailSession: Identifiable {
             messageList.selectionChanged(to: selectedMessageID)
             reader.show(selectedMessageID)
             conversation.show(reader.currentRow)
-            markOpenConversationRead()
+            openConversationWasSeen()
         }
     }
 
@@ -72,7 +80,12 @@ final class MailSession: Identifiable {
     private(set) var needsSignIn: Bool
     /// The mailbox is on the screen.
     var isActive = false {
-        didSet { if isActive, !oldValue, notice != nil { hideNoticeLater() } }
+        didSet {
+            guard isActive, !oldValue else { return }
+            if notice != nil { hideNoticeLater() }
+            // The time runs only while the message is in front of the user.
+            if preferences.value.markAsRead == .delayed { openConversationWasSeen() }
+        }
     }
     /// How many actions have not reached the server yet.
     private(set) var pendingActionCount = 0
@@ -87,10 +100,11 @@ final class MailSession: Identifiable {
     private var tasks: [Task<Void, Never>] = []
     private var noticeTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var readTask: Task<Void, Never>?
     private var isClosed = false
 
     /// - Parameter isSignedOut: there are no credentials, the engine works with `SignedOutBackend`.
-    init(account: Account, name: MailboxName, store: Store, engine: SyncEngine, settings: MailboxSettings, isSignedOut: Bool = false,
+    init(account: Account, name: MailboxName, store: Store, engine: SyncEngine, settings: MailboxSettings, preferences: PreferencesModel, isSignedOut: Bool = false,
          notifications: any NotificationCenterClient, hubspot: HubspotService? = nil, calendar: CalendarLink? = nil) {
         let email = account.email, accountID = account.id
         self.email = email
@@ -99,21 +113,27 @@ final class MailSession: Identifiable {
         kind = account.kind
         needsSignIn = isSignedOut
         self.settings = settings
+        self.preferences = preferences
+        signature = settings.string(.signature) ?? ""
+        let remoteImages = RemoteImages(settings: settings, preferences: preferences)
+        self.remoteImages = remoteImages
         self.calendar = calendar
         self.store = store
         self.engine = engine
         capabilities = engine.capabilities
         sidebar = SidebarModel(store: store, account: accountID)
         messageList = MessageListModel(store: store, engine: engine, account: accountID, owner: email, settings: settings)
-        reader = ReaderModel(store: store, engine: engine, settings: settings, calendar: calendar)
-        conversation = ConversationModel(store: store, engine: engine, settings: settings, calendar: calendar)
+        reader = ReaderModel(store: store, engine: engine, images: remoteImages, calendar: calendar)
+        conversation = ConversationModel(store: store, engine: engine, images: remoteImages, calendar: calendar)
         directory = PeopleDirectory(store: store, account: accountID, owner: email)
         search = SearchModel(store: store, engine: engine, account: accountID, directory: directory)
-        composers = ComposeWindows(store: store, engine: engine, directory: directory, from: name)
+        composers = ComposeWindows(store: store, engine: engine, directory: directory, from: name, preferences: preferences)
         self.hubspot = hubspot.map { HubspotModel(service: $0, owner: email, settings: settings) }
         notifier = MailNotifier(store: store, account: accountID, center: notifications)
         self.hubspot?.aliases = { [weak self] in self?.messageList.inbox.aliases ?? [] }
         self.hubspot?.onNotice = { [weak self] in self?.showNotice($0) }
+        notifier.select = { [weak self] in await self?.worthNotifying($0) ?? [] }
+        remoteImages.onChange = { [weak self] in self?.remoteImagesChanged() }
         directory.onChange = { [weak self] in self?.search.directoryChanged() }
         composers.onSent = { [weak self] id in self?.toast = .queued(id) }
         conversation.onOpenFollowsEarlier = { [weak self] in self?.reader.followsEarlier = $0 }
@@ -233,6 +253,22 @@ final class MailSession: Identifiable {
         selectedMailboxID.flatMap(sidebar.node(for:))?.role
     }
 
+    /// The user has opened a conversation. When that makes it read is up to the settings.
+    private func openConversationWasSeen() {
+        readTask?.cancel()
+        switch preferences.value.markAsRead {
+        case .opened: markOpenConversationRead()
+        case .manually: break
+        case .delayed:
+            guard let id = selectedMessageID else { return }
+            readTask = Task { [weak self] in
+                try? await Task.sleep(for: AppPreferences.markAsReadDelay)
+                guard let self, !Task.isCancelled, isActive, selectedMessageID == id, preferences.value.markAsRead == .delayed else { return }
+                markOpenConversationRead()
+            }
+        }
+    }
+
     /// The whole thread is on the screen, not only the selected message.
     private func markOpenConversationRead() {
         guard let id = selectedMessageID else { return }
@@ -270,7 +306,7 @@ final class MailSession: Identifiable {
 
     /// A click on a row. The conversation may be open already, and a new message has come to it since.
     func openConversation(_ id: MessageID) {
-        if selectedMessageID == id { markOpenConversationRead() } else { selectedMessageID = id }
+        if selectedMessageID == id { openConversationWasSeen() } else { selectedMessageID = id }
     }
 
     /// The row on the screen that stands for the message: a thread is one row.
@@ -317,9 +353,13 @@ final class MailSession: Identifiable {
             }
             guard !isClosed else { return }
             // Selecting marks the message read only if the list knows it.
-            let selectionMarksRead = selectedMessageID != id && self.row(for: id) != nil
+            let isOpen = selectedMessageID == id, selectionMarksRead = !isOpen && self.row(for: id) != nil
             selectedMessageID = id
-            if !row.isRead, !selectionMarksRead { perform(.setRead([id], true)) }
+            if preferences.value.markAsRead != .opened {
+                if isOpen { openConversationWasSeen() }
+            } else if !row.isRead, !selectionMarksRead {
+                perform(.setRead([id], true))
+            }
         }
     }
 
@@ -331,22 +371,37 @@ final class MailSession: Identifiable {
     // MARK: - Composing
 
     func compose() {
-        openComposer { try await $0.createDraft() }
+        let signature = signature
+        openComposer { try await $0.createDraft(signature: signature) }
     }
 
     func compose(to address: EmailAddress) {
-        openComposer { try await $0.createDraft(DraftContent(to: [address])) }
+        let signature = signature
+        openComposer { try await $0.createDraft(DraftContent(to: [address]), signature: signature) }
     }
 
     /// Reply to the open message or forward it. The draft opens for editing.
     func reply(_ kind: ReplyKind) {
         guard let row = reader.currentRow ?? selectedMessageID.flatMap(row(for:)) else { return }
-        openComposer { try await row.isDraft ? $0.editDraft(row.id) : $0.createDraft(kind, to: row.id) }
+        let signature = replySignature
+        openComposer { try await row.isDraft ? $0.editDraft(row.id) : $0.createDraft(kind, to: row.id, signature: signature) }
     }
 
     /// Reply to a message that is not necessarily open.
     func reply(_ kind: ReplyKind, to id: MessageID) {
-        openComposer { try await $0.createDraft(kind, to: id) }
+        let signature = replySignature
+        openComposer { try await $0.createDraft(kind, to: id, signature: signature) }
+    }
+
+    private var replySignature: String? { preferences.value.signsReplies ? signature : nil }
+
+    /// R replies the way the user has chosen, A the other way.
+    func replyKey(for kind: ReplyKind) -> String {
+        switch kind {
+        case .reply: preferences.value.replyKey == .sender ? "R" : "A"
+        case .replyAll: preferences.value.replyKey == .sender ? "A" : "R"
+        case .forward: "F"
+        }
     }
 
     /// Edit a draft that is not necessarily open.
@@ -412,7 +467,7 @@ final class MailSession: Identifiable {
     func sendAgain(_ id: DraftID) {
         savingProblems[id] = nil
         resolveDraft {
-            let deadline = try await $0.engine.sendAgain(id)
+            let deadline = try await $0.engine.sendAgain(id, undoDelay: $0.preferences.undoSendDelay)
             $0.toast = .queued(id)
             $0.hideToast(after: max(deadline.timeIntervalSinceNow, 0) + 1.5)
         }
@@ -568,6 +623,7 @@ final class MailSession: Identifiable {
 
     /// Marks the whole conversation read, or only this message unread.
     func toggleRead(_ id: MessageID) {
+        readTask?.cancel()
         let unread = conversationRows(of: id).filter { !$0.isRead }.map(\.id)
         perform(.setRead(unread.isEmpty ? [id] : unread, !unread.isEmpty))
     }
@@ -576,7 +632,7 @@ final class MailSession: Identifiable {
         perform(.setRead(ids, isRead))
     }
 
-    /// Remove from Inbox. If the message is open, the selection moves to its neighbour.
+    /// Remove from Inbox. If the message is open, the selection moves as the settings say.
     func archive(_ ids: [MessageID]) {
         let ids = wholeConversations(ids)
         // With labels, archiving removes the message only from Inbox: in another list it stays in place, and so
@@ -620,7 +676,7 @@ final class MailSession: Identifiable {
         }
     }
 
-    /// The message is about to leave the list: select the one after it (or the previous one if it is the last).
+    /// The message is about to leave the list: open what the settings say instead.
     private func moveSelection(awayFrom ids: [MessageID]) {
         guard let current = selectedMessageID, ids.contains(current) else { return }
         // Selecting marks as read, and nobody sees the neighbour while another mailbox is on the screen.
@@ -633,10 +689,7 @@ final class MailSession: Identifiable {
             selectedMessageID = nil
             return
         }
-        let leaving = Set(ids)
-        let next = order[(index + 1)...].first { !leaving.contains($0) }
-            ?? order[..<index].last { !leaving.contains($0) }
-        selectedMessageID = next
+        selectedMessageID = preferences.value.afterRemoval.successor(of: index, in: order, leaving: Set(ids))
     }
 
     private static func failureText(_ item: ActionItem) -> String {
@@ -670,6 +723,38 @@ final class MailSession: Identifiable {
             guard !Task.isCancelled else { return }
             notice = nil
         }
+    }
+
+    // MARK: - Settings
+
+    /// The settings shared by all mailboxes have changed.
+    func preferencesChanged(from old: AppPreferences) {
+        if preferences.value.showsRemoteImages != old.showsRemoteImages { remoteImagesChanged() }
+    }
+
+    private func remoteImagesChanged() {
+        reader.remoteImagesChanged()
+        conversation.remoteImagesChanged()
+    }
+
+    /// Which of the new messages the user wants to hear about. Asked for every batch, so a change applies at once.
+    private func worthNotifying(_ rows: [MessageRow]) async -> [MessageRow] {
+        guard preferences.value.mailNotifications else { return [] }
+        guard preferences.value.importantNotificationsOnly else { return rows }
+        // From the database: the list may show another mailbox, or not know the new messages yet.
+        guard let state = try? await store.inboxState(of: accountID).fetch() else { return rows }
+        let classifier = InboxClassifier(owner: email, state: state)
+        let inbox = (try? await store.mailbox(of: accountID, role: .inbox).fetch()) ?? nil
+        var important: [MessageRow] = []
+        for row in rows {
+            var messages = [row]
+            // As in the list, the whole conversation counts.
+            if let inbox, let thread = row.threadID,
+               let all = try? await store.messages(inThread: thread, mailbox: inbox.id).fetch(), !all.isEmpty { messages = all }
+            guard let conversation = ListConversation.group(messages).first else { continue }
+            if classifier.classify(conversation).group == .important { important.append(row) }
+        }
+        return important
     }
 
     // MARK: - System
@@ -708,8 +793,8 @@ final class MailSession: Identifiable {
         case (1, []) where !event.isARepeat: toggleFlaggedSelected()   // S
         case (32, []) where !event.isARepeat: toggleReadSelected()     // U
         case (8, []) where !event.isARepeat: compose()                 // C
-        case (15, []) where !event.isARepeat: reply(.reply)            // R
-        case (0, []) where !event.isARepeat: reply(.replyAll)          // A
+        case (15, []) where !event.isARepeat: reply(replyKey(for: .reply) == "R" ? .reply : .replyAll)   // R
+        case (0, []) where !event.isARepeat: reply(replyKey(for: .reply) == "A" ? .reply : .replyAll)    // A
         case (3, []) where !event.isARepeat: reply(.forward)           // F
         case (16, []) where !event.isARepeat: return answerInvitation(.accepted)    // Y
         case (46, []) where !event.isARepeat: return answerInvitation(.tentative)   // M
@@ -747,6 +832,7 @@ final class MailSession: Identifiable {
         tasks = []
         noticeTask?.cancel()
         toastTask?.cancel()
+        readTask?.cancel()
         notifier.stop()
         sidebar.cancel()
         messageList.cancel()

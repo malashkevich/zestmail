@@ -526,6 +526,38 @@ private extension Harness {
         #expect(forward.subject == "Fwd: RE: Hi" && forward.inReplyTo == nil && forward.quote?.contains("Forwarded message") == true)
     }
 
+    @Test func signatureStartsTheMessage() async throws {
+        let h = try await harness(.labels)
+        let signed = try await h.engine.createDraft(signature: "Me & Co\nCEO")
+        let content = try #require(try await h.store.draft(signed).fetch()).content
+        #expect(content.html == "<p></p><p></p><p>Me &amp; Co</p><p>CEO</p>" && content.isBlank)
+        // Nothing was written: nothing to keep.
+        try await h.engine.closeDraft(signed)
+        #expect(try await h.noDrafts())
+
+        let reply = try await h.engine.createDraft(.reply, to: h.row("Message 3").id, signature: "Me")
+        let answer = try #require(try await h.store.draft(reply).fetch()).content
+        #expect(answer.html == "<p></p><p></p><p>Me</p>" && answer.quote?.contains("Text 3") == true && !answer.isBlank)
+        try await h.engine.discardDraft(reply)
+
+        // Text that is there already, and a signature of spaces, change nothing.
+        let written = try await h.engine.createDraft(DraftContent(html: "<p>Hi</p>"), signature: "Me")
+        #expect(try await h.store.draft(written).fetch()?.content.html == "<p>Hi</p>")
+        #expect(DraftContent().signed(" \n") == DraftContent() && DraftContent().signed(nil) == DraftContent())
+        var typed = content
+        typed.html = "<p>Hello</p>" + typed.html
+        #expect(!typed.isBlank)
+    }
+
+    /// The delay the caller asks for wins over the configuration.
+    @Test func undoDelayOfOneMessage() async throws {
+        let h = try await harness(.labels, undo: .zero)
+        let id = try await h.newDraft("Patient")
+        let until = try await h.engine.send(id, undoDelay: .seconds(20))
+        #expect((15...20.5).contains(until.timeIntervalSinceNow))
+        #expect(try await h.engine.undoSend(id))
+    }
+
     @Test func addressParsing() {
         #expect(EmailAddress.parseList("Ann <ann@x.com>, \"Lee, Bob\" <bob@x.com>; c@x.com\nd@x.com, ")
             == [EmailAddress(name: "Ann", email: "ann@x.com"), EmailAddress(name: "Lee, Bob", email: "bob@x.com"),

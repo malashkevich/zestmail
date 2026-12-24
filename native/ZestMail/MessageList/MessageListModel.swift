@@ -375,7 +375,7 @@ final class MessageListModel {
             let row = conversation.row
             var kind: ListSection.Kind = held[conversation.id] ?? !row.isRead ? .new : .seen
             if isSmart {
-                let result = classify(conversation)
+                let result = classifier.classify(conversation)
                 classifications[row.id] = result
                 // Mail that was looked at moves to Seen. Mail marked by hand stays until the mark is removed.
                 if result.group == .important, kind == .new || result.isManual { kind = .important }
@@ -388,16 +388,6 @@ final class MessageListModel {
         if self.sections != sections { self.sections = sections }
         if self.classifications != classifications { self.classifications = classifications }
         displayOrder = sections.filter { $0.isCollapsed != true }.flatMap { $0.rows.map(\.id) }
-    }
-
-    /// The latest decision made by hand counts for the whole conversation. Without one, an unread message that is
-    /// important makes it important.
-    private func classify(_ conversation: ListConversation) -> InboxClassification {
-        let newest = classifier.classify(ClassifiedRow(conversation.messages[0]))
-        guard conversation.messages.count > 1, !newest.isManual else { return newest }
-        let older = conversation.messages.dropFirst().map { (isRead: $0.isRead, result: classifier.classify(ClassifiedRow($0))) }
-        return older.first { $0.result.isManual }?.result
-            ?? (newest.group == .important ? newest : older.first { !$0.isRead && $0.result.group == .important }?.result ?? newest)
     }
 }
 
@@ -414,7 +404,17 @@ private struct ClassifiedRow: InboxClassifiable {
     }
 }
 
-private extension InboxClassifier {
+extension InboxClassifier {
+    /// The latest decision made by hand counts for the whole conversation. Without one, an unread message that is
+    /// important makes it important.
+    func classify(_ conversation: ListConversation) -> InboxClassification {
+        let newest = classify(ClassifiedRow(conversation.messages[0]))
+        guard conversation.messages.count > 1, !newest.isManual else { return newest }
+        let older = conversation.messages.dropFirst().map { (isRead: $0.isRead, result: classify(ClassifiedRow($0))) }
+        return older.first { $0.result.isManual }?.result
+            ?? (newest.group == .important ? newest : older.first { !$0.isRead && $0.result.group == .important }?.result ?? newest)
+    }
+
     init(owner: String, state: InboxState) {
         self.init(owner: owner, aliases: state.aliases, correspondents: [], preferences: InboxPreferences(
             vip: state.vips, sentTo: Array(state.writtenTo),

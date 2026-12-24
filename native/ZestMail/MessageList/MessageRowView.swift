@@ -54,6 +54,7 @@ struct MessageRowView: View {
     }
 
     private var isUnread: Bool { !row.isRead }
+    private var isCompact: Bool { session.preferences.value.listDensity == .compact }
     private var actions: RowActions { RowActions(session: session) }
 
     /// The selected and hovered background is a rounded rectangle set in from the column edges.
@@ -74,25 +75,20 @@ struct MessageRowView: View {
             VStack(alignment: .leading, spacing: 2) {
                 titleLine
                 subjectLine
-                HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                    text(row.preview.isEmpty ? " " : row.preview)
-                        .font(Theme.Font.rowPreview)
-                        .foregroundStyle(Theme.Palette.textTertiary)
-                        .lineLimit(1)
-                    if let note {
-                        Spacer(minLength: 0)
-                        Text(note)
-                            .font(.system(size: 11, weight: .regular))
+                if !isCompact {
+                    HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
+                        text(row.preview.isEmpty ? " " : row.preview)
+                            .font(Theme.Font.rowPreview)
                             .foregroundStyle(Theme.Palette.textTertiary)
                             .lineLimit(1)
-                            .fixedSize()
+                        noteLabel
                     }
                 }
             }
         }
         .padding(.trailing, Theme.Space.m)
-        .padding(.top, 9)
-        .padding(.bottom, 10)
+        .padding(.top, isCompact ? 6 : 9)
+        .padding(.bottom, isCompact ? 7 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             RoundedRectangle(cornerRadius: Self.cornerRadius)
@@ -192,6 +188,19 @@ struct MessageRowView: View {
                     .fixedSize()
                     .accessibilityLabel("\(row.threadMessageCount) messages in conversation")
             }
+            // A compact row has no third line for it.
+            if isCompact { noteLabel }
+        }
+    }
+
+    @ViewBuilder private var noteLabel: some View {
+        if let note {
+            Spacer(minLength: 0)
+            Text(note)
+                .font(.system(size: 11, weight: .regular))
+                .foregroundStyle(Theme.Palette.textTertiary)
+                .lineLimit(1)
+                .fixedSize()
         }
     }
 

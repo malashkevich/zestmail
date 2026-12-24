@@ -59,6 +59,7 @@ final class AppModel {
 
     let environment: AppEnvironment
     let loginItem: LoginItem
+    let preferences: PreferencesModel
     /// Brings the main window back, even if the user has closed it. Set by the window itself.
     var showMainWindow: () -> Void = {}
     /// Opens a link outside the app. Replaceable for checks.
@@ -89,6 +90,8 @@ final class AppModel {
         section = environment.settings.string(forKey: Self.sectionKey).flatMap(Section.init) ?? .mail
         signIn = AccountSignIn(providers: environment.providers)
         loginItem = LoginItem(service: environment.loginItem)
+        preferences = PreferencesModel(settings: environment.settings)
+        preferences.onChange = { [weak self] in self?.preferencesChanged(from: $0) }
         (environment.notifications as? SystemNotifications)?.onResponse = { [weak self] in self?.respond(to: $0) }
         signIn.accept = { [weak self] in try await self?.signedIn(to: $0) }
         signIn.discard = { [weak self] in await self?.discard($0) }
@@ -125,6 +128,7 @@ final class AppModel {
     func start() async {
         guard !started else { return }
         started = true
+        applyAppearance()
         do {
             let store = try environment.openStore()
             self.store = store
@@ -221,7 +225,7 @@ final class AppModel {
         let notifications = LabelledNotifications(environment.notifications) { [weak self] in
             (self?.sessions.count ?? 0) > 1 ? name.text : nil
         }
-        return MailSession(account: account, name: name, store: store, engine: engine, settings: settings, isSignedOut: isSignedOut,
+        return MailSession(account: account, name: name, store: store, engine: engine, settings: settings, preferences: preferences, isSignedOut: isSignedOut,
                            notifications: notifications,
                            hubspot: environment.makeHubspot?(account.email, StoreLoggedEmails(store: store, account: account.id)),
                            calendar: calendar.map { calendar in
@@ -452,8 +456,17 @@ final class AppModel {
 
     /// The same numbers as in the account menu, all together. The badge goes away together with the app.
     private func updateBadge() {
-        NSApp.dockTile.badgeLabel = DockBadge.text(unread: sessions.reduce(0) { $0 + unread(in: $1) })
+        let unread = preferences.value.dockBadge ? sessions.reduce(0) { $0 + unread(in: $1) } : 0
+        NSApp.dockTile.badgeLabel = DockBadge.text(unread: unread)
     }
+
+    private func preferencesChanged(from old: AppPreferences) {
+        if preferences.value.appearance != old.appearance { applyAppearance() }
+        if preferences.value.dockBadge != old.dockBadge { updateBadge() }
+        for session in sessions { session.preferencesChanged(from: old) }
+    }
+
+    private func applyAppearance() { NSApp.appearance = preferences.appearance }
 
     func unread(in session: MailSession) -> Int { unreadCounts[session.accountID] ?? 0 }
 

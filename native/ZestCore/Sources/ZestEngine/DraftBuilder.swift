@@ -92,9 +92,19 @@ enum DraftBuilder {
 }
 
 extension DraftContent {
-    /// Nothing to save: a new message with nothing written in it.
-    var isBlank: Bool {
+    /// Nothing to save: a new message with nothing written in it. A signature the app put there does not count.
+    public var isBlank: Bool {
         kind == .new && recipients.isEmpty && subject.allSatisfy(\.isWhitespace) && (quote ?? "").isEmpty
-            && !html.localizedCaseInsensitiveContains("<img") && PlainText.from(html: html).allSatisfy(\.isWhitespace)
+            && !html.localizedCaseInsensitiveContains("<img")
+            && (PlainText.from(html: html).allSatisfy(\.isWhitespace) || signature.map { MessageSignature.isAlone($0, in: html) } == true)
+    }
+
+    /// With the signature under the place for the text, above the quote. Only for a message nothing is written in yet.
+    func signed(_ signature: String?) -> DraftContent {
+        guard let signature, html.isEmpty, let body = MessageSignature.body(signature) else { return self }
+        var content = self
+        content.html = body
+        content.signature = signature
+        return content
     }
 }

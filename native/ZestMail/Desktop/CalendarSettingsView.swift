@@ -50,7 +50,6 @@ struct CalendarSettingsView: View {
                     Text("Event reminders")
                     Text("Each calendar has its own default time, and an event can have another.")
                 }
-                .tint(Theme.Palette.accent)
             }
         }
         .settingsForm()

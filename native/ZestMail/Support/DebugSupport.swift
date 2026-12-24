@@ -32,6 +32,7 @@ enum DebugSupport {
         if arguments.contains("-debug-keychain-selftest") { keychainSelfTest() }
         if arguments.contains("-debug-live-send") { Task { await liveSend(model: model) } }
         if arguments.contains("-debug-calendar") { Task { await calendarSnapshots(model: model) } }
+        if arguments.contains("-debug-settings") { Task { await settingsScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
     }
@@ -2702,7 +2703,7 @@ enum DebugSupport {
         log("keychain add=\(addStatus) read=\(readStatus) value=\(value) delete=\(deleteStatus)")
     }
 
-    private static func log(_ line: String) {
+    static func log(_ line: String) {
         try? FileManager.default.createDirectory(at: outputFolder, withIntermediateDirectories: true)
         let url = outputFolder.appendingPathComponent("log.txt")
         let data = Data((line + "\n").utf8)

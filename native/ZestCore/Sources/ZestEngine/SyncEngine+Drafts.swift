@@ -22,16 +22,18 @@ extension SyncEngine {
 
     // MARK: - Opening a draft
 
-    public func createDraft(_ content: DraftContent = .init()) async throws -> DraftID {
-        try await store.createDraft(content, account: account)
+    /// - Parameter signature: plain text to start the message with.
+    public func createDraft(_ content: DraftContent = .init(), signature: String? = nil) async throws -> DraftID {
+        try await store.createDraft(content.signed(signature), account: account)
     }
 
     /// A reply or a forward. Loads the body of the original message if it is not there yet.
-    public func createDraft(_ kind: ReplyKind, to message: MessageID) async throws -> DraftID {
+    /// - Parameter signature: plain text to put above the quote.
+    public func createDraft(_ kind: ReplyKind, to message: MessageID, signature: String? = nil) async throws -> DraftID {
         let (detail, parsed) = try await source(message)
         let own = try await store.ownAddresses(of: account)
-        let id = try await store.createDraft(DraftBuilder.content(kind, to: parsed, threadID: detail.row.threadID, own: own),
-                                             account: account)
+        let content = DraftBuilder.content(kind, to: parsed, threadID: detail.row.threadID, own: own)
+        let id = try await store.createDraft(content.signed(signature), account: account)
         if kind == .forward { try await copyAttachments(of: parsed, to: id) }
         return id
     }
@@ -159,8 +161,9 @@ extension SyncEngine {
     // MARK: - Sending
 
     /// Puts the message in the queue. Returns the time until which it can be taken back with `undoSend`.
+    /// - Parameter undoDelay: how long that is; nil means as in the configuration.
     @discardableResult
-    public func send(_ id: DraftID) async throws -> Date {
+    public func send(_ id: DraftID, undoDelay: Duration? = nil) async throws -> Date {
         try await refuseForeign(id)
         guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
         guard !draft.content.recipients.isEmpty else { throw EngineError.noRecipients }
@@ -171,7 +174,7 @@ extension SyncEngine {
         let (rfc822, messageID) = try await compose(draft)
         let file = try await store.outgoingFile(for: id)
         try rfc822.write(to: file.url, options: .atomic)
-        let sendAfter = Date().addingTimeInterval(configuration.undoSendDelay / .seconds(1))
+        let sendAfter = Date().addingTimeInterval((undoDelay ?? configuration.undoSendDelay) / .seconds(1))
         try await store.enqueueDraft(id, rfc822Path: file.path, rfcMessageID: messageID, sendAfter: sendAfter)
         // The user is waiting: don't sit out the pause left from earlier failures.
         draftsPausedUntil = nil
@@ -182,12 +185,12 @@ extension SyncEngine {
     /// Sends a message that failed once more. One that `mayHaveBeenSent` goes out exactly as it was, unless it was
     /// edited; the recipient may get it twice, so ask the user first. Returns the same as `send`.
     @discardableResult
-    public func sendAgain(_ id: DraftID) async throws -> Date {
+    public func sendAgain(_ id: DraftID, undoDelay: Duration? = nil) async throws -> Date {
         try await refuseForeign(id)
         guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
         guard case .failed = draft.state else { throw EngineError.messageIsBeingSent }
-        let sendAfter = Date().addingTimeInterval(configuration.undoSendDelay / .seconds(1))
-        guard try await store.resendUnconfirmed(id, sendAfter: sendAfter) else { return try await send(id) }
+        let sendAfter = Date().addingTimeInterval((undoDelay ?? configuration.undoSendDelay) / .seconds(1))
+        guard try await store.resendUnconfirmed(id, sendAfter: sendAfter) else { return try await send(id, undoDelay: undoDelay) }
         draftsPausedUntil = nil
         await scheduleDrafts()
         return sendAfter
