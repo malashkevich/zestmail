@@ -3,7 +3,7 @@ import ZestSearch
 import ZestStore
 import Foundation
 
-/// People from the correspondence for suggestions in search and in message addresses. One copy per mailbox, in
+/// People from the correspondence and the contacts for suggestions in search and in message addresses. One copy per mailbox, in
 /// memory.
 ///
 /// A summary over the whole mailbox takes fractions of a second, so it is recomputed in the background when new
@@ -17,7 +17,9 @@ final class PeopleDirectory {
     private let store: Store
     private let account: AccountID
     private let owner: String
-    private var task: Task<Void, Never>?
+    private var tasks: [Task<Void, Never>] = []
+    private var rebuilding: Task<Void, Never>?
+    private var isStale = false
 
     /// Messages of the first synchronization come in batches: no need to recompute for each.
     private static let pause = Duration.seconds(3)
@@ -27,25 +29,40 @@ final class PeopleDirectory {
     }
 
     func start() {
-        guard task == nil else { return }
+        guard tasks.isEmpty else { return }
+        let store = self.store, account = self.account
+        tasks = [
+            Task { [weak self] in
+                do { for try await _ in store.newestMessage(of: account).values { self?.rebuild() } } catch {}
+            },
+            Task { [weak self] in
+                do { for try await _ in store.contacts().values { self?.rebuild() } } catch {}
+            },
+        ]
+    }
+
+    /// One at a time, with a pause after each; whatever changes meanwhile is one more.
+    private func rebuild() {
+        isStale = true
+        guard rebuilding == nil, !tasks.isEmpty else { return }
         let store = self.store, account = self.account, owner = self.owner
-        task = Task { [weak self] in
-            do {
-                // During the recomputation and the pause, the observation skips intermediate values.
-                for try await _ in store.newestMessage(of: account).values {
-                    let people = try await Self.build(store: store, account: account, owner: owner)
-                    guard let self, !Task.isCancelled else { return }
+        rebuilding = Task { [weak self] in
+            while let self, self.isStale, !Task.isCancelled {
+                self.isStale = false
+                if let people = try? await Self.build(store: store, account: account, owner: owner), !Task.isCancelled {
                     self.people = people
                     self.onChange()
-                    try await Task.sleep(for: Self.pause)
                 }
-            } catch {}
+                try? await Task.sleep(for: Self.pause)
+            }
+            self?.rebuilding = nil
         }
     }
 
     func cancel() {
-        task?.cancel()
-        task = nil
+        for task in tasks { task.cancel() }
+        tasks = []
+        rebuilding?.cancel()
     }
 
     /// Address suggestions in the compose window.
@@ -53,6 +70,8 @@ final class PeopleDirectory {
 
     @concurrent
     private nonisolated static func build(store: Store, account: AccountID, owner: String) async throws -> [MailPerson] {
-        buildMailPeople(correspondents: try await store.correspondents(of: account).fetch(), owner: owner)
+        // Contacts are for all mailboxes: a person saved in one is known in the others.
+        let contacts = try await store.contacts().fetch().map { SavedContact(name: $0.name ?? "", emails: $0.emails, isCollected: !$0.isSaved) }
+        return buildMailPeople(contacts: contacts, correspondents: try await store.correspondents(of: account).fetch(), owner: owner)
     }
 }

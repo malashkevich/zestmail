@@ -416,7 +416,8 @@ extension InboxClassifier {
     }
 
     init(owner: String, state: InboxState) {
-        self.init(owner: owner, aliases: state.aliases, correspondents: [], preferences: InboxPreferences(
+        self.init(owner: owner, aliases: state.aliases,
+                  correspondents: state.savedContacts.map { InboxCorrespondent(email: $0, isSaved: true) }, preferences: InboxPreferences(
             vip: state.vips, sentTo: Array(state.writtenTo),
             marks: state.marks.map { InboxMark(messageID: RemoteMessageID(String($0.key.rawValue)), isImportant: $0.value) }))
     }
