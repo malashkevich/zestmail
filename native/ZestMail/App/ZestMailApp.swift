@@ -34,6 +34,8 @@ struct ZestMailApp: App {
                     // ⇧H works in the window without the menu, see MailSession.handleKey.
                     Button("Show or Hide HubSpot") { hubspot.toggle() }
                 }
+                // ⇧P in the window, see MailSession.handleKey.
+                Button("Show or Hide Person") { model.session?.person.toggle() }
                 SectionCommands(model: model)
                 Divider()
             }
@@ -49,6 +51,14 @@ struct ZestMailApp: App {
         .defaultSize(ContactsView.size)
         .defaultLaunchBehavior(.suppressed)
         // Its menu item is with the sections.
+        .commandsRemoved()
+        Window("Subscriptions", id: SubscriptionsView.windowID) {
+            SubscriptionsView(model: model)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(SubscriptionsView.size)
+        .defaultLaunchBehavior(.suppressed)
         .commandsRemoved()
         Settings {
             SettingsView(model: model)
@@ -131,6 +141,8 @@ private struct SectionCommands: View {
             .keyboardShortcut("2", modifiers: [.command, .option])
         Button("Contacts") { openWindow(id: ContactsView.windowID) }
             .keyboardShortcut("3", modifiers: [.command, .option])
+        Button("Subscriptions") { openWindow(id: SubscriptionsView.windowID) }
+            .keyboardShortcut("4", modifiers: [.command, .option])
     }
 
     private func show(_ section: AppModel.Section) {

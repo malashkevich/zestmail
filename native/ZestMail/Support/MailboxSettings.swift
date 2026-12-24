@@ -8,6 +8,7 @@ struct MailboxSettings {
         case remoteImageSenders = "reader.remoteImageSenders"
         case collapsedSections = "list.collapsedSections"
         case hubspotPanelOpen = "hubspot.panelOpen"
+        case personPanelOpen = "person.panelOpen"
         /// Plain text, of versions that had only one. It moves to the database at the first launch.
         case signature = "compose.signature"
         /// What was searched for, newest first.

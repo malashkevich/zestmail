@@ -51,6 +51,9 @@ final class AppModel {
         }
     }
     private var activeID: AccountID?
+    /// Grows after `activeID` has changed. SwiftUI hears of a change before it is made, and with a scroll waiting to be
+    /// carried out it redraws right there: the window would read the old mailbox and stay with it.
+    private var switchCount = 0
     /// Unread messages in the Inbox of every mailbox.
     private(set) var unreadCounts: [AccountID: Int] = [:]
 
@@ -70,6 +73,8 @@ final class AppModel {
     let preferences: PreferencesModel
     /// Brings the main window back, even if the user has closed it. Set by the window itself.
     var showMainWindow: () -> Void = {}
+    /// Opens another window by its id. Set by the main window.
+    @ObservationIgnored var showWindow: (String) -> Void = { _ in }
     /// Opens a link outside the app. Replaceable for checks.
     @ObservationIgnored var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
@@ -135,7 +140,10 @@ final class AppModel {
     }
 
     /// The mailbox on the screen.
-    var session: MailSession? { sessions.first { $0.accountID == activeID } }
+    var session: MailSession? {
+        _ = switchCount
+        return sessions.first { $0.accountID == activeID }
+    }
 
     // MARK: - Launch
 
@@ -247,13 +255,15 @@ final class AppModel {
         let notifications = LabelledNotifications(environment.notifications) { [weak self] in
             (self?.sessions.count ?? 0) > 1 ? name.text : nil
         }
-        return MailSession(account: account, name: name, store: store, engine: engine, settings: settings, preferences: preferences, isSignedOut: isSignedOut,
+        let session = MailSession(account: account, name: name, store: store, engine: engine, settings: settings, preferences: preferences, isSignedOut: isSignedOut,
                            notifications: notifications,
                            hubspot: environment.makeHubspot?(account.email, StoreLoggedEmails(store: store, account: account.id)),
                            calendar: calendar.map { calendar in
                                CalendarLink(account: account.id, calendar: calendar, open: { [weak self] in self?.showInCalendar($0) },
                                             create: { [weak self] in self?.createEvent($0, for: account.id) })
                            })
+        session.person.showElsewhere = { [weak self] in self?.showPerson($0) }
+        return session
     }
 
     /// Opens the calendar on the day of this event, with its card.
@@ -302,6 +312,7 @@ final class AppModel {
         guard sessions.contains(where: { $0 === session }) else { return }
         for other in sessions where other !== session { other.isActive = false }
         activeID = session.accountID
+        switchCount += 1
         session.isActive = true
         if NSApp.isActive { session.wasLookedAt() }
         environment.settings.set(session.key, forKey: Self.activeMailboxKey)
@@ -314,12 +325,41 @@ final class AppModel {
     }
 
     /// A conversation chosen outside the main window.
-    func open(_ conversation: PersonConversation) {
-        guard let session = sessions.first(where: { $0.accountID == conversation.accountID }) else { return }
+    func open(_ conversation: PersonConversation) { open(conversation.id, in: conversation.accountID) }
+
+    func open(_ message: MessageID, in account: AccountID) {
+        guard let session = sessions.first(where: { $0.accountID == account }) else { return }
         section = .mail
         show(session)
         showMainWindow()
-        session.openFromInbox(conversation.id)
+        session.openFromInbox(message)
+    }
+
+    /// The mailing lists of the mailbox on the screen.
+    func showSubscriptions() { showWindow(SubscriptionsView.windowID) }
+
+    /// Everything about a person, in the contacts window. They don't have to be a contact.
+    func showPerson(_ address: EmailAddress) {
+        contacts?.show(address)
+        showWindow(ContactsView.windowID)
+    }
+
+    func addToContacts(_ person: PersonModel) {
+        if let account = session?.accountID, let address = person.address { contacts?.add(address, to: account) }
+    }
+
+    /// Searches the mailbox on the screen for mail from and to a person.
+    func searchMail(with emails: [String]) {
+        if let session { search("with:" + emails.joined(separator: ","), in: session) }
+    }
+
+    /// Puts the text in the search field of the main window, over whatever was searched for.
+    func search(_ text: String, in session: MailSession) {
+        section = .mail
+        show(session)
+        showMainWindow()
+        session.search.clear()
+        session.search.query = text
     }
 
     /// VIPs are kept per mailbox, and a person is the same in all of them.

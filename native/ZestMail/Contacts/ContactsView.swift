@@ -35,9 +35,9 @@ struct ContactsView: View {
             Hairline(vertical: true)
             VStack(spacing: 0) {
                 WindowDragArea().frame(height: SettingsLayout.titleBarHeight)
-                if let person = contacts.selected {
-                    PersonCard(model: model, contacts: contacts, person: person)
-                        .id(person.id)
+                if !contacts.person.emails.isEmpty {
+                    PersonCard(model: model, contacts: contacts, person: contacts.person)
+                        .id(contacts.person.emails)
                 } else {
                     StateMessage(systemImage: "person.crop.circle", title: contacts.query.isEmpty ? "No contacts yet" : "No one found")
                 }
@@ -146,7 +146,7 @@ private struct ContactList: View {
 
     private func rows(_ people: [AddressBookPerson]) -> some View {
         ForEach(people) { person in
-            ContactRow(person: person, isSelected: person.id == contacts.selected?.id, isVIP: model.isVIP(person.emails)) {
+            ContactRow(person: person, isSelected: contacts.visitor == nil && person.id == contacts.selected?.id, isVIP: model.isVIP(person.emails)) {
                 contacts.selection = person.id
             }
         }
@@ -220,10 +220,11 @@ private struct ContactRow: View {
 
 // MARK: - The person
 
+/// Somebody from the address book, or anybody else a message knows (`ContactsModel.visitor`).
 private struct PersonCard: View {
     let model: AppModel
     let contacts: ContactsModel
-    let person: AddressBookPerson
+    let person: PersonModel
 
     @State private var isRemoving = false
 
@@ -231,7 +232,7 @@ private struct PersonCard: View {
         ScrollView {
             VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing) {
                 header
-                SettingsSection("Addresses") {
+                PersonSection(title: "Addresses", isCompact: false) {
                     ForEach(person.emails, id: \.self) { email in
                         HStack {
                             Text(email)
@@ -241,21 +242,14 @@ private struct PersonCard: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: Theme.Space.s)
-                            PlainIconButton(systemImage: "square.and.pencil", help: "Write to \(email)") { write(to: email) }
+                            PlainIconButton(systemImage: "square.and.pencil", help: "Write to \(email)") {
+                                model.session?.compose(to: EmailAddress(name: person.address?.name, email: email))
+                            }
                         }
                         .frame(height: 38)
                     }
                 }
-                if !person.note.isEmpty {
-                    SettingsSection("Note") {
-                        Text(person.note)
-                            .font(Theme.Font.body)
-                            .foregroundStyle(Theme.Palette.textPrimary)
-                            .textSelection(.enabled)
-                            .settingsRow()
-                    }
-                }
-                conversations
+                PersonDetails(model: model, person: person, isCompact: false)
                 SettingsNote(origin)
             }
             .padding(.horizontal, SettingsLayout.contentPadding)
@@ -263,8 +257,8 @@ private struct PersonCard: View {
             .padding(.bottom, Theme.Space.xxl)
         }
         .scrollBounceBehavior(.basedOnSize)
-        .confirmationDialog("Delete \(person.displayName)?", isPresented: $isRemoving) {
-            Button("Delete", role: .destructive) { contacts.remove(person.primary) }
+        .confirmationDialog("Delete \(person.name)?", isPresented: $isRemoving) {
+            Button("Delete", role: .destructive) { if let contact = person.contact { contacts.remove(contact.primary) } }
         } message: {
             Text("The contact is on this Mac only, so it can’t be restored.")
         }
@@ -273,98 +267,47 @@ private struct PersonCard: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: Theme.Space.l) {
             HStack(spacing: Theme.Space.l) {
-                SenderAvatar(address: EmailAddress(name: person.name, email: person.emails.first ?? ""), size: 56)
-                Text(person.displayName)
+                SenderAvatar(address: person.address, size: 56)
+                Text(person.name)
                     .font(Theme.Font.readerTitle)
                     .foregroundStyle(Theme.Palette.textPrimary)
                     .lineLimit(2)
                     .textSelection(.enabled)
                     .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 0)
+                if let contact = person.contact { menu(contact) }
             }
-            HStack(spacing: Theme.Space.s) {
-                Button("New Message") { if let email = person.emails.first { write(to: email) } }
-                    .buttonStyle(ZestButtonStyle())
-                    .disabled(person.emails.isEmpty)
-                let isVIP = model.isVIP(person.emails)
-                Button(isVIP ? "Remove from VIPs" : "Make VIP") { model.setVIP(person.emails, !isVIP) }
-                    .buttonStyle(SubtleButtonStyle(height: 30))
-                Button("Edit") { contacts.edit(person) }
-                    .buttonStyle(SubtleButtonStyle(height: 30))
-                if person.primary.isEdited, person.primary.kind != .local {
-                    Button("Undo My Changes") { contacts.restore(person.primary) }
-                        .buttonStyle(SubtleButtonStyle(height: 30))
-                        .help("Back to the name and the addresses on the server")
-                }
-                if person.primary.kind == .local {
-                    Button("Delete…") { isRemoving = true }
-                        .buttonStyle(SubtleButtonStyle(tint: Theme.Palette.danger, height: 30))
-                }
-            }
+            PersonActions(model: model, person: person)
         }
     }
 
-    @ViewBuilder private var conversations: some View {
-        SettingsSection("Recent Conversations") {
-            if let found = contacts.person.conversations {
-                if found.isEmpty { SettingsNote("Nothing in the mail on this Mac.").settingsRow() }
-                ForEach(found) { conversation in
-                    ConversationRow(conversation: conversation, mailbox: mailbox(of: conversation)) { model.open(conversation) }
-                }
+    private func menu(_ contact: AddressBookPerson) -> some View {
+        HStack(spacing: Theme.Space.s) {
+            Button("Edit") { contacts.edit(contact) }
+                .buttonStyle(SubtleButtonStyle(height: 30))
+            if contact.primary.isEdited, contact.primary.kind != .local {
+                Button("Undo My Changes") { contacts.restore(contact.primary) }
+                    .buttonStyle(SubtleButtonStyle(height: 30))
+                    .help("Back to the name and the addresses on the server")
+            }
+            if contact.primary.kind == .local {
+                Button("Delete…") { isRemoving = true }
+                    .buttonStyle(SubtleButtonStyle(tint: Theme.Palette.danger, height: 30))
             }
         }
-    }
-
-    /// Only when there are several to tell apart.
-    private func mailbox(of conversation: PersonConversation) -> String? {
-        model.sessions.count > 1 ? model.sessions.first { $0.accountID == conversation.accountID }?.name.text : nil
-    }
-
-    private func write(to email: String) {
-        model.session?.compose(to: EmailAddress(name: person.name, email: email))
+        .fixedSize()
     }
 
     private var origin: String {
-        let mailbox = model.sessions.first { $0.accountID == person.primary.accountID }?.name.text ?? ""
-        return switch person.primary.kind {
+        guard let contact = person.contact?.primary else { return "Not in your contacts." }
+        let mailbox = model.sessions.first { $0.accountID == contact.accountID }?.name.text ?? ""
+        return switch contact.kind {
         case .local: "This contact is on this Mac only."
-        case .saved where person.primary.isEdited, .other where person.primary.isEdited:
+        case .saved where contact.isEdited, .other where contact.isEdited:
             "From \(mailbox), with changes that are on this Mac only."
         case .saved: "From the contacts of \(mailbox)."
         case .other: "Collected by \(mailbox) from your mail."
         }
-    }
-}
-
-private struct ConversationRow: View {
-    let conversation: PersonConversation
-    let mailbox: String?
-    let open: () -> Void
-
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: open) {
-            HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(conversation.row.subject.isEmpty ? "(No subject)" : conversation.row.subject)
-                        .font(Theme.Font.bodyMedium)
-                        .foregroundStyle(Theme.Palette.textPrimary)
-                    Text([mailbox, conversation.row.preview].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(Theme.Font.small)
-                        .foregroundStyle(Theme.Palette.textSecondary)
-                }
-                .lineLimit(1)
-                Spacer(minLength: 0)
-                Text(MailFormat.listDate(conversation.row.date))
-                    .font(Theme.Font.meta)
-                    .foregroundStyle(Theme.Palette.textTertiary)
-            }
-            .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
-            .background(isHovered ? Theme.Palette.hover : .clear)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
     }
 }
 

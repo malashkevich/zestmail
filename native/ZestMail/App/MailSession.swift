@@ -42,6 +42,10 @@ final class MailSession: Identifiable {
     /// The settings shared by all mailboxes.
     let preferences: PreferencesModel
     let remoteImages: RemoteImages
+    /// The person beside the open message.
+    let person: PersonPanelModel
+    /// Mailing lists. Read only while their window is open.
+    @ObservationIgnored private(set) lazy var subscriptions = SubscriptionsModel(session: self)
     /// The addresses to write from, and the signatures.
     let senders: SendersModel
     private let calendar: CalendarLink?
@@ -141,7 +145,9 @@ final class MailSession: Identifiable {
         directory = PeopleDirectory(store: store, account: accountID, owner: email)
         search = SearchModel(store: store, engine: engine, account: accountID, directory: directory, owner: email, settings: settings)
         composers = ComposeWindows(store: store, engine: engine, directory: directory, senders: senders, from: name, preferences: preferences)
-        self.hubspot = hubspot.map { HubspotModel(service: $0, owner: email, settings: settings) }
+        let hubspotModel = hubspot.map { HubspotModel(service: $0, owner: email, settings: settings) }
+        self.hubspot = hubspotModel
+        person = PersonPanelModel(store: store, hubspot: hubspotModel, settings: settings)
         notifier = MailNotifier(store: store, account: accountID, center: notifications)
         self.hubspot?.aliases = { [weak self] in self?.messageList.inbox.aliases ?? [] }
         self.hubspot?.onNotice = { [weak self] in self?.showNotice($0) }
@@ -1033,6 +1039,7 @@ final class MailSession: Identifiable {
         case (37, []) where !event.isARepeat: pickMailboxForSelected(.labels)        // L
         case (6, .command) where !event.isARepeat && !undoable.isEmpty: undoLastAction()   // ⌘Z
         case (4, .shift) where !event.isARepeat && hubspot?.isOffered == true: hubspot?.toggle()  // ⇧H
+        case (35, .shift) where !event.isARepeat: person.toggle()      // ⇧P
         case (20, .shift) where !event.isARepeat,                      // #
              (51, []) where !event.isARepeat,                          // ⌫
              (117, []) where !event.isARepeat:                         // ⌦

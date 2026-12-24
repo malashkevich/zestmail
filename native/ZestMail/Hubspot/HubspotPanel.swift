@@ -51,9 +51,7 @@ struct HubspotPanel: View {
 
     private func titleBar(showsTitle: Bool) -> some View {
         HStack(spacing: Theme.Space.s) {
-            if showsTitle {
-                Text("HubSpot").font(Theme.Font.columnTitle).foregroundStyle(Theme.Palette.textPrimary).fixedSize()
-            }
+            PanelTabs(session: session, isCompact: !showsTitle)
             if showsLog { MessageLogButton(hubspot: hubspot).fixedSize() }
             if isReady, header != nil, hubspot.people.count > 1 {
                 // The frame takes the free room, so the switcher is offered all of it before it falls back.

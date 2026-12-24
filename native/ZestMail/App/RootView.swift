@@ -37,6 +37,7 @@ struct RootView: View {
         .onAppear {
             let openWindow = self.openWindow
             model.showMainWindow = { openWindow(id: "main") }
+            model.showWindow = { openWindow(id: $0) }
         }
         // Runs again when a closed window is reopened; both calls ignore a repeat.
         .task {
@@ -70,7 +71,7 @@ struct MainView: View {
                 MessageListView(model: model, session: session)
                     .frame(width: clamp(listWidth, Theme.Layout.listWidth))
                 ColumnResizer(width: $listWidth, range: Theme.Layout.listWidth)
-                ReaderView(session: session)
+                ReaderView(session: session, model: model)
                     .frame(minWidth: Theme.Layout.readerMinWidth, maxWidth: .infinity)
             }
         }
