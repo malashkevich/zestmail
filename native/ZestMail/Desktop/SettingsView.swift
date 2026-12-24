@@ -76,7 +76,7 @@ struct SettingsView: View {
         case .general: GeneralSettingsView(preferences: model.preferences, loginItem: model.loginItem)
         case .accounts: AccountsSettingsView(model: model)
         case .reading: ReadingSettingsView(preferences: model.preferences, sessions: model.sessions)
-        case .composing: ComposingSettingsView(preferences: model.preferences, sessions: model.sessions)
+        case .composing: ComposingSettingsView(preferences: model.preferences, sessions: model.sessions, contacts: model.contacts)
         case .smartInbox: SmartInboxSettingsView(sessions: model.sessions, onScreen: model.session?.id)
         case .calendar:
             // There is none until the database is open.

@@ -33,6 +33,7 @@ enum DebugSupport {
         if arguments.contains("-debug-live-send") { Task { await liveSend(model: model) } }
         if arguments.contains("-debug-calendar") { Task { await calendarSnapshots(model: model) } }
         if arguments.contains("-debug-settings") { Task { await settingsScenario(model: model) } }
+        if arguments.contains("-debug-identities") { Task { await identitiesScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
     }

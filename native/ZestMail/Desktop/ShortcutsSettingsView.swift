@@ -20,7 +20,7 @@ struct ShortcutsSettingsView: View {
             HStack(alignment: .top, spacing: SettingsLayout.contentPadding) {
                 VStack(spacing: SettingsLayout.sectionSpacing) {
                     group("Mail", mail)
-                    group("Writing", Self.writing)
+                    group("Writing", writing)
                 }
                 VStack(spacing: SettingsLayout.sectionSpacing) {
                     group("Everywhere", Self.everywhere)
@@ -42,13 +42,18 @@ struct ShortcutsSettingsView: View {
         ]
     }
 
-    private static let writing = [
-        Shortcut("Send", "⌘⏎"), Shortcut("Bold", "⌘B"), Shortcut("Italic", "⌘I"), Shortcut("Underline", "⌘U"),
-    ]
+    private var writing: [Shortcut] {
+        let archives = preferences.value.sendsAndArchives
+        return [
+            Shortcut("Send", archives ? "⇧⌘⏎" : "⌘⏎"), Shortcut("Send and archive", archives ? "⌘⏎" : "⇧⌘⏎"),
+            Shortcut("Bold", "⌘B"), Shortcut("Italic", "⌘I"), Shortcut("Underline", "⌘U"),
+        ]
+    }
 
     private static let everywhere = [
         Shortcut("New message or event", "⌘N"), Shortcut("Quick add event", "⇧⌘N"), Shortcut("Event from message", "⇧⌘E"),
-        Shortcut("Refresh", "⌘R"), Shortcut("Mail", "⌥⌘1"), Shortcut("Calendar", "⌥⌘2"), Shortcut("Switch mailbox", "⌘1 – ⌘9"),
+        Shortcut("Refresh", "⌘R"), Shortcut("Mail", "⌥⌘1"), Shortcut("Calendar", "⌥⌘2"), Shortcut("Contacts", "⌥⌘3"),
+        Shortcut("Switch mailbox", "⌘1 – ⌘9"),
         Shortcut("Settings", "⌘,"),
     ]
 
