@@ -24,6 +24,8 @@ struct ZestMailApp: App {
                 Button("Reply All") { model.session?.reply(.replyAll) }
                 Button("Forward") { model.session?.reply(.forward) }
                 Divider()
+                MessageMenuItems(model: model)
+                Divider()
                 CreateEventCommand(model: model)
             }
             CommandGroup(after: .toolbar) {

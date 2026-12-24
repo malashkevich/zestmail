@@ -27,6 +27,7 @@ struct MessageListView: View {
                 ProblemBar(text: error, button: "Try Again") { list.retry() }
             }
             LocalDraftsStrip(session: session)
+            EmptyMailboxBar(session: session)
             ZStack {
                 // During a search the container's list stays in place so as not to lose the scroll position.
                 MailboxRows(session: session, focus: $focus)
@@ -57,7 +58,6 @@ struct MessageListView: View {
     /// Keys of the list. Nothing comes here while the cursor is in the search field.
     private func handle(_ press: KeyPress) -> KeyPress.Result {
         guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
-        let actions = RowActions(session: session)
         // Navigation repeats while a key is held, actions don't: otherwise a stuck "e" would go through the
         // whole mailbox.
         switch press.key {
@@ -73,11 +73,14 @@ struct MessageListView: View {
         switch press.characters.lowercased() {
         case "j", "о": session.selectAdjacentMessage(1)
         case "k", "л": session.selectAdjacentMessage(-1)
-        case "e", "у": if press.phase == .down, actions.canArchive { session.archiveSelected() }
+        case "e", "у": if press.phase == .down { session.archiveSelected() }
         case "#", "№", "\u{8}", "\u{7F}", "\u{F728}":
-            if press.phase == .down, actions.canTrash { session.trashSelected() }
+            if press.phase == .down { session.trashSelected() }
         case "s", "ы": if press.phase == .down { session.toggleFlaggedSelected() }
         case "u", "г": if press.phase == .down { session.toggleReadSelected() }
+        case "!": if press.phase == .down { session.toggleJunkSelected() }
+        case "v", "м": if press.phase == .down { session.pickMailboxForSelected(.move) }
+        case "l", "д": if press.phase == .down { session.pickMailboxForSelected(.labels) }
         case "/": focus = .search
         default: return .ignored
         }
@@ -471,6 +474,33 @@ private struct SectionBar: View {
         .background(Theme.Palette.listBackground)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// Above Trash and Junk: deletes everything in them. Not shown where the server does not allow it.
+private struct EmptyMailboxBar: View {
+    let session: MailSession
+
+    var body: some View {
+        if !session.search.isActive, let node = session.selectedMailboxID.flatMap(session.sidebar.node(for:)),
+           session.canEmpty(node), !session.messageList.rows.isEmpty {
+            HStack(spacing: Theme.Space.s) {
+                if session.emptying.contains(node.id) {
+                    ProgressView().controlSize(.mini)
+                    Text("Emptying \(node.title)…").font(Theme.Font.small).foregroundStyle(Theme.Palette.textSecondary)
+                } else {
+                    Spacer(minLength: 0)
+                    Button("Empty \(node.title)…") { session.askToEmpty(node) }
+                        .buttonStyle(.plain)
+                        .font(Theme.Font.smallMedium)
+                        .foregroundStyle(Theme.Palette.accentText)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.leading, MessageRowView.inset + MessageRowView.gutter)
+            .padding(.trailing, MessageRowView.inset + Theme.Space.m)
+            .frame(height: 30)
+        }
     }
 }
 

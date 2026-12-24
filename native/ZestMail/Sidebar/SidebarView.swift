@@ -44,7 +44,7 @@ struct SidebarView: View {
                 let hasSwitcher = model.sessions.count > 1
                 let roleNodes = sidebar.roleNodes.filter { !hasSwitcher || $0.role != .inbox }
                 if hasSwitcher {
-                    InboxSection(model: model)
+                    InboxSection(model: model, inbox: sidebar.roleNodes.first { $0.role == .inbox }?.id)
                         .padding(.top, Theme.Space.xs)
                 }
                 if !roleNodes.isEmpty {
@@ -70,6 +70,7 @@ struct SidebarView: View {
             .padding(.bottom, Theme.Space.l)
         }
         .scrollIndicators(.never)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { session.drag.visibleArea = $0 }
         .overlay { overlay(sidebar) }
     }
 
@@ -102,6 +103,12 @@ struct SidebarView: View {
                    toggle: {
                        if sidebar.expanded.remove(node.id) == nil { sidebar.expanded.insert(node.id) }
                    })
+            .dropTarget(node.id, session: session)
+            .contextMenu {
+                if session.canEmpty(node) {
+                    Button("Empty \(node.title)…") { session.askToEmpty(node) }.disabled(session.emptying.contains(node.id))
+                }
+            }
     }
 
     @ViewBuilder
@@ -172,6 +179,8 @@ private struct SectionLabel: View {
 /// The Inbox of every mailbox: a click shows that mailbox.
 private struct InboxSection: View {
     let model: AppModel
+    /// The Inbox of the mailbox on the screen: messages can be dragged there.
+    let inbox: MailboxID?
 
     @State private var isHovered = false
 
@@ -184,6 +193,7 @@ private struct InboxSection: View {
                              isSelected: session === model.session && session.selectedMailboxRole == .inbox,
                              isActive: session === model.session) { model.showInbox(of: session) }
                         .contextMenu { AccountActions(model: model, session: session) }
+                        .dropTarget(session === model.session ? inbox : nil, session: session)
                 }
             }
         }

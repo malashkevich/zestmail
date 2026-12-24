@@ -96,10 +96,23 @@ final class MailSession: Identifiable {
     private(set) var localDrafts: [DraftItem] = []
     /// The banner about the message just sent.
     private(set) var toast: OutgoingToast.State?
+    /// The banner about the last action on messages.
+    private(set) var actionToast: ActionToast.State?
+    /// What ⌘Z takes back, the latest last. Stays after the banner is gone.
+    private var undoable: [UndoableAction] = []
+    /// Choosing a mailbox or labels in a popover.
+    private(set) var picker: MailboxPicker?
+    /// Waiting for the user to agree to delete something for good.
+    var deletionQuestion: DeletionQuestion?
+    /// Trash and Junk that are being emptied.
+    private(set) var emptying: Set<MailboxID> = []
+    /// Messages being dragged to the sidebar.
+    let drag = MailDrag()
 
     private var tasks: [Task<Void, Never>] = []
     private var noticeTask: Task<Void, Never>?
     private var toastTask: Task<Void, Never>?
+    private var actionToastTask: Task<Void, Never>?
     private var readTask: Task<Void, Never>?
     private var isClosed = false
 
@@ -232,6 +245,7 @@ final class MailSession: Identifiable {
         if let mailbox = previous.selectedMailboxID { selectedMailboxID = mailbox }
         selectedMessageID = previous.selectedMessageID
         toast = previous.toast
+        undoable = previous.undoable
         for id in drafts {
             // It may have gone to the server meanwhile: then it is in Drafts.
             guard (try? await engine.openDraft(id)) != nil else { continue }
@@ -634,40 +648,232 @@ final class MailSession: Identifiable {
 
     /// Remove from Inbox. If the message is open, the selection moves as the settings say.
     func archive(_ ids: [MessageID]) {
-        let ids = wholeConversations(ids)
+        let count = ids.count, ids = wholeConversations(ids)
         // With labels, archiving removes the message only from Inbox: in another list it stays in place, and so
         // does the selection.
         let leavesList = !search.isActive && (capabilities.containerKind == .folders || selectedMailboxRole == .inbox)
         if leavesList { moveSelection(awayFrom: ids) }
-        perform(.archive(ids))
+        perform(.archive(ids), undoTitle: "Archive", done: Self.phrase(count, "archived"))
     }
 
     func trash(_ ids: [MessageID]) {
-        let ids = wholeConversations(ids)
+        let count = ids.count, ids = wholeConversations(ids)
         moveSelection(awayFrom: ids)
-        perform(.trash(ids))
+        perform(.trash(ids), undoTitle: "Move to Trash", done: Self.phrase(count, "moved to Trash"))
     }
 
-    func move(_ ids: [MessageID], to mailbox: MailboxID) {
-        let ids = wholeConversations(ids)
+    /// Spam: to Junk, where the server learns from it.
+    func markJunk(_ ids: [MessageID]) {
+        let count = ids.count, ids = wholeConversations(ids)
         moveSelection(awayFrom: ids)
-        perform(.move(ids, to: mailbox))
+        perform(.markJunk(ids), undoTitle: "Mark as Spam", done: Self.phrase(count, "marked as spam"))
     }
 
-    /// An action on the selected message (shortcuts, menu).
-    func archiveSelected() { if let id = selectedMessageID { archive([id]) } }
-    func trashSelected() { if let id = selectedMessageID { trash([id]) } }
+    /// "Not Spam", and out of Trash.
+    func moveToInbox(_ ids: [MessageID]) {
+        let count = ids.count, ids = wholeConversations(ids)
+        moveSelection(awayFrom: ids)
+        perform(.moveToInbox(ids), undoTitle: "Move to Inbox", done: Self.phrase(count, "moved to Inbox"))
+    }
+
+    /// - Parameter conversations: how many there are, if `ids` already has all their messages.
+    func move(_ ids: [MessageID], to mailbox: MailboxID, conversations: Int? = nil) {
+        let count = conversations ?? ids.count, ids = wholeConversations(ids)
+        let target = sidebar.node(for: mailbox)
+        let current = search.isActive ? nil : selectedMailboxID.flatMap(sidebar.node(for:))
+        // With labels these lists do not depend on where the message is, unless it is thrown away.
+        let stays = capabilities.containerKind == .labels && [.all, .sent, .flagged].contains(current?.role)
+            && target?.role != .trash && target?.role != .junk
+        if !stays { moveSelection(awayFrom: ids) }
+        // Out of the list of a label: the label is taken off.
+        let source = current.flatMap { $0.role == nil && $0.kind == .labels ? $0.id : nil }
+        perform(.move(ids, to: mailbox, from: source), undoTitle: "Move",
+                done: Self.phrase(count, "moved to \(target?.title ?? "another mailbox")"))
+    }
+
+    func changeLabels(_ ids: [MessageID], add: [MailboxID], remove: [MailboxID], conversations: Int? = nil) {
+        let count = conversations ?? ids.count, ids = wholeConversations(ids)
+        if !search.isActive, let current = selectedMailboxID, remove.contains(current) { moveSelection(awayFrom: ids) }
+        let titles = (add.isEmpty ? remove : add).compactMap { sidebar.node(for: $0)?.title }
+        let done = switch (titles.count, add.isEmpty, remove.isEmpty) {
+        case (1, false, true): Self.phrase(count, "labeled \(titles[0])")
+        case (1, true, false): Self.phrase(count, "no longer labeled \(titles[0])")
+        default: "Labels changed"
+        }
+        perform(.changeLabels(ids, add: add, remove: remove), undoTitle: "Label Change", done: done)
+    }
+
+    private static func phrase(_ count: Int, _ what: String) -> String {
+        count == 1 ? "Conversation \(what)" : "\(count) conversations \(what)"
+    }
+
+    // MARK: Deleting for good
+
+    /// Asks first: there is no way back.
+    func askToDeletePermanently(_ ids: [MessageID]) {
+        deletionQuestion = .messages(wholeConversations(ids), conversations: ids.count)
+    }
+
+    func canEmpty(_ node: MailboxNode) -> Bool {
+        capabilities.deletesPermanently && (node.role == .trash || node.role == .junk)
+    }
+
+    func askToEmpty(_ node: MailboxNode) {
+        if canEmpty(node), !emptying.contains(node.id) { deletionQuestion = .empty(node.id, title: node.title) }
+    }
+
+    /// The user has agreed.
+    func confirmDeletion(_ question: DeletionQuestion) {
+        deletionQuestion = nil
+        switch question {
+        case let .messages(ids, _):
+            moveSelection(awayFrom: ids)
+            perform(.deletePermanently(ids))
+        case let .empty(id, title):
+            guard !isClosed, emptying.insert(id).inserted else { return }
+            if selectedMailboxID == id, !search.isActive { selectedMessageID = nil }
+            let engine = self.engine
+            Task {
+                defer { emptying.remove(id) }
+                do {
+                    try await engine.emptyMailbox(id)
+                    showActionToast("\(title) emptied", canUndo: false)
+                } catch is CancellationError {
+                    return
+                } catch {
+                    showNotice("Couldn’t empty \(title). \(ErrorText.describe(error))")
+                }
+            }
+        }
+    }
+
+    // MARK: Choosing a mailbox
+
+    /// Opens the popover: where to move the conversations, or which labels they have.
+    func pickMailbox(_ kind: MailboxPicker.Kind, for ids: [MessageID], at anchor: MailboxPicker.Anchor) {
+        guard !isClosed, !ids.isEmpty else { return }
+        picker = MailboxPicker(kind: kind, anchor: anchor, messages: wholeConversations(ids), conversations: ids.count, session: self)
+    }
+
+    func closePicker() { picker = nil }
+
+    /// Where messages can be put by hand. Sent and Drafts belong to the server, and the rest follow from other things.
+    private func isDestination(_ node: MailboxNode) -> Bool {
+        switch node.role {
+        case .inbox, .archive, .junk, .trash, nil: true
+        case .flagged, .drafts, .sent, .all: false
+        }
+    }
+
+    func canDrop(on id: MailboxID) -> Bool {
+        guard let node = sidebar.node(for: id), search.isActive || id != selectedMailboxID else { return false }
+        return isDestination(node)
+    }
+
+    func pickerItems(_ kind: MailboxPicker.Kind) -> [MailboxPicker.Item] {
+        var items: [MailboxPicker.Item] = []
+        if kind == .move {
+            items = sidebar.roleNodes.filter { canDrop(on: $0.id) }.map { .init(node: $0, path: $0.title) }
+        }
+        func add(_ nodes: [MailboxNode], under parent: String) {
+            for node in nodes {
+                let path = parent + node.title
+                if kind == .labels || canDrop(on: node.id) { items.append(.init(node: node, path: path)) }
+                add(node.children ?? [], under: path + " / ")
+            }
+        }
+        add(sidebar.userNodes, under: "")
+        return items
+    }
+
+    // MARK: Undo
+
+    var lastUndoTitle: String? { undoable.last?.title }
+
+    /// Takes back the last action that moved messages or changed their labels.
+    func undoLastAction() {
+        guard !isClosed, let last = undoable.popLast() else { return }
+        let engine = self.engine
+        Task {
+            do {
+                try await engine.undo(last.undo)
+                showActionToast("Undone", canUndo: false)
+            } catch is CancellationError {
+                return
+            } catch {
+                showNotice(ErrorText.describe(error))
+            }
+        }
+    }
+
+    private func showActionToast(_ text: String, canUndo: Bool) {
+        actionToast = .init(id: (actionToast?.id ?? 0) + 1, text: text, canUndo: canUndo)
+        actionToastTask?.cancel()
+        actionToastTask = Task {
+            try? await Task.sleep(for: canUndo ? Self.undoToastTime : .seconds(2.5))
+            if !Task.isCancelled { actionToast = nil }
+        }
+    }
+
+    private static let undoToastTime: Duration = .seconds(7)
+    private static let undoLimit = 20
+
+    // MARK: The selected conversation
+
+    /// What can be done with it; nil if nothing is selected.
+    var openActions: RowActions? {
+        guard let id = selectedMessageID else { return nil }
+        if let header = reader.header, header.id == id { return RowActions(session: self, header: header) }
+        return RowActions(session: self)
+    }
+
+    /// With the marks of the whole conversation.
+    var selectedRow: MessageRow? { selectedMessageID.flatMap(row(for:)).map(listedRow) }
+
+    /// An action on the selected message (shortcuts, menu). Does nothing where the action makes no sense.
+    func archiveSelected() { if let id = selectedMessageID, openActions?.canArchive == true { archive([id]) } }
+
+    /// In Trash the same key deletes for good.
+    func trashSelected() {
+        guard let id = selectedMessageID, let actions = openActions else { return }
+        if actions.canTrash {
+            trash([id])
+        } else if actions.canDeletePermanently {
+            askToDeletePermanently([id])
+        } else {
+            showNotice("This account doesn’t let apps delete messages permanently. The mail service empties Trash itself.")
+        }
+    }
+
+    func toggleJunkSelected() {
+        guard let id = selectedMessageID, let actions = openActions else { return }
+        if actions.isJunk { moveToInbox([id]) } else if actions.canMarkJunk { markJunk([id]) }
+    }
+
+    func restoreSelected() { if let id = selectedMessageID, openActions?.canRestore == true { moveToInbox([id]) } }
+
+    func pickMailboxForSelected(_ kind: MailboxPicker.Kind) {
+        guard let id = selectedMessageID, let actions = openActions, kind == .move ? actions.canMove : actions.canLabel else { return }
+        pickMailbox(kind, for: [id], at: .toolbar)
+    }
+
     func toggleFlaggedSelected() { if let id = selectedMessageID { toggleFlagged(id) } }
     func toggleReadSelected() { if let id = selectedMessageID { toggleRead(id) } }
 
     /// Hands the intent to the engine: the database changes at once, the action goes to the server from the
     /// queue (later if there is no network).
-    func perform(_ intent: ZestEngine.MailIntent) {
+    /// - Parameters:
+    ///   - undoTitle: the name of the action in "Undo …".
+    ///   - done: the text of the banner with "Undo". It appears only if there is something to undo.
+    func perform(_ intent: ZestEngine.MailIntent, undoTitle: String = "", done: String? = nil) {
         guard !isClosed else { return }
         let engine = self.engine
         Task {
             do {
-                try await engine.perform(intent)
+                let undo = try await engine.perform(intent)
+                guard let done, !undo.isEmpty else { return }
+                undoable = undoable.suffix(Self.undoLimit - 1) + [UndoableAction(title: undoTitle, undo: undo)]
+                showActionToast(done, canUndo: true)
             } catch is CancellationError {
                 return
             } catch {
@@ -703,6 +909,8 @@ final class MailSession: Identifiable {
         case .move: "move"
         case .addLabel: "label"
         case .removeLabel: "remove the label from"
+        case .relabel: "change the labels of"
+        case .deletePermanently: "delete"
         }
         let subject = item.messageSubject.isEmpty ? "the message" : "“\(item.messageSubject)”"
         let reason = item.failure?.message ?? ""
@@ -799,6 +1007,10 @@ final class MailSession: Identifiable {
         case (16, []) where !event.isARepeat: return answerInvitation(.accepted)    // Y
         case (46, []) where !event.isARepeat: return answerInvitation(.tentative)   // M
         case (45, []) where !event.isARepeat: return answerInvitation(.declined)    // N
+        case (18, .shift) where !event.isARepeat: toggleJunkSelected()               // !
+        case (9, []) where !event.isARepeat: pickMailboxForSelected(.move)           // V
+        case (37, []) where !event.isARepeat: pickMailboxForSelected(.labels)        // L
+        case (6, .command) where !event.isARepeat && !undoable.isEmpty: undoLastAction()   // ⌘Z
         case (4, .shift) where !event.isARepeat && hubspot?.isOffered == true: hubspot?.toggle()  // ⇧H
         case (20, .shift) where !event.isARepeat,                      // #
              (51, []) where !event.isARepeat,                          // ⌫
@@ -832,6 +1044,7 @@ final class MailSession: Identifiable {
         tasks = []
         noticeTask?.cancel()
         toastTask?.cancel()
+        actionToastTask?.cancel()
         readTask?.cancel()
         notifier.stop()
         sidebar.cancel()

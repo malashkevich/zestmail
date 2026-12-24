@@ -3,24 +3,6 @@ import ZestSearch
 import ZestStore
 import SwiftUI
 
-/// Which actions make sense in the list that is on the screen now.
-@MainActor
-struct RowActions {
-    let session: MailSession
-
-    /// In a search over all mail the rows come from different containers, so everything is available.
-    private var role: MailboxRole? { session.search.isActive ? session.search.scope.role : session.selectedMailboxRole }
-
-    var canArchive: Bool {
-        switch role {
-        case .archive, .trash, .junk, .drafts: false
-        case .inbox, .sent, .flagged, .all, nil: true
-        }
-    }
-
-    var canTrash: Bool { role != .trash }
-}
-
 /// A message list row. On hover, quick actions replace the date; the same ones are in the context menu.
 struct MessageRowView: View {
     let row: MessageRow
@@ -117,6 +99,8 @@ struct MessageRowView: View {
         }
         .onHover { isHovered = $0 }
         .contextMenu { menu }
+        .mailboxPicker(session, at: .row(row.id), edge: .trailing)
+        .draggableToSidebar(row, session: session)
     }
 
     private var titleLine: some View {
@@ -234,9 +218,20 @@ struct MessageRowView: View {
                     session.archive([row.id])
                 }
             }
+            if actions.canRestore {
+                PlainIconButton(systemImage: "tray.and.arrow.down",
+                                help: actions.isJunk ? ActionHint.text("Not Spam", key: "!") : "Move to Inbox") {
+                    session.moveToInbox([row.id])
+                }
+            }
             if actions.canTrash {
                 PlainIconButton(systemImage: "trash", help: ActionHint.text("Move to Trash", key: "#")) {
                     session.trash([row.id])
+                }
+            }
+            if actions.canDeletePermanently {
+                PlainIconButton(systemImage: "trash", help: ActionHint.text("Delete Permanently…", key: "#")) {
+                    session.askToDeletePermanently([row.id])
                 }
             }
             PlainIconButton(systemImage: row.isFlagged ? "flag.fill" : "flag",
@@ -263,6 +258,21 @@ struct MessageRowView: View {
         }
         if actions.canTrash {
             Button("Move to Trash") { session.trash([row.id]) }
+        }
+        if actions.canRestore {
+            Button(actions.isJunk ? "Not Spam" : "Move to Inbox") { session.moveToInbox([row.id]) }
+        }
+        if actions.canMarkJunk {
+            Button("Mark as Spam") { session.markJunk([row.id]) }
+        }
+        if actions.canMove {
+            Button("Move to…") { session.pickMailbox(.move, for: [row.id], at: .row(row.id)) }
+        }
+        if actions.canLabel {
+            Button("Labels…") { session.pickMailbox(.labels, for: [row.id], at: .row(row.id)) }
+        }
+        if actions.canDeletePermanently {
+            Button("Delete Permanently…", role: .destructive) { session.askToDeletePermanently([row.id]) }
         }
         Divider()
         Button(flagTitle) { session.toggleFlagged(row.id) }

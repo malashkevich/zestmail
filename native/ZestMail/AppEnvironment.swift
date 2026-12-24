@@ -128,7 +128,7 @@ struct AppEnvironment {
                         // The same as `ImapBackend.capabilities`.
                         otherMail(ImapConnector(), capabilities: BackendCapabilities(
                             containerKind: .folders, serverThreads: false, syncScope: .mailbox,
-                            keepsSentCopy: false, customLabels: false, confirmsUnsent: false))],
+                            keepsSentCopy: false, customLabels: false, confirmsUnsent: false, deletesPermanently: true))],
             storeDirectory: support.appending(path: "ZestMail", directoryHint: .isDirectory),
             settings: .standard,
             fakeConnector: nil,

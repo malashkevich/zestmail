@@ -83,11 +83,17 @@ struct MainView: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: session.notice)
+        .modifier(DeletionAlert(session: session))
         .overlay(alignment: .bottomLeading) {
             // A message may have been sent from another mailbox's window: it can be taken back from here too.
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 if let toast = calendarToast {
                     CalendarToast(toast: toast) { Task { await model.calendar?.editor.undo() } }
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
+                if model.section == .mail, let toast = session.actionToast {
+                    ActionToast(state: toast) { session.undoLastAction() }
+                        .id(toast.id)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
                 ForEach(outgoing) { sender in
@@ -103,6 +109,8 @@ struct MainView: View {
         }
         .animation(.easeOut(duration: 0.18), value: outgoing.map(\.toast))
         .animation(.easeOut(duration: 0.18), value: calendarToast)
+        .animation(.easeOut(duration: 0.18), value: session.actionToast)
+        .overlay { MailDragOverlay(drag: session.drag) }
     }
 
     /// In the mail too: an invitation is answered there, and the way back must not disappear with the section.

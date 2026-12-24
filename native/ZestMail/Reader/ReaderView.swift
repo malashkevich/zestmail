@@ -144,26 +144,53 @@ private struct ReaderToolbar: View {
     let header: ReaderModel.Header?
 
     var body: some View {
+        // In the narrowest column the labels are left to the L key and the menu, then HubSpot to its own key.
+        ViewThatFits(in: .horizontal) {
+            bar(hasLabels: true, hasHubspot: true)
+            bar(hasLabels: false, hasHubspot: true)
+            bar(hasLabels: false, hasHubspot: false)
+        }
+        .frame(height: Theme.Layout.headerHeight)
+        .background(WindowDragArea())
+    }
+
+    private func bar(hasLabels: Bool, hasHubspot: Bool) -> some View {
         let hasMessage = header != nil
+        let actions = header.map { RowActions(session: session, header: $0) } ?? RowActions(session: session)
+        let hasLabels = hasLabels && session.capabilities.customLabels
         // The buttons act on the whole conversation.
         let row = header.map { session.listedRow($0.row) }
         let isFlagged = row?.isFlagged == true
         let isUnread = row?.isRead == false
-        HStack(spacing: Theme.Space.xxs) {
+        return HStack(spacing: Theme.Space.xxs) {
             ToolButton(systemImage: "xmark", help: ActionHint.text("Close", key: "Esc"),
                        isEnabled: hasMessage) { session.closeMessage() }
                 .keyboardShortcut(.cancelAction)
             ToolSplit()
-            ToolButton(systemImage: "archivebox", help: ActionHint.text("Archive", key: "E"),
-                       isEnabled: hasMessage) {
-                act { session.archive([$0]) }
+            if actions.canRestore {
+                ToolButton(systemImage: "tray.and.arrow.down",
+                           help: actions.isJunk ? ActionHint.text("Not Spam", key: "!") : "Move to Inbox", isEnabled: hasMessage) {
+                    act { session.moveToInbox([$0]) }
+                }
+            } else {
+                ToolButton(systemImage: "archivebox", help: ActionHint.text("Archive", key: "E"),
+                           isEnabled: hasMessage && actions.canArchive) {
+                    act { session.archive([$0]) }
+                }
+                .keyboardShortcut("e", modifiers: [])
             }
-            .keyboardShortcut("e", modifiers: [])
-            ToolButton(systemImage: "trash", help: ActionHint.text("Move to Trash", key: "#"),
-                       isEnabled: hasMessage) {
-                act { session.trash([$0]) }
+            if actions.canTrash || actions.canDeletePermanently {
+                ToolButton(systemImage: "trash", help: ActionHint.text(actions.canTrash ? "Move to Trash" : "Delete Permanently…", key: "#"),
+                           isEnabled: hasMessage) {
+                    act { _ in session.trashSelected() }
+                }
+                .keyboardShortcut("#", modifiers: [])
             }
-            .keyboardShortcut("#", modifiers: [])
+            if actions.canMarkJunk {
+                ToolButton(systemImage: "xmark.bin", help: ActionHint.text("Mark as Spam", key: "!"), isEnabled: hasMessage) {
+                    act { session.markJunk([$0]) }
+                }
+            }
             ToolSplit()
             ToolButton(systemImage: isFlagged ? "flag.fill" : "flag",
                        help: ActionHint.text(isFlagged ? "Unflag" : "Flag", key: "S"),
@@ -178,18 +205,25 @@ private struct ReaderToolbar: View {
             }
             .keyboardShortcut("u", modifiers: [])
             unavailable("clock", "Snooze", key: "H")
-            unavailable("folder", "Move to…", key: "V")
+            ToolButton(systemImage: "folder", help: ActionHint.text("Move to…", key: "V"), isEnabled: hasMessage && actions.canMove) {
+                act { session.pickMailbox(.move, for: [$0], at: .toolbar) }
+            }
+            .mailboxPicker(session, at: .toolbar, kinds: hasLabels ? [.move] : [.move, .labels])
+            if hasLabels {
+                ToolButton(systemImage: "tag", help: ActionHint.text("Labels…", key: "L"), isEnabled: hasMessage && actions.canLabel) {
+                    act { session.pickMailbox(.labels, for: [$0], at: .toolbar) }
+                }
+                .mailboxPicker(session, at: .toolbar, kinds: [.labels])
+            }
             MoreMenu(session: session, reader: session.reader)
             Spacer(minLength: 0)
             // The open panel has its own button to close it, in the same corner of the window.
-            if let hubspot = session.hubspot, hubspot.isOffered, !hubspot.isPanelShown {
+            if hasHubspot, let hubspot = session.hubspot, hubspot.isOffered, !hubspot.isPanelShown {
                 ToolButton(systemImage: HubspotModel.icon, help: ActionHint.text("Show HubSpot", key: "⇧H"),
                            tint: Theme.Palette.textTertiary) { hubspot.toggle() }
             }
         }
         .padding(.horizontal, 10)
-        .frame(height: Theme.Layout.headerHeight)
-        .background(WindowDragArea())
     }
 
     /// Take the message from the model at the moment of the press, not from `header`: `keyboardShortcut` may
