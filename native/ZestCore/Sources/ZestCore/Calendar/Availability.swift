@@ -30,6 +30,15 @@ public struct WorkingHours: Hashable, Sendable, Codable {
               from < to else { return nil }
         return DateInterval(start: from, end: to)
     }
+
+    /// Where to put something new when nothing says when it should be: the next full hour, or the beginning of tomorrow's
+    /// working hours once today's are over.
+    public func nextStart(after now: Date, in calendar: Calendar) -> Date {
+        let hour = calendar.nextDate(after: now, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? now
+        guard let today = interval(on: now, in: calendar), hour >= today.end,
+              let tomorrow = calendar.date(byAdding: .day, value: 1, to: calendar.startOfDay(for: now)) else { return hour }
+        return interval(on: tomorrow, in: calendar)?.start ?? hour
+    }
 }
 
 /// Finds time for a meeting. The owner's own events go in under their address, next to the guests'.

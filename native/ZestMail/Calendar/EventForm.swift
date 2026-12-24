@@ -96,6 +96,7 @@ final class EventForm: Identifiable {
     var hasConference = false
     var notes = ""
     var isFree = false
+    var reminders = EventReminders.calendarDefault
 
     /// Why the event cannot be saved.
     var problem: String?
@@ -104,11 +105,14 @@ final class EventForm: Identifiable {
     /// The event had a video call when the editor opened.
     let hadConference: Bool
     let originalRepeats: EventRepeat
+    let originalReminders: EventReminders
 
     @ObservationIgnored private let zone: TimeZone
     @ObservationIgnored private let original: EventDetails?
     @ObservationIgnored private let originalTime: EventTime?
     @ObservationIgnored private let originalNotes: String
+    /// A rule of a new event that the picker has no words for.
+    @ObservationIgnored private let customRule: [String]
 
     var isNew: Bool { occurrence == nil }
     /// The event goes to another calendar.
@@ -135,27 +139,48 @@ final class EventForm: Identifiable {
 
     /// A new event.
     /// - Parameter end: the moment it ends; for an all-day event, the start of the day after the last one.
-    init(start: Date, end: Date, isAllDay: Bool, in calendar: CalendarID, system: Calendar) {
+    convenience init(start: Date, end: Date, isAllDay: Bool, in calendar: CalendarID, system: Calendar, preferences: CalendarPreferences) {
+        let zone = system.timeZone
+        self.init(EventDraft(time: isAllDay ? .allDay(start: CalendarDay(start, in: zone), end: CalendarDay(end, in: zone))
+                                : .timed(start: start, end: end, timeZone: zone.identifier)),
+                  in: calendar, system: system, preferences: preferences)
+    }
+
+    /// A new event that something is already known about.
+    init(_ draft: EventDraft, in calendar: CalendarID, system: Calendar, preferences: CalendarPreferences) {
+        let span = draft.time.interval(in: system.timeZone), rule = EventRepeat(draft.recurrence, on: draft.time.firstDay)
         occurrence = nil; original = nil; originalTime = nil; originalNotes = ""
-        hadConference = false; originalRepeats = .never
+        hadConference = false; originalRepeats = rule; originalReminders = draft.reminders
+        customRule = rule == .custom ? draft.recurrence : []
         zone = system.timeZone
         self.calendar = calendar
-        self.isAllDay = isAllDay
-        (self.start, self.end) = isAllDay ? Self.withHours(start, end, system) : (start, end)
+        isAllDay = draft.time.isAllDay
+        (start, end) = draft.time.isAllDay ? Self.withHours(span.start, span.end, system, preferences) : (span.start, span.end)
+        title = draft.title
+        location = draft.location ?? ""
+        notes = draft.notes ?? ""
+        repeats = rule
+        guests = draft.attendees.map { EmailAddress(name: $0.name, email: $0.email) }
+        hasConference = draft.addsConference
+        isFree = draft.isTransparent
+        reminders = draft.reminders
     }
 
     /// An existing event, with the time of the occurrence that was opened.
-    init(_ occurrence: EventOccurrence, details: EventDetails, system: Calendar) {
+    init(_ occurrence: EventOccurrence, details: EventDetails, system: Calendar, preferences: CalendarPreferences) {
         self.occurrence = occurrence
         original = details
         zone = system.timeZone
         calendar = occurrence.calendar
         isAllDay = occurrence.isAllDay
-        (start, end) = occurrence.isAllDay ? Self.withHours(occurrence.start, occurrence.end, system) : (occurrence.start, occurrence.end)
+        (start, end) = occurrence.isAllDay ? Self.withHours(occurrence.start, occurrence.end, system, preferences) : (occurrence.start, occurrence.end)
         originalTime = occurrence.time
         originalNotes = details.notes.map(EventCard.plainText) ?? ""
         // An occurrence moved on its own may be on a day the rule does not name.
         originalRepeats = EventRepeat(details.recurrence, on: details.isException ? details.series?.time.firstDay ?? occurrence.time.firstDay : occurrence.time.firstDay)
+        customRule = []
+        // Not known yet looks like the default, and stays as it is unless the user chooses something.
+        originalReminders = details.reminders ?? .calendarDefault
         hadConference = details.conferenceURL != nil
         title = details.title
         location = details.location ?? ""
@@ -164,13 +189,17 @@ final class EventForm: Identifiable {
         guests = Self.guests(of: details).map { EmailAddress(name: $0.name, email: $0.email) }
         hasConference = hadConference
         isFree = details.isTransparent
+        reminders = originalReminders
     }
 
-    /// Nine to ten on the first and the last day: what an all-day event gets when it stops being one.
-    private static func withHours(_ start: Date, _ end: Date, _ system: Calendar) -> (Date, Date) {
-        let last = max(start, end.addingTimeInterval(-1))
-        return (system.date(bySettingHour: 9, minute: 0, second: 0, of: start) ?? start,
-                system.date(bySettingHour: 10, minute: 0, second: 0, of: last) ?? last)
+    /// The beginning of the working hours on the first day, the usual length later on the last one: what an all-day event
+    /// gets when it stops being one.
+    private static func withHours(_ start: Date, _ end: Date, _ system: Calendar, _ preferences: CalendarPreferences) -> (Date, Date) {
+        let last = max(start, end.addingTimeInterval(-1)), hours = preferences.workingHours
+        let until = (hours.interval(on: last, in: system)?.start ?? last).addingTimeInterval(TimeInterval(preferences.eventDuration * 60))
+        // Still on that day: while the event is all-day, the end only names its last day.
+        let midnight = system.date(byAdding: .day, value: 1, to: system.startOfDay(for: last)) ?? until
+        return (hours.interval(on: start, in: system)?.start ?? start, min(until, midnight.addingTimeInterval(-60)))
     }
 
     /// People other than the owner; rooms are not people.
@@ -190,8 +219,10 @@ final class EventForm: Identifiable {
     }
 
     var draft: EventDraft {
-        EventDraft(title: title.trimmingCharacters(in: .whitespacesAndNewlines), location: location, notes: notes, time: time, recurrence: repeats.lines,
-                   attendees: guests.map { EventAttendee(email: $0.email, name: $0.name) }, addsConference: hasConference, isTransparent: isFree)
+        EventDraft(title: title.trimmingCharacters(in: .whitespacesAndNewlines), location: location, notes: notes, time: time,
+                   recurrence: repeats == .custom ? customRule : repeats.lines,
+                   attendees: guests.map { EventAttendee(email: $0.email, name: $0.name) }, addsConference: hasConference, isTransparent: isFree,
+                   reminders: reminders)
     }
 
     /// Only what was changed: the rest of the event may have changed elsewhere meanwhile.
@@ -212,6 +243,7 @@ final class EventForm: Identifiable {
         }
         if hasConference != hadConference { patch.conference = hasConference ? .add : .remove }
         if isFree != original.isTransparent { patch.isTransparent = isFree }
+        if reminders != originalReminders { patch.reminders = reminders }
         return patch
     }
 

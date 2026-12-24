@@ -282,9 +282,14 @@ private struct MoreMenu: View {
 
     var body: some View {
         let sender = reader.remoteImagesSender
-        let isEnabled = sender != nil
+        let isEnabled = reader.header != nil
         Menu {
-            Toggle("Always Show Images from \(sender ?? "This Sender")", isOn: $reader.alwaysShowsImagesFromSender)
+            switch session.eventCommand {
+            case .available: Button("Create Event…") { session.createEvent() }
+            case .hasInvitation: EmptyView()
+            case let .unavailable(reason): Button("Create Event…") {}.disabled(true).help(reason)
+            }
+            if let sender { Toggle("Always Show Images from \(sender)", isOn: $reader.alwaysShowsImagesFromSender) }
             if let row = reader.currentRow { PriorityMenu(session: session, row: row) }
         } label: {
             ToolIcon(systemImage: "ellipsis",

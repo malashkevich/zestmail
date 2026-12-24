@@ -54,6 +54,9 @@ enum Theme {
         static let hover = Color.dynamic(light: 0x141814, dark: 0xFFFFFF, lightAlpha: 0.06, darkAlpha: 0.07)
         static let pressed = Color.dynamic(light: 0x141814, dark: 0xFFFFFF, lightAlpha: 0.11, darkAlpha: 0.12)
 
+        /// Lies over the hours of a day outside the working ones.
+        static let offHours = Color.dynamic(light: 0x141814, dark: 0x000000, lightAlpha: 0.035, darkAlpha: 0.16)
+
         static let textPrimary = Color.dynamic(light: 0x111411, dark: 0xF5F7F2)
         static let textSecondary = Color.dynamic(light: 0x434A43, dark: 0xB9C0B7)
         static let textTertiary = Color.dynamic(light: 0x6B726A, dark: 0x878E86)

@@ -502,7 +502,7 @@ enum DebugSupport {
         model.signIn.choose(model.signIn.providers[0])
     }
 
-    private static var mainWindow: NSWindow? { NSApp.windows.first { $0.isVisible && $0.isMailWindow } }
+    static var mainWindow: NSWindow? { NSApp.windows.first { $0.isVisible && $0.isMailWindow } }
 
     /// A mailbox with a password: the list of providers, the form and everything it can answer, signing in again, one
     /// address in two mailboxes.
@@ -897,7 +897,7 @@ enum DebugSupport {
         }.joined(separator: " | "))
     }
 
-    private static func key(_ code: UInt16, _ characters: String, _ modifiers: NSEvent.ModifierFlags = [], in window: NSWindow) -> NSEvent? {
+    static func key(_ code: UInt16, _ characters: String, _ modifiers: NSEvent.ModifierFlags = [], in window: NSWindow) -> NSEvent? {
         NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
                          windowNumber: window.windowNumber, context: nil, characters: characters, charactersIgnoringModifiers: characters,
                          isARepeat: false, keyCode: code)
@@ -1332,7 +1332,7 @@ enum DebugSupport {
         }
 
         let item = model.loginItem, isOffByDefault = !item.isOn
-        let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(loginItem: item)))
+        let settings = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))
         settings.isReleasedWhenClosed = false
         settings.orderFront(nil)
         item.setOn(true)
@@ -1652,6 +1652,7 @@ enum DebugSupport {
         try? await Task.sleep(for: .milliseconds(500))
         snapshotWindows(named: "calendar-back-to-mail")
         await calendarMenu(model: model, calendar: calendar)
+        await calendarStage4(model: model, calendar: calendar)
         NSApp.appearance = nil
         log("DONE")
     }
@@ -2500,6 +2501,10 @@ enum DebugSupport {
 
         // Held near the bottom, and Esc before the button is released.
         if let dentist = calendar.occurrences.first(where: { $0.title == "Dentist" }), let scroll = document.enclosingScrollView {
+            // A tall window shows nearly the whole day: leave something to scroll.
+            let room = document.bounds.height - scroll.contentView.bounds.height
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, min(8 * 52, room - 120))))
+            try? await Task.sleep(for: .milliseconds(200))
             let from = point(column(dentist.start), 16.7), before = scroll.contentView.bounds.minY
             let edge = scroll.convert(scroll.bounds, to: nil).minY + 8
             await send(.leftMouseDown, from)
@@ -2610,7 +2615,7 @@ enum DebugSupport {
     }
 
     /// `wait` for a condition that has to be asked of an actor.
-    private static func waitFor(seconds: Double, _ condition: () async -> Bool) async -> Bool {
+    static func waitFor(seconds: Double, _ condition: () async -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < deadline {
             if await condition() { return true }
@@ -2619,7 +2624,7 @@ enum DebugSupport {
         return await condition()
     }
 
-    private static func wait(seconds: Double, _ condition: () -> Bool) async -> Bool {
+    static func wait(seconds: Double, _ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + .seconds(seconds)
         while ContinuousClock.now < deadline {
             if condition() { return true }
@@ -2628,7 +2633,7 @@ enum DebugSupport {
         return condition()
     }
 
-    private static func check(_ name: String, _ passed: Bool, _ detail: String = "") {
+    static func check(_ name: String, _ passed: Bool, _ detail: String = "") {
         log("\(passed ? "PASS" : "FAIL") \(name)\(detail.isEmpty ? "" : " — " + detail)")
     }
 
@@ -2656,7 +2661,7 @@ enum DebugSupport {
         log("web \(name): \(Int(web.frame.width))x\(Int(web.frame.height)) loading=\(web.isLoading) bytes=\(png.count)")
     }
 
-    private static func snapshotWindows(named name: String) {
+    static func snapshotWindows(named name: String) {
         for (index, window) in NSApp.windows.enumerated() where window.isVisible {
             guard let view = window.contentView?.superview ?? window.contentView,
                   let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
@@ -2668,7 +2673,7 @@ enum DebugSupport {
     }
 
     /// The same moment in the dark theme, then back to the light one.
-    private static func snapshotDark(named name: String) async {
+    static func snapshotDark(named name: String) async {
         NSApp.appearance = NSAppearance(named: .darkAqua)
         try? await Task.sleep(for: .milliseconds(500))
         snapshotWindows(named: name)

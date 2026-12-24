@@ -1,4 +1,3 @@
-import AppKit
 import SwiftUI
 import ZestCore
 import ZestStore
@@ -34,6 +33,12 @@ struct EventEditorView: View {
                         }
                     }
                     row("Calendar") { calendarPicker }
+                    row("Reminder") {
+                        ReminderPicker(selection: $form.reminders, defaults: calendar.calendar(form.calendar)?.defaultReminders ?? [],
+                                       isAllDay: form.isAllDay, original: form.originalReminders)
+                            .labelsHidden()
+                            .fixedSize()
+                    }
                     Hairline()
                     row("Location") { field("Location", "Room or address", text: $form.location) }
                     row("Guests") {
@@ -113,9 +118,7 @@ struct EventEditorView: View {
                 ForEach(calendar.editor.editableGroups, id: \.account) { group in
                     Section(group.email) {
                         ForEach(group.calendars) { item in
-                            Label { Text(EventText.name(item)) } icon: { Image(nsImage: Self.dot(CalendarModel.color(of: item))) }
-                                .labelStyle(.titleAndIcon)
-                                .tag(item.id)
+                            CalendarLabel(item: item).tag(item.id)
                         }
                     }
                 }
@@ -143,17 +146,6 @@ struct EventEditorView: View {
             .font(Theme.Font.small)
             .foregroundStyle(Theme.Palette.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
-    }
-
-    /// A menu shows only images, and in their own colours only if they are not templates.
-    private static func dot(_ color: Color) -> NSImage {
-        let image = NSImage(size: NSSize(width: 10, height: 10), flipped: false) { bounds in
-            NSColor(color).setFill()
-            NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3).fill()
-            return true
-        }
-        image.isTemplate = false
-        return image
     }
 
     // MARK: - Text

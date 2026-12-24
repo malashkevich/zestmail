@@ -37,7 +37,12 @@ final class AppModel {
     private(set) var calendar: CalendarModel?
 
     /// All mailboxes, in the order they were added.
-    private(set) var sessions: [MailSession] = [] { didSet { updateNames() } }
+    private(set) var sessions: [MailSession] = [] {
+        didSet {
+            updateNames()
+            reminders?.setAccounts(Set(sessions.map(\.accountID)))
+        }
+    }
     private var activeID: AccountID?
     /// Unread messages in the Inbox of every mailbox.
     private(set) var unreadCounts: [AccountID: Int] = [:]
@@ -56,12 +61,16 @@ final class AppModel {
     let loginItem: LoginItem
     /// Brings the main window back, even if the user has closed it. Set by the window itself.
     var showMainWindow: () -> Void = {}
+    /// Opens a link outside the app. Replaceable for checks.
+    @ObservationIgnored var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
     private var hasLaunched = false
     private var failure: String?
     private var store: Store?
     private var started = false
     private let systemEvents = SystemEvents()
+    /// Reminders of events, for all accounts together. nil until the database is open.
+    @ObservationIgnored private var reminders: EventReminderNotifier?
     @ObservationIgnored private var countsTask: Task<Void, Never>?
     /// Mailboxes being signed out of.
     @ObservationIgnored private var leaving: Set<AccountID> = []
@@ -90,8 +99,12 @@ final class AppModel {
             if calendar?.handleUndoKey(event) == true { return true }
             return session?.handleKey(event) ?? false
         }
-        systemEvents.onConnection = { [weak self] in self?.sessions.forEach { $0.networkBecameAvailable() } }
+        systemEvents.onConnection = { [weak self] in
+            self?.sessions.forEach { $0.networkBecameAvailable() }
+            self?.reminders?.look()
+        }
         systemEvents.onActivation = { [weak self] in
+            self?.reminders?.look()
             self?.session?.wasLookedAt()
             self?.sessions.forEach { $0.refresh() }
             self?.calendar?.refresh()
@@ -125,6 +138,12 @@ final class AppModel {
                 if let self, section == .mail { session?.showNotice(text) }
             }
             self.calendar = calendar
+            let reminders = EventReminderNotifier(store: store, center: environment.notifications, settings: environment.settings,
+                                                  isEnabled: calendar.preferences.remindersEnabled)
+            calendar.onPreferencesChange = { [weak calendar, weak reminders] in
+                if let calendar { reminders?.isEnabled = calendar.preferences.remindersEnabled }
+            }
+            self.reminders = reminders
             // Restoring does not touch the network: credentials are in Keychain, messages in the database.
             var restored: [ConnectedAccount] = []
             for provider in environment.providers { restored += await provider.connector.restore() }
@@ -206,7 +225,8 @@ final class AppModel {
                            notifications: notifications,
                            hubspot: environment.makeHubspot?(account.email, StoreLoggedEmails(store: store, account: account.id)),
                            calendar: calendar.map { calendar in
-                               CalendarLink(account: account.id, calendar: calendar) { [weak self] in self?.showInCalendar($0) }
+                               CalendarLink(account: account.id, calendar: calendar, open: { [weak self] in self?.showInCalendar($0) },
+                                            create: { [weak self] in self?.createEvent($0, for: account.id) })
                            })
     }
 
@@ -215,6 +235,29 @@ final class AppModel {
         guard let calendar else { return }
         section = .calendar
         Task { await calendar.reveal(occurrence) }
+    }
+
+    /// Opens the editor in the calendar, filled in with this draft.
+    private func createEvent(_ draft: EventDraft, for account: AccountID) {
+        guard let calendar else { return }
+        // Also when an event is being edited there already: the user sees what is in the way.
+        section = .calendar
+        calendar.editor.newEvent(draft, for: account)
+    }
+
+    /// The event of a reminder, which may have been shown a while ago.
+    private func openEvent(_ id: EventOccurrence.ID) {
+        guard let calendar else { return }
+        section = .calendar
+        // The card would come up under the open editor, and the editor may hold unsaved changes.
+        guard calendar.editor.form == nil else { return }
+        Task {
+            if let occurrence = (try? await calendar.store.occurrence(id, zone: calendar.zone).fetch()) ?? nil {
+                await calendar.reveal(occurrence)
+            } else {
+                calendar.editor.show(notice: "This event is no longer in the calendar.")
+            }
+        }
     }
 
     /// Mailboxes with the same address are told apart by their providers.
@@ -347,6 +390,7 @@ final class AppModel {
             await previous?.value
             await session.shutdown()
             await session.removeNotifications()
+            await reminders?.removeAll(of: session.accountID)
             try? await store?.removeAccount(session.accountID)
             // The mailbox's HubSpot connection goes with it. It is kept by address: another mailbox with the same one
             // (Google and IMAP) still needs it.
@@ -383,9 +427,15 @@ final class AppModel {
 
     // MARK: - The process
 
-    /// There is nothing to keep awake for without mailboxes.
+    /// There is nothing to keep awake for without mailboxes, and nothing to remind of.
     private func updateSystemEvents() {
-        if sessions.isEmpty { systemEvents.stop() } else { systemEvents.start() }
+        if sessions.isEmpty {
+            systemEvents.stop()
+            reminders?.stop()
+        } else {
+            systemEvents.start()
+            reminders?.start()
+        }
     }
 
     private func watchUnreadCounts(_ store: Store) {
@@ -410,6 +460,11 @@ final class AppModel {
     // MARK: - Notifications
 
     func respond(to response: NotificationResponse) {
+        // The browser comes forward, not the app; nothing here is needed for that, not even the mailbox.
+        if response.action == .join {
+            if let url = response.url { openURL(url) }
+            return
+        }
         guard hasLaunched else {
             pendingResponse = response
             return
@@ -420,7 +475,8 @@ final class AppModel {
         if response.action?.opensApp ?? true {
             NSApp.activate()
             showMainWindow()
-            show(session)
+            // The calendar is the same for all mailboxes.
+            if case .event = response.target {} else { show(session) }
         }
         switch (response.target, response.action) {
         case (.inbox, _): session.openInbox()
@@ -428,7 +484,7 @@ final class AppModel {
         case let (.message(_, id), .archive): session.archive([id])
         case let (.message(_, id), .markRead): session.setRead([id], true)
         case let (.message(_, id), .reply): session.reply(.reply, to: id)
-        // Nothing posts reminders of events yet.
+        case let (.event(_, id), nil): openEvent(id)
         case (.event, _), (.message, .join): break
         }
     }

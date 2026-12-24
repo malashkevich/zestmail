@@ -36,6 +36,7 @@ final class MailSession: Identifiable {
     /// nil: this build has no HubSpot app set up.
     let hubspot: HubspotModel?
     let settings: MailboxSettings
+    private let calendar: CalendarLink?
     private let notifier: MailNotifier
 
     /// The selected container. Changing it shows its messages and resets the open message.
@@ -98,6 +99,7 @@ final class MailSession: Identifiable {
         kind = account.kind
         needsSignIn = isSignedOut
         self.settings = settings
+        self.calendar = calendar
         self.store = store
         self.engine = engine
         capabilities = engine.capabilities
@@ -364,6 +366,36 @@ final class MailSession: Identifiable {
         guard reader.invitation.state(isOwn: { isOwn($0) }) == .canAnswer else { return false }
         reader.invitation.respond(response)
         return true
+    }
+
+    // MARK: - An event from a message
+
+    /// Whether an event can be made from the open message.
+    enum EventCommand: Equatable {
+        case available
+        /// The message brings an event of its own.
+        case hasInvitation
+        /// There is nothing to make it from, or nowhere to put it; the text is for the user.
+        case unavailable(String)
+    }
+
+    var eventCommand: EventCommand {
+        guard reader.header != nil else { return .unavailable("Open a message to create an event from it.") }
+        if reader.invitation.invitation != nil { return .hasInvitation }
+        guard calendar?.canCreateEvent == true else {
+            return .unavailable("There is no calendar to add events to. Calendars come with a Google account.")
+        }
+        return .available
+    }
+
+    /// "Create Event…": opens the editor in the calendar section, filled in from the open message.
+    func createEvent() {
+        switch eventCommand {
+        case .available:
+            if let header = reader.header { calendar?.createEvent(about: header, own: [email] + messageList.inbox.aliases) }
+        case .hasInvitation: showNotice("This message already has an event: see the invitation in it.")
+        case let .unavailable(reason): showNotice(reason)
+        }
     }
 
     func openLocalDraft(_ id: DraftID) {

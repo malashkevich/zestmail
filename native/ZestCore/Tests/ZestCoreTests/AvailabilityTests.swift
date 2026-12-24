@@ -19,6 +19,15 @@ struct AvailabilityTests {
         MeetingTimeFinder(availability: availability, workingHours: hours, calendar: Self.calendar)
     }
 
+    @Test func somethingNewStartsAtTheNextFullHourWhileThereIsWorkToday() {
+        let hours = WorkingHours(start: 9, end: 18)
+        #expect(hours.nextStart(after: at(22, 10, 20), in: Self.calendar) == at(22, 11))
+        #expect(hours.nextStart(after: at(22, 16, 59), in: Self.calendar) == at(22, 17))
+        #expect(hours.nextStart(after: at(22, 17, 5), in: Self.calendar) == at(23, 9))
+        #expect(hours.nextStart(after: at(31, 23, 40), in: Self.calendar) == at(1, 9, month: 13))
+        #expect(WorkingHours(start: 8, end: 24).nextStart(after: at(22, 23, 10), in: Self.calendar) == at(23, 8))
+    }
+
     @Test func aSlotIsFreeWhenNobodyIsBusy() {
         let finder = finder(["maya@northwind.example": .busy([span(22, 10, 11)]), "jonas@northwind.example": .busy([]), "x@elsewhere.example": .unknown])
         #expect(finder.isFree(span(22, 9, 10)) && finder.isFree(span(22, 11, 12)))

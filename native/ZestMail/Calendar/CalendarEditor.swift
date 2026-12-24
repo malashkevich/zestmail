@@ -83,6 +83,7 @@ final class CalendarEditor {
     static let step: Double = 15
     private static let historyLimit = 30
     static let notOrganizer = "Only the organizer can change this event."
+    static let noCalendar = "There is no calendar to add events to."
 
     init(calendar: CalendarModel) { self.calendar = calendar }
 
@@ -101,11 +102,13 @@ final class CalendarEditor {
     }
 
     /// Where a new event goes unless the user says otherwise.
-    var defaultCalendar: CalendarInfo? {
-        let editable = calendar.calendars.filter(\.canEdit)
-        let own = accountOnScreen().map { account in editable.filter { $0.account == account } } ?? []
-        return own.first(where: \.isPrimary) ?? own.first ?? editable.first(where: \.isPrimary) ?? editable.first
-    }
+    var defaultCalendar: CalendarInfo? { defaultCalendar(for: accountOnScreen()) }
+
+    /// The same for an event about something in this account.
+    func defaultCalendar(for account: AccountID?) -> CalendarInfo? { calendar.calendars.forNewEvents(calendar.preferences, account: account) }
+
+    /// How long a new event lasts unless the user has drawn it.
+    var defaultLength: TimeInterval { TimeInterval(calendar.preferences.eventDuration * 60) }
 
     // MARK: - The editor
 
@@ -117,15 +120,30 @@ final class CalendarEditor {
             start = system.nextDate(after: now, matching: DateComponents(minute: 0), matchingPolicy: .nextTime) ?? now
         } else {
             let day = calendar.mode == .month ? calendar.anchor : calendar.window.start
-            start = system.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+            start = calendar.preferences.workingHours.interval(on: day, in: system)?.start ?? day
         }
-        newEvent(from: start, to: start.addingTimeInterval(3600))
+        newEvent(from: start, to: start.addingTimeInterval(defaultLength))
     }
 
-    /// An hour at this place of the grid.
+    /// An event of the usual length at this place of the grid.
     func newEvent(on day: Date, minute: Double) {
         let start = date(on: day, minute: min(Self.floor(minute), 24 * 60 - Self.step))
-        newEvent(from: start, to: start.addingTimeInterval(3600))
+        newEvent(from: start, to: start.addingTimeInterval(defaultLength))
+    }
+
+    /// Opens the editor filled in with a draft and brings its time into view. Nothing is saved until the user says so.
+    /// - Parameter account: whose calendar to prefer; nil means the account on the screen.
+    /// - Returns: false if another event is being edited, or there is no calendar to add events to.
+    @discardableResult
+    func newEvent(_ draft: EventDraft, for account: AccountID? = nil) -> Bool {
+        guard form == nil else { return false }
+        guard let target = defaultCalendar(for: account ?? accountOnScreen()) else {
+            show(notice: Self.noCalendar)
+            return false
+        }
+        calendar.reveal(draft.time.interval(in: calendar.zone).start)
+        form = EventForm(draft, in: target.id, system: calendar.calendar, preferences: calendar.preferences)
+        return true
     }
 
     func newAllDayEvent(on day: Date) {
@@ -134,9 +152,9 @@ final class CalendarEditor {
 
     private func newEvent(from start: Date, to end: Date, isAllDay: Bool = false) {
         guard form == nil else { return }
-        guard let target = defaultCalendar else { return show(notice: "There is no calendar to add events to.") }
+        guard let target = defaultCalendar else { return show(notice: Self.noCalendar) }
         calendar.selection = nil
-        form = EventForm(start: start, end: end, isAllDay: isAllDay, in: target.id, system: calendar.calendar)
+        form = EventForm(start: start, end: end, isAllDay: isAllDay, in: target.id, system: calendar.calendar, preferences: calendar.preferences)
     }
 
     func edit(_ occurrence: EventOccurrence) async {
@@ -151,7 +169,7 @@ final class CalendarEditor {
         guard form == nil else { return }
         // Whatever is changed here, the server would take back.
         guard details.isOrganizedHere else { return show(notice: Self.notOrganizer) }
-        form = EventForm(occurrence, details: details, system: calendar.calendar)
+        form = EventForm(occurrence, details: details, system: calendar.calendar, preferences: calendar.preferences)
     }
 
     func cancelForm() {
@@ -197,10 +215,12 @@ final class CalendarEditor {
         let patch = form.patch, target = form.calendar, isTransfer = form.changesCalendar
         guard patch != EventPatch() || isTransfer else { return true }
         let isMove = patch == EventPatch(time: patch.time)
+        // The guests do not see the owner's reminders, so there is nothing to write to them about.
+        let isPrivate = !isTransfer && patch == EventPatch(reminders: patch.reminders)
         // A series goes to another calendar as a whole, so there is nothing to ask about that.
         let scopes = patch == EventPatch() ? [.this] : form.scopes
         guard let answer = await questions(isTransfer ? .updateAndTransfer : isMove ? .move : .update, occurrence, scopes: scopes,
-                                           hasGuests: form.hasGuests(owner: owner)) else { return false }
+                                           hasGuests: !isPrivate && form.hasGuests(owner: owner)) else { return false }
         let (source, engine) = try engine(of: occurrence.calendar)
         var edits: [(account: AccountID, undo: CalendarUndo)] = []
         if patch != EventPatch() {
@@ -247,6 +267,25 @@ final class CalendarEditor {
             case .needsAction: "Answer removed"
             }
             try await perform(in: occurrence.calendar, text) { try await $0.respond(to: occurrence, response, wholeSeries: isWhole) }
+        } catch {
+            show(notice: Self.text(error))
+        }
+    }
+
+    // MARK: - Reminders
+
+    /// Changes when the owner is reminded, in someone else's event too: nobody but the owner sees it.
+    func setReminders(of occurrence: EventOccurrence, _ reminders: EventReminders) async {
+        do {
+            guard canEdit(occurrence) else { throw CalendarEditError.readOnlyCalendar }
+            let details = try await details(of: occurrence)
+            let scopes = Self.scopes(details)
+            // The card would lie over the question.
+            if occurrence.isRecurring, scopes != [.this] { calendar.selection = nil }
+            guard let answer = await questions(.update, occurrence, scopes: scopes, hasGuests: false) else { return }
+            try await perform(in: occurrence.calendar, "Reminder changed") {
+                try await $0.update(occurrence, EventPatch(reminders: reminders), scope: answer.scope)
+            }
         } catch {
             show(notice: Self.text(error))
         }
@@ -530,7 +569,7 @@ final class CalendarEditor {
         }
     }
 
-    private func show(notice text: String) {
+    func show(notice text: String) {
         notice = text
         noticeTask?.cancel()
         noticeTask = Task { [weak self] in

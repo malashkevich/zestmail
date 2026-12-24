@@ -45,7 +45,7 @@ struct TimeGridView: View {
                 // titles and the all-day strip above.
                 .scrollIndicators(.never)
                 .onAppear { proxy.scrollTo(firstHour, anchor: .top) }
-                .onChange(of: calendar.revealedHour) { _, hour in if let hour { proxy.scrollTo(max(0, hour - 1), anchor: .top) } }
+                .onChange(of: calendar.revealedHour) { _, new in if new != nil { proxy.scrollTo(firstHour, anchor: .top) } }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
                     mouse.layout = GridDrag.Layout(hours: $0, gutter: Metrics.gutter, hourHeight: Metrics.hourHeight, inset: Theme.Space.s)
                 }
@@ -63,8 +63,14 @@ struct TimeGridView: View {
             .onEnded { _ in Task { await mouse.end() } }
     }
 
-    /// The hour to open at: a little before now, but never so late that the morning is out of sight.
-    private var firstHour: Int { max(0, min(calendar.calendar.component(.hour, from: Date()) - 1, 8)) }
+    /// The hour to open at: the beginning of the working hours, or a little before what has to be in sight, which is an
+    /// event opened from elsewhere, or now if it is earlier.
+    private var firstHour: Int {
+        if let revealed = calendar.revealedHour { return max(0, revealed.hour - 1) }
+        let start = calendar.preferences.workingHours.start
+        guard calendar.window.contains(Date()) else { return start }
+        return max(0, min(calendar.calendar.component(.hour, from: Date()) - 1, start))
+    }
 
     // MARK: - Titles
 
@@ -265,8 +271,20 @@ struct TimeGridView: View {
                     if calendar.isToday(day) { NowLine(calendar: calendar, day: day, hourHeight: Metrics.hourHeight) }
                 }
             }
+            .background { offHours }
             .background(calendar.isToday(day) ? Theme.Palette.accentSoft.opacity(0.18) : .clear)
             .overlay(alignment: .leading) { Hairline(vertical: true) }
+        }
+
+        /// Dims the hours before and after work.
+        private var offHours: some View {
+            let hours = calendar.preferences.workingHours
+            return VStack(spacing: 0) {
+                Theme.Palette.offHours.frame(height: CGFloat(hours.start) * Metrics.hourHeight)
+                Spacer(minLength: 0)
+                Theme.Palette.offHours.frame(height: CGFloat(24 - hours.end) * Metrics.hourHeight)
+            }
+            .accessibilityHidden(true)
         }
 
         private static func minutes(_ y: CGFloat) -> Double { y / Metrics.hourHeight * 60 }

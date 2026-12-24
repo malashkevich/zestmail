@@ -77,10 +77,12 @@ final class SystemNotifications: NSObject, NotificationCenterClient {
 
 extension SystemNotifications: UNUserNotificationCenterDelegate {
     /// While the user is in the app, the message is already in front of them: no banner and no sound, only a line in
-    /// Notification Center, which goes away once the message is read. Without the delegate method nothing would show.
+    /// Notification Center, which goes away once the message is read. An event is not: its reminder always comes in full.
+    /// Without the delegate method nothing would show.
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        await NSApplication.shared.isActive ? [.list] : [.banner, .list, .sound]
+        if case .event? = NotificationTarget(identifier: notification.request.identifier) { return [.banner, .list, .sound] }
+        return await NSApplication.shared.isActive ? [.list] : [.banner, .list, .sound]
     }
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {

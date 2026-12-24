@@ -22,6 +22,8 @@ struct ZestMailApp: App {
                 Button("Reply") { model.session?.reply(.reply) }
                 Button("Reply All") { model.session?.reply(.replyAll) }
                 Button("Forward") { model.session?.reply(.forward) }
+                Divider()
+                CreateEventCommand(model: model)
             }
             CommandGroup(after: .toolbar) {
                 if let hubspot = model.session?.hubspot, hubspot.isOffered {
@@ -36,7 +38,7 @@ struct ZestMailApp: App {
             }
         }
         Settings {
-            SettingsView(loginItem: model.loginItem)
+            SettingsView(model: model)
         }
     }
 }
@@ -58,6 +60,21 @@ private struct NewItemCommand: View {
             }
         }
         .keyboardShortcut("n", modifiers: .command)
+    }
+}
+
+/// An event from the open message. When it cannot be made, the window says why.
+private struct CreateEventCommand: View {
+    let model: AppModel
+
+    var body: some View {
+        Button("Create Event…") {
+            // In the calendar no message is on the screen.
+            guard model.section == .mail, let session = model.session else { return }
+            model.showMainWindow()
+            session.createEvent()
+        }
+        .keyboardShortcut("e", modifiers: [.command, .shift])
     }
 }
 

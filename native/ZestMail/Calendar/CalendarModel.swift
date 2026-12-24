@@ -19,10 +19,36 @@ final class CalendarModel {
 
     enum Step { case previous, next }
 
+    /// The hour the grid should bring into view. Every request is a new one: the user may have scrolled since the last.
+    struct RevealedHour: Equatable {
+        var hour: Int
+        private let id = UUID()
+        init(_ hour: Int) { self.hour = hour }
+    }
+
     let store: Store
-    /// The calendar of the system: its time zone and first day of the week.
-    let calendar: Calendar
+    /// The calendar of the system with the week starting on the day the user has chosen. Everything that draws weeks
+    /// takes it from here.
+    private(set) var calendar: Calendar
+    @ObservationIgnored private let system: Calendar
     var zone: TimeZone { calendar.timeZone }
+
+    /// The user's settings. A change is saved and takes effect at once.
+    var preferences: CalendarPreferences {
+        didSet {
+            guard preferences != oldValue else { return }
+            preferences.save(to: settings)
+            if preferences.firstWeekday != oldValue.firstWeekday {
+                calendar = preferences.firstWeekday.applied(to: system)
+                // The columns under the mouse have moved.
+                editor.resetDrag()
+                watchOccurrences()
+            }
+            onPreferencesChange()
+        }
+    }
+    /// For what lives outside the calendar section: the reminders.
+    @ObservationIgnored var onPreferencesChange: () -> Void = {}
 
     var mode: Mode {
         didSet {
@@ -42,8 +68,8 @@ final class CalendarModel {
     var selection: EventOccurrence.ID?
     /// How many invitations wait for an answer, in all accounts.
     private(set) var unansweredCount = 0
-    /// The hour the grid should bring into view, for an event opened from elsewhere.
-    private(set) var revealedHour: Int?
+    /// For an event opened from elsewhere, or one being created.
+    private(set) var revealedHour: RevealedHour?
     /// What the owner is to the events that have been on the screen.
     private var roles: [EventID: (role: EventRole, hasAnswer: Bool)] = [:]
     /// The server has refused an answer to an invitation; the text says why.
@@ -66,7 +92,10 @@ final class CalendarModel {
     init(store: Store, settings: UserDefaults, calendar: Calendar = .current, now: Date = Date()) {
         self.store = store
         self.settings = settings
-        self.calendar = calendar
+        system = calendar
+        let preferences = CalendarPreferences(from: settings)
+        self.preferences = preferences
+        self.calendar = preferences.firstWeekday.applied(to: calendar)
         mode = settings.string(forKey: Self.modeKey).flatMap(Mode.init) ?? .week
         anchor = calendar.startOfDay(for: now)
         calendarsTask = Task { [weak self] in
@@ -201,10 +230,16 @@ final class CalendarModel {
             try? await Task.sleep(for: .milliseconds(50))
         }
         guard anchor == day, occurrences.contains(where: { $0.id == occurrence.id }) else { return }
-        if !occurrence.isAllDay { revealedHour = calendar.component(.hour, from: occurrence.start) }
+        if !occurrence.isAllDay { revealedHour = RevealedHour(calendar.component(.hour, from: occurrence.start)) }
         // The card points at the event, so the event has to be in its place first.
         try? await Task.sleep(for: .milliseconds(250))
         if anchor == day { selection = "\(occurrence.id)@\(occurrence.isAllDay ? "all-day" : "\(day.timeIntervalSince1970)")" }
+    }
+
+    /// Goes to a moment that may have no event yet.
+    func reveal(_ date: Date) {
+        show(date, mode: mode == .month ? .day : nil)
+        revealedHour = RevealedHour(calendar.component(.hour, from: date))
     }
 
     func showToday() { show(Date()) }

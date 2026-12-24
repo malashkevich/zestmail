@@ -24,6 +24,7 @@ struct EventCard: View {
             if let location = occurrence.location {
                 row("mappin.and.ellipse") { Text(location).textSelection(.enabled) }
             }
+            reminder
             if let details {
                 if !people(details).isEmpty { guests(details) }
                 if let notes = details.notes.map(Self.plainText), !notes.isEmpty {
@@ -72,6 +73,37 @@ struct EventCard: View {
             AnswerButtons(titles: AnswerButtons.words, current: occurrence.myResponse) { response in
                 Task { await calendar.editor.respond(to: occurrence, response) }
             }
+        }
+    }
+
+    /// The owner's reminders can be changed in someone else's event too, and there is no editor for that one.
+    @ViewBuilder
+    private var reminder: some View {
+        let text = ReminderText.list(occurrence.reminders, isAllDay: occurrence.isAllDay)
+        if let details, !isOrganizedHere, calendar.editor.canEdit(occurrence) {
+            let current = details.reminders ?? .calendarDefault
+            row("bell") {
+                Menu {
+                    ReminderPicker(selection: Binding { current } set: { new in
+                        if new != current { Task { await calendar.editor.setReminders(of: occurrence, new) } }
+                    }, defaults: details.calendar.defaultReminders, isAllDay: occurrence.isAllDay, original: current)
+                        .pickerStyle(.inline)
+                        .labelsHidden()
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(text ?? "No reminder")
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.Palette.textTertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .menuStyle(.button)
+                .buttonStyle(.plain)
+                .menuIndicator(.hidden)
+                .help("Change the reminder. Only you see it.")
+                .accessibilityLabel("Reminder: \(text ?? "none")")
+            }
+        } else if let text {
+            row("bell") { Text(text) }
         }
     }
 
