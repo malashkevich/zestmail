@@ -198,6 +198,7 @@ extension Store {
         try await mailWrite(account) { mail in
             for id in batch.removals { try mail.remove(remoteID: id.rawValue) }
             let inserted = try batch.upserts.compactMap { try mail.upsert($0, source: .changes) }
+            try mail.applyPolicy(to: inserted)
             try Self.save(batch.nextCursor, of: scope, account: account, in: mail.db)
             return inserted
         }
@@ -209,7 +210,7 @@ extension Store {
                             skipping: Set<RemoteMessageID> = []) async throws -> [MessageID] {
         guard !headers.isEmpty else { return try await localIDs(ids, account: account) }
         return try await mailWrite(account) { mail in
-            for header in headers where !skipping.contains(header.id) { try mail.upsert(header, source: .page) }
+            try mail.applyPolicy(to: headers.filter { !skipping.contains($0.id) }.compactMap { try mail.upsert($0, source: .page) })
             return try Self.localIDs(ids, account: account, in: mail.db)
         }
     }
@@ -245,11 +246,13 @@ extension Store {
             let current = try Row.fetchOne(mail.db, sql: "SELECT next_token, loaded_until FROM mailbox_paging WHERE mailbox_id = ?",
                                            arguments: [mailbox])
             let bound: Int64? = current?["loaded_until"]
-            var added = 0
+            var added = 0, inserted: [MessageID] = []
             for header in page.headers where !skipping.contains(header.id) {
-                let isInserted = try mail.upsert(header, source: .page) != nil
-                if isInserted || bound.map({ header.date.databaseMillis < $0 }) == true { added += 1 }
+                let id = try mail.upsert(header, source: .page)
+                if let id { inserted.append(id) }
+                if id != nil || bound.map({ header.date.databaseMillis < $0 }) == true { added += 1 }
             }
+            try mail.applyPolicy(to: inserted)
             if current == nil || (current?["next_token"] as String?) == requested?.rawValue {
                 // Paging of the list may have been restarted: then the boundary is below this page and stays
                 // where it is.
@@ -330,11 +333,13 @@ extension Store {
                     if mail.rules.kind == .folders { try mail.detach(record) } else { try mail.delete(record) }
                 }
             }
+            var inserted: [MessageID] = []
             for snapshot in snapshots {
-                for header in snapshot.headers { try mail.upsert(header, source: .page) }
+                for header in snapshot.headers { if let id = try mail.upsert(header, source: .page) { inserted.append(id) } }
                 try Self.savePaging(snapshot.mailbox, next: snapshot.nextToken,
                                     until: snapshot.headers.map(\.date.databaseMillis).min(), in: mail.db)
             }
+            try mail.applyPolicy(to: inserted)
             try Self.save(cursor, of: scope, account: account, in: mail.db)
         }
     }

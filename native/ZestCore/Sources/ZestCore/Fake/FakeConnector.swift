@@ -12,6 +12,8 @@ public actor FakeConnector: BrowserSignInConnector {
         /// contacts by hand.
         public let identities: FakeIdentityBackend?
         public let contacts: FakeContactsBackend?
+        /// The same with blocking on the server.
+        public let filters: FakeFilterBackend?
     }
 
     public nonisolated let kind: String
@@ -38,7 +40,8 @@ public actor FakeConnector: BrowserSignInConnector {
                                                                           deletesPermanently: mode == .folders),
                     calendar: .demo(owner: dataset.owner, delay: backendDelay),
                     identities: mode == .labels ? .demo(owner: dataset.owner) : nil,
-                    contacts: mode == .labels ? (index == 0 ? .demo() : .demoPersonal()) : nil)
+                    contacts: mode == .labels ? (index == 0 ? .demo() : .demoPersonal()) : nil,
+                    filters: mode == .labels ? FakeFilterBackend() : nil)
         }
         self.connected = Set(datasets.prefix(max(0, connected)).map { $0.owner.email.lowercased() })
         self.signInDelay = signInDelay
@@ -91,6 +94,6 @@ public actor FakeConnector: BrowserSignInConnector {
 
     private func account(for mailbox: Mailbox) -> ConnectedAccount {
         ConnectedAccount(kind: kind, email: mailbox.email, backend: mailbox.backend, calendar: mailbox.calendar,
-                         identities: mailbox.identities, contacts: mailbox.contacts)
+                         identities: mailbox.identities, contacts: mailbox.contacts, filters: mailbox.filters)
     }
 }

@@ -15,6 +15,7 @@ enum Schema {
         migrator.registerMigration("v9-reminders") { db in try db.execute(sql: v9) }
         migrator.registerMigration("v11-contacts") { db in try db.execute(sql: v11) }
         migrator.registerMigration("v12-unsubscribe") { db in try db.execute(sql: v12) }
+        migrator.registerMigration("v14-screening") { db in try db.execute(sql: v14) }
         return migrator
     }
 
@@ -543,6 +544,74 @@ enum Schema {
         way TEXT NOT NULL,
         at INTEGER NOT NULL,
         UNIQUE (account_id, list_key)
+    );
+    """
+
+    // What happens to arriving mail: blocked senders, muted conversations, the Screener. See StorePolicy.
+    private static let v14 = """
+    -- The first address in From, in lowercase. Virtual: only the index takes space.
+    ALTER TABLE message ADD COLUMN sender_key TEXT GENERATED ALWAYS AS (lower(trim(json_extract(from_json, '$[0].email')))) VIRTUAL;
+    CREATE INDEX message_sender ON message(account_id, sender_key, date);
+
+    CREATE TABLE mail_policy (
+        account_id INTEGER PRIMARY KEY REFERENCES account(id) ON DELETE CASCADE,
+        -- Where mail from blocked senders goes: trash, junk.
+        blocked_place TEXT NOT NULL DEFAULT 'trash',
+        -- Senders are also blocked on the server, if it can do that.
+        blocks_on_server INTEGER NOT NULL DEFAULT 1,
+        -- When the Screener was turned on. NULL: it is off.
+        screening_since INTEGER
+    );
+
+    CREATE TABLE sender_rule (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        -- SenderKey: an address in lowercase, or a domain as "@example.com".
+        key TEXT NOT NULL,
+        -- allowed, blocked. NULL: nothing is decided.
+        decision TEXT,
+        decided_at INTEGER,
+        -- always, never. NULL: as in the settings.
+        notify TEXT,
+        UNIQUE (account_id, key)
+    );
+
+    -- Filters this app has made on the server.
+    CREATE TABLE sender_filter (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        key TEXT NOT NULL,
+        place TEXT NOT NULL,
+        remote_id TEXT NOT NULL,
+        UNIQUE (account_id, key)
+    );
+
+    -- Not tied to rows of `thread`: those are merged, and deleted together with their last message.
+    CREATE TABLE muted_conversation (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        -- "thread:" and the server's id of the thread, "rfc:" and a Message-ID the conversation mentions, or "local:" and
+        -- thread.id. A conversation usually has several keys, any of them is enough.
+        key TEXT NOT NULL,
+        muted_at INTEGER NOT NULL,
+        UNIQUE (account_id, key)
+    );
+
+    -- Senders whose mail was here before the Screener was turned on.
+    CREATE TABLE known_sender (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        UNIQUE (account_id, email)
+    );
+
+    -- Messages the policy has taken out of Inbox. If one comes back, somebody wants it there.
+    CREATE TABLE policy_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        message_key TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        UNIQUE (account_id, message_key)
     );
     """
 }

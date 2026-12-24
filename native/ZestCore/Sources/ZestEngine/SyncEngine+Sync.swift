@@ -300,7 +300,10 @@ extension SyncEngine {
         guard generation == rebuilds else { return nil }
         // While the page was on its way, we may have learned something newer about some messages.
         let newer = Set(touched.filter { $0.value > started }.keys)
-        return try await store.apply(page, mailbox: mailbox, requested: token, account: account, skipping: newer)
+        let added = try await store.apply(page, mailbox: mailbox, requested: token, account: account, skipping: newer)
+        // The policy may have dealt with some of them.
+        kickQueue()
+        return added
     }
 
     /// Remember that what we know about these messages is fresher than any page requested before this moment.
