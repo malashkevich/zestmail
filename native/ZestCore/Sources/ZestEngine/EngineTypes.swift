@@ -86,6 +86,8 @@ public enum EngineError: Error, Sendable, Equatable {
     /// No recipient is specified.
     case noRecipients
     case invalidAddress(String)
+    /// The address chosen in From no longer belongs to the account.
+    case identityUnavailable(String)
     /// The attachments together exceed the limit.
     case attachmentsTooLarge(limit: Int)
     /// The message is already being sent and cannot be changed.
@@ -102,6 +104,7 @@ extension EngineError: LocalizedError {
         case .unreadableMessage: "This message is damaged and can’t be displayed."
         case .noRecipients: "Add at least one recipient."
         case let .invalidAddress(address): "“\(address)” isn’t a valid email address."
+        case let .identityUnavailable(address): "You can no longer send from \(address). Choose another address in From."
         case let .attachmentsTooLarge(limit):
             "Attachments can’t be larger than \(limit / 1_048_576) MB in total."
         case .messageIsBeingSent: "This message is already being sent."

@@ -56,7 +56,15 @@ enum DraftBuilder {
         return html.contains("cid:\(id)") || html.contains("cid:\(id.addingPercentEncoding(withAllowedCharacters: .urlHostAllowed) ?? id)")
     }
 
-    static func outgoing(_ draft: DraftItem, from: ParsedAddress, messageID: String) throws -> OutgoingMessage {
+    /// The addresses that tell which of the user's identities a message was for: a message the user wrote is continued from
+    /// the same address, one that came to them is answered from the address it came to.
+    static func addressed(_ message: ParsedMessage, own: Set<String>) -> [EmailAddress] {
+        let own = Set(own.map(key))
+        let isOwn = message.from.contains { own.contains(key($0.email)) }
+        return (isOwn ? message.from + message.to + message.cc : message.to + message.cc).map(address)
+    }
+
+    static func outgoing(_ draft: DraftItem, from: ParsedAddress, replyTo: String? = nil, messageID: String) throws -> OutgoingMessage {
         let content = draft.content
         func parsed(_ list: [EmailAddress]) -> [ParsedAddress] { list.map { ParsedAddress(name: $0.name, email: $0.email) } }
         var message = OutgoingMessage(from: from, messageID: messageID)
@@ -68,6 +76,10 @@ enum DraftBuilder {
         message.inReplyTo = content.inReplyTo
         message.references = content.references
         message.extraHeaders = [(OutgoingHeader.id, "<\(messageID)>")]
+        // It is only an address, and a header must be ASCII without line breaks.
+        if let replyTo, EmailAddress(email: replyTo).isValid, replyTo.utf8.allSatisfy({ $0 > 0x20 && $0 < 0x7F }) {
+            message.extraHeaders.append(("Reply-To", "<\(replyTo)>"))
+        }
         message.attachments = try draft.attachments.map {
             .init(filename: $0.filename, mimeType: $0.mimeType, data: try Data(contentsOf: $0.fileURL))
         }
@@ -94,17 +106,18 @@ enum DraftBuilder {
 extension DraftContent {
     /// Nothing to save: a new message with nothing written in it. A signature the app put there does not count.
     public var isBlank: Bool {
-        kind == .new && recipients.isEmpty && subject.allSatisfy(\.isWhitespace) && (quote ?? "").isEmpty
-            && !html.localizedCaseInsensitiveContains("<img")
-            && (PlainText.from(html: html).allSatisfy(\.isWhitespace) || signature.map { MessageSignature.isAlone($0, in: html) } == true)
+        guard kind == .new, recipients.isEmpty, subject.allSatisfy(\.isWhitespace), (quote ?? "").isEmpty else { return false }
+        return MessageSignature.isEmpty(html) || signatureHTML.map { MessageSignature.isAlone($0, in: html) } == true
+            || signature.map { MessageSignature.isAlone(plain: $0, in: html) } == true
     }
 
     /// With the signature under the place for the text, above the quote. Only for a message nothing is written in yet.
-    func signed(_ signature: String?) -> DraftContent {
-        guard let signature, html.isEmpty, let body = MessageSignature.body(signature) else { return self }
+    func signed(_ signature: MailSignature?) -> DraftContent {
+        guard let signature, html.isEmpty, !MessageSignature.isEmpty(signature.html) else { return self }
         var content = self
-        content.html = body
-        content.signature = signature
+        content.html = MessageSignature.body(signature.html)
+        content.signatureID = signature.id
+        content.signatureHTML = signature.html
         return content
     }
 }

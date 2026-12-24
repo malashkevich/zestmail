@@ -22,20 +22,31 @@ extension SyncEngine {
 
     // MARK: - Opening a draft
 
-    /// - Parameter signature: plain text to start the message with.
-    public func createDraft(_ content: DraftContent = .init(), signature: String? = nil) async throws -> DraftID {
-        try await store.createDraft(content.signed(signature), account: account)
+    /// A new message. Without `content.from` it goes out from the default address.
+    /// - Parameter signed: start it with the signature of that address.
+    public func createDraft(_ content: DraftContent = .init(), signed: Bool = false) async throws -> DraftID {
+        let senders = try await store.senders(of: account).fetch()
+        return try await store.createDraft(prepared(content, senders: senders, signed: signed), account: account)
     }
 
-    /// A reply or a forward. Loads the body of the original message if it is not there yet.
-    /// - Parameter signature: plain text to put above the quote.
-    public func createDraft(_ kind: ReplyKind, to message: MessageID, signature: String? = nil) async throws -> DraftID {
+    /// A reply or a forward. Loads the body of the original message if it is not there yet. It goes out from the address
+    /// the original message was sent to.
+    /// - Parameter signed: put the signature of that address above the quote.
+    public func createDraft(_ kind: ReplyKind, to message: MessageID, signed: Bool = false) async throws -> DraftID {
         let (detail, parsed) = try await source(message)
-        let own = try await store.ownAddresses(of: account)
-        let content = DraftBuilder.content(kind, to: parsed, threadID: detail.row.threadID, own: own)
-        let id = try await store.createDraft(content.signed(signature), account: account)
+        let own = try await store.ownAddresses(of: account), senders = try await store.senders(of: account).fetch()
+        var content = DraftBuilder.content(kind, to: parsed, threadID: detail.row.threadID, own: own)
+        content.from = senders.identity(among: DraftBuilder.addressed(parsed, own: own))?.email
+        let id = try await store.createDraft(prepared(content, senders: senders, signed: signed), account: account)
         if kind == .forward { try await copyAttachments(of: parsed, to: id) }
         return id
+    }
+
+    private func prepared(_ content: DraftContent, senders: SenderSettings, signed: Bool) -> DraftContent {
+        var content = content
+        let identity = senders.identity(content.from) ?? senders.defaultIdentity
+        content.from = identity?.email
+        return signed ? content.signed(senders.signature(of: identity)) : content
     }
 
     /// Opens a message from the drafts folder. If it is already being edited here, continues that edit.
@@ -56,8 +67,9 @@ extension SyncEngine {
         }
         // While the message was loading, a second click may have opened it.
         if let id = try await store.localDraft(for: message) { return id }
-        let id = try await store.createDraft(DraftBuilder.content(draft: parsed, threadID: detail.row.threadID),
-                                             remoteID: remoteID, account: account)
+        var content = DraftBuilder.content(draft: parsed, threadID: detail.row.threadID)
+        content.from = try await store.senders(of: account).fetch().identity(parsed.from.first?.email)?.email
+        let id = try await store.createDraft(content, remoteID: remoteID, account: account)
         try await copyAttachments(of: parsed, to: id)
         return id
     }
@@ -72,6 +84,7 @@ extension SyncEngine {
         case .failed where draft.mayHaveBeenSent: break
         case .queued, .failed:
             guard try await store.cancelOutgoing(id) else { throw EngineError.messageIsBeingSent }
+            try await restoreArchived(with: id)
         case .sending, .checking: throw EngineError.messageIsBeingSent
         }
         try await store.setDraftOpen(id, true)
@@ -161,9 +174,44 @@ extension SyncEngine {
     // MARK: - Sending
 
     /// Puts the message in the queue. Returns the time until which it can be taken back with `undoSend`.
-    /// - Parameter undoDelay: how long that is; nil means as in the configuration.
+    /// - Parameters:
+    ///   - undoDelay: how long that is; nil means as in the configuration.
+    ///   - archiving: also archive the conversation the message answers. Only what is in the Inbox: a message filed elsewhere
+    ///     stays there. Taking the message back brings the conversation back too. Throws `EngineError.noMailbox`, before
+    ///     anything is sent, if the account has no archive.
     @discardableResult
-    public func send(_ id: DraftID, undoDelay: Duration? = nil) async throws -> Date {
+    public func send(_ id: DraftID, undoDelay: Duration? = nil, archiving: Bool = false) async throws -> Date {
+        guard archiving else { return try await enqueue(id, undoDelay: undoDelay) }
+        return try await archivingConversation(of: id) { try await self.enqueue(id, undoDelay: undoDelay) }
+    }
+
+    private func archivingConversation(of id: DraftID, _ send: () async throws -> Date) async throws -> Date {
+        try await refuseForeign(id)
+        guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
+        let messages = try await store.inboxMessages(answeredBy: draft.content, account: account)
+        guard !messages.isEmpty else { return try await send() }
+        let archive: MailboxRole = capabilities.containerKind == .folders ? .archive : .inbox
+        guard try await store.mailbox(of: account, role: archive).fetch() != nil else { throw EngineError.noMailbox(archive) }
+        // Written down first: the message can be taken back as soon as it is in the queue.
+        try await store.setArchived(messages, with: id)
+        let date: Date
+        do { date = try await send() } catch {
+            try? await store.setArchived(nil, with: id)
+            throw error
+        }
+        // The message is on its way already: a failure here is no reason to say it was not sent.
+        try? await perform(.archive(messages))
+        return date
+    }
+
+    /// The message was taken back: so is the archiving that went with it.
+    private func restoreArchived(with id: DraftID) async throws {
+        guard let messages = try await store.draft(id).fetch()?.content.archived, !messages.isEmpty else { return }
+        try await store.setArchived(nil, with: id)
+        if let inbox = try await store.mailbox(of: account, role: .inbox).fetch() { try await perform(.move(messages, to: inbox.id)) }
+    }
+
+    private func enqueue(_ id: DraftID, undoDelay: Duration?) async throws -> Date {
         try await refuseForeign(id)
         guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
         guard !draft.content.recipients.isEmpty else { throw EngineError.noRecipients }
@@ -185,12 +233,17 @@ extension SyncEngine {
     /// Sends a message that failed once more. One that `mayHaveBeenSent` goes out exactly as it was, unless it was
     /// edited; the recipient may get it twice, so ask the user first. Returns the same as `send`.
     @discardableResult
-    public func sendAgain(_ id: DraftID, undoDelay: Duration? = nil) async throws -> Date {
+    public func sendAgain(_ id: DraftID, undoDelay: Duration? = nil, archiving: Bool = false) async throws -> Date {
+        guard archiving else { return try await enqueueAgain(id, undoDelay: undoDelay) }
+        return try await archivingConversation(of: id) { try await self.enqueueAgain(id, undoDelay: undoDelay) }
+    }
+
+    private func enqueueAgain(_ id: DraftID, undoDelay: Duration?) async throws -> Date {
         try await refuseForeign(id)
         guard let draft = try await store.draft(id).fetch() else { throw StoreError.draftNotFound }
         guard case .failed = draft.state else { throw EngineError.messageIsBeingSent }
         let sendAfter = Date().addingTimeInterval((undoDelay ?? configuration.undoSendDelay) / .seconds(1))
-        guard try await store.resendUnconfirmed(id, sendAfter: sendAfter) else { return try await send(id, undoDelay: undoDelay) }
+        guard try await store.resendUnconfirmed(id, sendAfter: sendAfter) else { return try await enqueue(id, undoDelay: undoDelay) }
         draftsPausedUntil = nil
         await scheduleDrafts()
         return sendAfter
@@ -221,6 +274,7 @@ extension SyncEngine {
     public func undoSend(_ id: DraftID) async throws -> Bool {
         try await refuseForeign(id)
         guard try await store.cancelOutgoing(id) else { return false }
+        try await restoreArchived(with: id)
         try await store.setDraftOpen(id, true)
         return true
     }
@@ -232,16 +286,29 @@ extension SyncEngine {
         try await coalesced(.drafts) { try await self.drainDrafts() }
     }
 
-    private func compose(_ draft: DraftItem) async throws -> (Data, messageID: String) {
-        let email = try await ownerEmail()
-        let from = ParsedAddress(name: try await ownName(email), email: email)
+    /// - Parameter isDraft: only to be saved. Then an address that has been removed is no obstacle, the user will hear about
+    ///   it when sending.
+    private func compose(_ draft: DraftItem, isDraft: Bool = false) async throws -> (Data, messageID: String) {
+        let senders = try await store.senders(of: account).fetch(), chosen = draft.content.from
+        let identity = senders.identity(chosen)
+        if let chosen, identity == nil, !isDraft { throw EngineError.identityUnavailable(chosen) }
+        let owner = try await ownerEmail(), email = identity?.email ?? chosen ?? owner
+        let name = try await ownName(identity: identity, email: email, owner: owner, senders: senders)
         let messageID = MessageComposer.newMessageID(for: email)
-        return (try await Self.compose(draft, from: from, messageID: messageID), messageID)
+        return (try await Self.compose(draft, from: ParsedAddress(name: name, email: email), replyTo: identity?.replyTo, messageID: messageID), messageID)
     }
 
-    /// The sender's name: the one the latest sent messages are signed with. The Gmail API does not report it
-    /// with our access.
-    private func ownName(_ email: String) async throws -> String? {
+    /// The name set for the address. Without one: as in the latest sent messages from it, then as for the account's own
+    /// address.
+    private func ownName(identity: SenderIdentity?, email: String, owner: String, senders: SenderSettings) async throws -> String? {
+        if let name = identity?.name { return name }
+        if let name = try await learnedName(email) { return name }
+        guard email.caseInsensitiveCompare(owner) != .orderedSame else { return nil }
+        if let name = senders.identity(owner)?.name { return name }
+        return try await learnedName(owner)
+    }
+
+    private func learnedName(_ email: String) async throws -> String? {
         guard let sent = try await store.mailbox(of: account, role: .sent).fetch() else { return nil }
         return try await store.messages(in: sent.id, limit: 50).fetch().lazy.flatMap(\.from).first {
             $0.email.caseInsensitiveCompare(email) == .orderedSame && $0.name?.isEmpty == false && $0.name?.contains("@") == false
@@ -249,8 +316,8 @@ extension SyncEngine {
     }
 
     @concurrent
-    private static func compose(_ draft: DraftItem, from: ParsedAddress, messageID: String) async throws -> Data {
-        MessageComposer.compose(try DraftBuilder.outgoing(draft, from: from, messageID: messageID))
+    private static func compose(_ draft: DraftItem, from: ParsedAddress, replyTo: String?, messageID: String) async throws -> Data {
+        MessageComposer.compose(try DraftBuilder.outgoing(draft, from: from, replyTo: replyTo, messageID: messageID))
     }
 
     // MARK: - Queue
@@ -436,7 +503,7 @@ extension SyncEngine {
     }
 
     private func push(_ draft: DraftItem, replacing: RemoteMessageID?, thread: RemoteThreadID?, revision: Int64) async throws -> Bool {
-        let (rfc822, _) = try await compose(draft)
+        let (rfc822, _) = try await compose(draft, isDraft: true)
         do {
             let id: RemoteMessageID
             do {

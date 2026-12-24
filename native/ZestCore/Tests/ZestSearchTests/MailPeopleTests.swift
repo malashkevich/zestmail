@@ -71,6 +71,21 @@ import ZestCore
         #expect(suggestMailPeople(buildMailPeople(owner: me), query: "sam") == [])
     }
 
+    @Test("puts contacts and frequent correspondents ahead of a stranger written to once, and joins one address into one person")
+    func contactsAndHistory() {
+        let history = [letter(from: me, to: "kim-once@test.org", "2026-04-01")]
+            + (1...3).map { letter(from: me, to: "kim-often@test.org", "2026-01-0\($0)") }
+            + [letter(from: "kim-news@test.org", to: me, "2026-05-01")]
+        let contacts = [SavedContact(name: "Collected", emails: ["KIM-saved@test.org"], isCollected: true),
+                        SavedContact(name: "Kim Saved", emails: ["kim-saved@test.org"]),
+                        SavedContact(name: "", emails: ["kim-auto@test.org"], isCollected: true)]
+        let people = buildMailPeople(contacts: contacts, messages: history, owner: me)
+        #expect(emails(suggestMailPeople(people, query: "kim")) == ["kim-often@test.org", "kim-saved@test.org", "kim-once@test.org"])
+        let saved = people.filter { $0.key == "kim-saved@test.org" }
+        #expect(saved.count == 1 && saved[0].name == "Kim Saved" && saved[0].isSaved)
+        #expect(people.first { $0.key == "kim-auto@test.org" }?.isSaved == false)
+    }
+
     @Test("includes a cc-only contact without giving them direct correspondence credit")
     func copyOnly() {
         var message = letter(from: me, to: "b@example.org")
