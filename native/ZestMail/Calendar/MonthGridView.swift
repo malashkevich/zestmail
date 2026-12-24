@@ -157,11 +157,7 @@ private struct MonthLine: View {
         .onHover { isHovered = $0 }
         .popover(isPresented: isOpen, arrowEdge: .trailing) { EventCard(calendar: calendar, occurrence: occurrence) }
         .accessibilityLabel("\(EventText.title(occurrence)), \(occurrence.isAllDay ? "all day" : EventText.time(occurrence.start))")
-        .accessibilityActions {
-            if calendar.editor.canEdit(occurrence) {
-                Button("Edit") { Task { await calendar.editor.edit(occurrence) } }
-                Button("Delete") { Task { await calendar.editor.delete(occurrence) } }
-            }
-        }
+        .contextMenu { EventActions(calendar: calendar, occurrence: occurrence) }
+        .accessibilityActions { EventActions(calendar: calendar, occurrence: occurrence) }
     }
 }

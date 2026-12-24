@@ -64,6 +64,10 @@ private struct CollapsedCard: View {
                         .foregroundStyle(Theme.Palette.textTertiary)
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                    if row.hasInvitation {
+                        Image(systemName: "calendar").font(Theme.Font.smallIcon).foregroundStyle(Theme.Palette.textTertiary)
+                            .accessibilityLabel("Has an invitation")
+                    }
                     if row.hasAttachments {
                         Image(systemName: "paperclip").font(Theme.Font.smallIcon).foregroundStyle(Theme.Palette.textTertiary)
                             .accessibilityLabel("Has attachments")

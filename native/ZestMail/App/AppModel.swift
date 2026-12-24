@@ -87,6 +87,7 @@ final class AppModel {
             guard let self else { return false }
             // The message keys would act on a mailbox that is not on the screen.
             if section == .calendar { return calendar?.handleKey(event) ?? false }
+            if calendar?.handleUndoKey(event) == true { return true }
             return session?.handleKey(event) ?? false
         }
         systemEvents.onConnection = { [weak self] in self?.sessions.forEach { $0.networkBecameAvailable() } }
@@ -118,6 +119,10 @@ final class AppModel {
             calendar.editor.accountOnScreen = { [weak self] in self?.activeID }
             calendar.editor.suggestPeople = { [weak self] account, text in
                 self?.sessions.first { $0.accountID == account }?.directory.suggest(text) ?? []
+            }
+            calendar.onRefusedAnswer = { [weak self] text in
+                // The calendar has a bar of its own for this.
+                if let self, section == .mail { session?.showNotice(text) }
             }
             self.calendar = calendar
             // Restoring does not touch the network: credentials are in Keychain, messages in the database.
@@ -199,7 +204,17 @@ final class AppModel {
         }
         return MailSession(account: account, name: name, store: store, engine: engine, settings: settings, isSignedOut: isSignedOut,
                            notifications: notifications,
-                           hubspot: environment.makeHubspot?(account.email, StoreLoggedEmails(store: store, account: account.id)))
+                           hubspot: environment.makeHubspot?(account.email, StoreLoggedEmails(store: store, account: account.id)),
+                           calendar: calendar.map { calendar in
+                               CalendarLink(account: account.id, calendar: calendar) { [weak self] in self?.showInCalendar($0) }
+                           })
+    }
+
+    /// Opens the calendar on the day of this event, with its card.
+    func showInCalendar(_ occurrence: EventOccurrence) {
+        guard let calendar else { return }
+        section = .calendar
+        Task { await calendar.reveal(occurrence) }
     }
 
     /// Mailboxes with the same address are told apart by their providers.

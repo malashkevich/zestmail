@@ -13,6 +13,7 @@ struct EventCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Theme.Space.m) {
             header
+            if isInvitation { going }
             if let url = link(occurrence.conferenceURL) {
                 Button { NSWorkspace.shared.open(url) } label: {
                     Label("Join Call", systemImage: "video.fill").frame(maxWidth: .infinity)
@@ -31,8 +32,13 @@ struct EventCard: View {
                     }
                 }
                 row("calendar") {
-                    Text("\(details.calendar.name == details.calendar.accountEmail ? "My calendar" : details.calendar.name) · \(details.calendar.accountEmail)")
+                    Text("\(EventText.name(details.calendar)) · \(details.calendar.accountEmail)")
                         .foregroundStyle(Theme.Palette.textSecondary)
+                }
+                if !isOrganizedHere, calendar.editor.canEdit(occurrence) {
+                    row("lock") {
+                        Text(CalendarEditor.notOrganizer).foregroundStyle(Theme.Palette.textTertiary)
+                    }
                 }
                 if let url = link(details.webURL) {
                     Button("Open in Google Calendar") { NSWorkspace.shared.open(url) }
@@ -54,6 +60,21 @@ struct EventCard: View {
         }
     }
 
+    private var role: EventRole? { details.map(EventRole.init) ?? calendar.knownRole(of: occurrence) }
+    private var isInvitation: Bool { role?.isInvited == true }
+    private var isOrganizedHere: Bool { role?.isOrganizedHere != false }
+
+    private var going: some View {
+        HStack(spacing: Theme.Space.m) {
+            Text("Going?")
+                .font(Theme.Font.bodyMedium)
+                .foregroundStyle(occurrence.myResponse == .needsAction ? Theme.Palette.flag : Theme.Palette.textPrimary)
+            AnswerButtons(titles: AnswerButtons.words, current: occurrence.myResponse) { response in
+                Task { await calendar.editor.respond(to: occurrence, response) }
+            }
+        }
+    }
+
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
             RoundedRectangle(cornerRadius: 3).fill(calendar.color(of: occurrence.calendar)).frame(width: 10, height: 10)
@@ -71,7 +92,7 @@ struct EventCard: View {
                         .font(Theme.Font.caption)
                         .foregroundStyle(Theme.Palette.textTertiary)
                 }
-                if let answer {
+                if let answer, !isInvitation {
                     Text(answer.text)
                         .font(Theme.Font.caption)
                         .foregroundStyle(answer.isWaiting ? Theme.Palette.flag : Theme.Palette.textTertiary)
@@ -80,8 +101,10 @@ struct EventCard: View {
             if calendar.editor.canEdit(occurrence) {
                 Spacer(minLength: 0)
                 HStack(spacing: 0) {
-                    PlainIconButton(systemImage: "pencil", help: ActionHint.text("Edit", key: "⏎")) {
-                        Task { await calendar.editor.edit(occurrence) }
+                    if isOrganizedHere {
+                        PlainIconButton(systemImage: "pencil", help: ActionHint.text("Edit", key: "⏎")) {
+                            Task { await calendar.editor.edit(occurrence) }
+                        }
                     }
                     PlainIconButton(systemImage: "trash", help: ActionHint.text("Delete", key: "⌫")) {
                         Task { await calendar.editor.delete(occurrence) }
@@ -91,19 +114,7 @@ struct EventCard: View {
         }
     }
 
-    private var when: String {
-        let cal = calendar.calendar
-        let day = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide)
-        if occurrence.isAllDay {
-            let last = cal.date(byAdding: .day, value: -1, to: occurrence.end) ?? occurrence.start
-            return last > occurrence.start ? "\(occurrence.start.formatted(day)) – \(last.formatted(day))" : occurrence.start.formatted(day)
-        }
-        if cal.isDate(occurrence.start, inSameDayAs: occurrence.end) || occurrence.end == occurrence.start {
-            return "\(occurrence.start.formatted(day)) · \(EventText.span(occurrence))"
-        }
-        let full = Date.FormatStyle.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()
-        return "\(occurrence.start.formatted(full)) – \(occurrence.end.formatted(full))"
-    }
+    private var when: String { EventText.when(occurrence.time, calendar.calendar) }
 
     private var answer: (text: String, isWaiting: Bool)? {
         switch occurrence.myResponse {
@@ -152,7 +163,7 @@ struct EventCard: View {
         }
     }
 
-    private static func mark(_ response: AttendeeResponse) -> String {
+    static func mark(_ response: AttendeeResponse) -> String {
         switch response {
         case .accepted: "checkmark.circle.fill"
         case .declined: "xmark.circle.fill"
@@ -161,7 +172,7 @@ struct EventCard: View {
         }
     }
 
-    private static func tint(_ response: AttendeeResponse) -> Color {
+    static func tint(_ response: AttendeeResponse) -> Color {
         switch response {
         case .accepted: Theme.Palette.accent
         case .declined: Theme.Palette.danger

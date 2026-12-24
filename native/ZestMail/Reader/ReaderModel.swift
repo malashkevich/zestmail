@@ -82,6 +82,9 @@ final class ReaderModel {
     /// The open message disappeared from the database.
     @ObservationIgnored var onMessageGone: (@MainActor (MessageID) -> Void)?
 
+    /// The invitation the message carries.
+    let invitation: InvitationModel
+
     private let store: Store
     private let engine: SyncEngine
     private var remoteImages: RemoteImagePermissions
@@ -97,11 +100,12 @@ final class ReaderModel {
     /// How long to wait before asking the server for the body.
     private let loadDelay: Duration
 
-    init(store: Store, engine: SyncEngine, settings: MailboxSettings, loadDelay: Duration = .zero) {
+    init(store: Store, engine: SyncEngine, settings: MailboxSettings, calendar: CalendarLink? = nil, loadDelay: Duration = .zero) {
         self.loadDelay = loadDelay
         self.store = store
         self.engine = engine
         remoteImages = RemoteImagePermissions(settings: settings)
+        invitation = InvitationModel(store: store, link: calendar)
     }
 
     var header: Header? {
@@ -125,6 +129,7 @@ final class ReaderModel {
         source = nil
         showsQuote = false
         followsEarlier = false
+        invitation.show(id)
         guard let id else {
             state = .empty
             return
@@ -169,6 +174,7 @@ final class ReaderModel {
         observation?.cancel(); observation = nil
         bodyTask?.cancel(); bodyTask = nil
         renderTask?.cancel(); renderTask = nil
+        invitation.cancel()
     }
 
     // MARK: - Remote images

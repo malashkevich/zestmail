@@ -75,7 +75,8 @@ struct MainView: View {
             }
         }
         .overlay(alignment: .top) {
-            if let notice = session.notice {
+            // The calendar shows its own notices; an answer given from a message has nowhere else to complain.
+            if let notice = session.notice ?? (model.section == .mail ? model.calendar?.editor.notice : nil) {
                 NoticeBanner(text: notice)
                     .padding(.top, Theme.Layout.headerHeight + Theme.Space.s)
                     .transition(.opacity.combined(with: .move(edge: .top)))
@@ -104,7 +105,8 @@ struct MainView: View {
         .animation(.easeOut(duration: 0.18), value: calendarToast)
     }
 
-    private var calendarToast: CalendarEditor.Toast? { model.section == .calendar ? model.calendar?.editor.toast : nil }
+    /// In the mail too: an invitation is answered there, and the way back must not disappear with the section.
+    private var calendarToast: CalendarEditor.Toast? { model.calendar?.editor.toast }
 
     private var outgoing: [MailSession] { model.sessions.filter { $0.toast != nil } }
 

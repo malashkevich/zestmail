@@ -45,6 +45,7 @@ struct TimeGridView: View {
                 // titles and the all-day strip above.
                 .scrollIndicators(.never)
                 .onAppear { proxy.scrollTo(firstHour, anchor: .top) }
+                .onChange(of: calendar.revealedHour) { _, hour in if let hour { proxy.scrollTo(max(0, hour - 1), anchor: .top) } }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
                     mouse.layout = GridDrag.Layout(hours: $0, gutter: Metrics.gutter, hourHeight: Metrics.hourHeight, inset: Theme.Space.s)
                 }

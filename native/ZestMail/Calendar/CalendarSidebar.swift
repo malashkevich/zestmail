@@ -9,13 +9,13 @@ struct SectionSwitch: View {
     var body: some View {
         HStack(spacing: 2) {
             item(.mail, "Mail", "envelope", key: "⌥⌘1")
-            item(.calendar, "Calendar", "calendar", key: "⌥⌘2")
+            item(.calendar, "Calendar", "calendar", key: "⌥⌘2", waiting: model.calendar?.unansweredCount ?? 0)
         }
         .padding(2)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sidebarControl))
     }
 
-    private func item(_ section: AppModel.Section, _ title: String, _ systemImage: String, key: String) -> some View {
+    private func item(_ section: AppModel.Section, _ title: String, _ systemImage: String, key: String, waiting: Int = 0) -> some View {
         let isSelected = model.section == section
         return Button { model.section = section } label: {
             HStack(spacing: 6) {
@@ -25,6 +25,15 @@ struct SectionSwitch: View {
                 Text(title)
                     .font(Theme.Font.smallMedium)
                     .foregroundStyle(isSelected ? Theme.Palette.sidebarTextStrong : Theme.Palette.sidebarText)
+                if waiting > 0 {
+                    // Lime is for new mail; this can wait.
+                    Text("\(waiting)")
+                        .font(Theme.Font.count)
+                        .foregroundStyle(Theme.Palette.sidebarTextStrong)
+                        .padding(.horizontal, 5)
+                        .frame(minWidth: 16, minHeight: 16, maxHeight: 16)
+                        .background(Capsule().fill(Theme.Palette.sidebarControl))
+                }
             }
             .frame(maxWidth: .infinity)
             .frame(height: 24)
@@ -32,9 +41,13 @@ struct SectionSwitch: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(ActionHint.text(title, key: key))
+        .help(ActionHint.text(title, key: key) + (waiting > 0 ? " — \(waitingText(waiting))" : ""))
+        .accessibilityLabel(title)
+        .accessibilityValue(waiting > 0 ? waitingText(waiting) : "")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
+
+    private func waitingText(_ count: Int) -> String { "\(count) invitation\(count == 1 ? "" : "s") waiting for your answer" }
 }
 
 /// The sidebar while the calendar is on the screen: a month to jump around, then every calendar with its colour.

@@ -199,6 +199,19 @@ public actor FakeCalendarBackend: CalendarBackend {
 }
 
 extension FakeCalendarBackend {
+    /// The meeting in the demo week that waits for an answer. The demo mailbox has a message about it.
+    static func demoInvitation(to owner: EmailAddress, now: Date, zone: TimeZone) -> RemoteEvent {
+        let today = CalendarDay(now, in: zone)
+        let wednesday = today.adding(days: 2 - (CalendarDay.calendar(zone).component(.weekday, from: now) + 5) % 7)
+        let start = wednesday.start(in: zone).addingTimeInterval(14 * 3600)
+        let maya = EmailAddress(name: "Maya Chen", email: "maya@northwind.example")
+        return RemoteEvent(id: .init("pricing"), title: "Pricing sync",
+                           time: .timed(start: start, end: start.addingTimeInterval(45 * 60), timeZone: zone.identifier), organizer: maya,
+                           attendees: [EventAttendee(email: owner.email, name: owner.name, isSelf: true),
+                                       EventAttendee(email: maya.email, name: maya.name, response: .accepted)],
+                           conferenceURL: "https://meet.example/pri-cing-syn")
+    }
+
     /// A believable working week around `now` for the demo mailbox: a personal and a team calendar, a daily series
     /// with a moved and a cancelled occurrence, an invitation waiting for an answer, an all-day event.
     public static func demo(owner: EmailAddress, now: Date = Date(), zone: TimeZone = .current, delay: Duration = .zero) -> FakeCalendarBackend {
@@ -238,9 +251,7 @@ extension FakeCalendarBackend {
                         attendees: guests([("Maya Chen", maya.email, .accepted), ("Jonas Weber", "jonas@northwind.example", .tentative),
                                            ("Priya Nair", "priya@northwind.example", .needsAction)], mine: .accepted)),
             RemoteEvent(id: .init("lunch"), title: "Lunch with Sam", location: "Café Lumen", time: at(1, 13, minutes: 60)),
-            RemoteEvent(id: .init("pricing"), title: "Pricing sync", time: at(2, 14, minutes: 45), organizer: maya,
-                        attendees: guests([("Maya Chen", maya.email, .accepted)], mine: .needsAction),
-                        conferenceURL: "https://meet.example/pri-cing-syn"),
+            demoInvitation(to: owner, now: now, zone: zone),
             RemoteEvent(id: .init("focus"), title: "Focus: quarterly plan", time: at(3, 10, minutes: 120), isTransparent: true),
             RemoteEvent(id: .init("one-on-one"), title: "1:1 with Jonas", time: at(3, 15, minutes: 30),
                         recurrence: ["RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TH"], organizer: owner,

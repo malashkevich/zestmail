@@ -45,7 +45,7 @@ final class CalendarEditor {
     }
 
     enum Change {
-        case update, move, delete
+        case update, move, delete, respond
         /// The event also goes to another calendar.
         case updateAndTransfer
     }
@@ -82,6 +82,7 @@ final class CalendarEditor {
     /// Everything on the grid starts at a quarter of an hour.
     static let step: Double = 15
     private static let historyLimit = 30
+    static let notOrganizer = "Only the organizer can change this event."
 
     init(calendar: CalendarModel) { self.calendar = calendar }
 
@@ -141,11 +142,15 @@ final class CalendarEditor {
     func edit(_ occurrence: EventOccurrence) async {
         guard form == nil else { return }
         guard canEdit(occurrence) else { return show(notice: Self.text(CalendarEditError.readOnlyCalendar)) }
+        // The card stays: it shows everything about the event, and takes the answer.
+        if calendar.role(of: occurrence)?.isOrganizedHere == false { return show(notice: Self.notOrganizer) }
         calendar.selection = nil
         guard let details = try? await calendar.store.eventDetails(occurrence.event).fetch() else {
             return show(notice: Self.text(CalendarEditError.eventNotFound))
         }
         guard form == nil else { return }
+        // Whatever is changed here, the server would take back.
+        guard details.isOrganizedHere else { return show(notice: Self.notOrganizer) }
         form = EventForm(occurrence, details: details, system: calendar.calendar)
     }
 
@@ -191,8 +196,6 @@ final class CalendarEditor {
     private func saveChanges(of form: EventForm, to occurrence: EventOccurrence, owner: String) async throws -> Bool {
         let patch = form.patch, target = form.calendar, isTransfer = form.changesCalendar
         guard patch != EventPatch() || isTransfer else { return true }
-        // Before anything is saved, or the guests could hear of a change that is taken back at once.
-        if isTransfer, form.isSomeoneElses { throw CalendarEditError.notOrganizer }
         let isMove = patch == EventPatch(time: patch.time)
         // A series goes to another calendar as a whole, so there is nothing to ask about that.
         let scopes = patch == EventPatch() ? [.this] : form.scopes
@@ -221,6 +224,34 @@ final class CalendarEditor {
         return true
     }
 
+    // MARK: - Answering
+
+    /// Answers an invitation.
+    /// - Parameter wholeSeries: nil asks about an event that repeats.
+    func respond(to occurrence: EventOccurrence, _ response: AttendeeResponse, wholeSeries: Bool? = nil) async {
+        do {
+            guard canEdit(occurrence) else { throw CalendarEditError.readOnlyCalendar }
+            var isWhole = wholeSeries ?? false
+            if wholeSeries == nil, occurrence.isRecurring, try await details(of: occurrence).series != nil {
+                calendar.selection = nil
+                let scopes: [RecurrenceScope] = [.this, .all]
+                guard let index = await ask(.scope(.respond, title: EventText.title(occurrence), scopes)) else { return }
+                isWhole = scopes[index] == .all
+            }
+            // The same answer again is no answer. In a series the others may differ.
+            guard isWhole || occurrence.myResponse != response else { return }
+            let text = switch response {
+            case .accepted: "Invitation accepted"
+            case .tentative: "Answered maybe"
+            case .declined: "Invitation declined"
+            case .needsAction: "Answer removed"
+            }
+            try await perform(in: occurrence.calendar, text) { try await $0.respond(to: occurrence, response, wholeSeries: isWhole) }
+        } catch {
+            show(notice: Self.text(error))
+        }
+    }
+
     // MARK: - Deleting
 
     func delete(_ occurrence: EventOccurrence) async {
@@ -228,7 +259,8 @@ final class CalendarEditor {
         do {
             guard canEdit(occurrence) else { throw CalendarEditError.readOnlyCalendar }
             let details = try await details(of: occurrence)
-            guard let answer = await questions(.delete, occurrence, scopes: Self.scopes(details), hasGuests: Self.hasGuests(details)) else { return }
+            guard let answer = await questions(.delete, occurrence, scopes: Self.scopes(details), hasGuests: Self.hasGuests(details),
+                                               isInvitation: !details.isOrganizedHere) else { return }
             try await perform(in: occurrence.calendar, "Event deleted") {
                 try await $0.delete(occurrence, scope: answer.scope, notify: answer.notify)
             }
@@ -367,7 +399,12 @@ final class CalendarEditor {
     }
 
     private func canDrag(_ occurrence: EventOccurrence) -> Bool {
-        !isIgnoringDrag && form == nil && drag?.isDropped != true && canEdit(occurrence)
+        guard !isIgnoringDrag, form == nil, drag?.isDropped != true, canEdit(occurrence) else { return false }
+        if drag?.occurrence?.id == occurrence.id || calendar.role(of: occurrence)?.isOrganizedHere != false { return true }
+        // Said once, not on every step of the mouse.
+        isIgnoringDrag = true
+        show(notice: Self.notOrganizer)
+        return false
     }
 
     private func set(_ new: Drag) {
@@ -404,18 +441,22 @@ final class CalendarEditor {
     }
 
     /// Someone may have invited the owner to one occurrence of their series: the rest of it is not in the calendar.
-    private static func scopes(_ details: EventDetails) -> [RecurrenceScope] { details.series == nil ? [.this] : RecurrenceScope.allCases }
+    /// The series of someone else cannot be cut in two.
+    private static func scopes(_ details: EventDetails) -> [RecurrenceScope] {
+        details.series == nil ? [.this] : details.isOrganizedHere ? RecurrenceScope.allCases : [.this, .all]
+    }
 
     /// Which events of a series the change is about, and whether to write to the guests. nil: the user changed their mind.
-    private func questions(_ change: Change, _ occurrence: EventOccurrence, scopes: [RecurrenceScope], hasGuests: Bool) async -> (scope: RecurrenceScope, notify: GuestNotification)? {
+    private func questions(_ change: Change, _ occurrence: EventOccurrence, scopes: [RecurrenceScope], hasGuests: Bool,
+                           isInvitation: Bool = false) async -> (scope: RecurrenceScope, notify: GuestNotification)? {
         var scope = RecurrenceScope.this
         if occurrence.isRecurring, scopes != [.this] {
             guard let index = await ask(.scope(change, title: EventText.title(occurrence), scopes)) else { return nil }
             scope = scopes[index]
         }
         guard hasGuests else { return (scope, .none) }
-        guard let notify = await askAboutGuests() else { return nil }
-        return (scope, notify)
+        guard let answer = await ask(isInvitation ? .organizer : .guests) else { return nil }
+        return (scope, answer == 0 ? .all : .none)
     }
 
     private func askAboutGuests() async -> GuestNotification? {
@@ -511,6 +552,8 @@ enum Question {
     case scope(CalendarEditor.Change, title: String, [RecurrenceScope])
     /// The buttons: write to the guests, don't.
     case guests
+    /// The same about someone else's event that leaves the calendar.
+    case organizer
 
     private var text: (title: String, message: String, buttons: [String]) {
         switch self {
@@ -519,11 +562,13 @@ enum Question {
             case .update, .updateAndTransfer: "Change"
             case .move: "Move"
             case .delete: "Delete"
+            case .respond: "Answer"
             }
             var message = "“\(title)” is part of a series."
             if case .updateAndTransfer = change {
                 message += " The series moves to the other calendar; with “This and Following Events”, the earlier ones stay where they are."
             }
+            if case .respond = change { message += " “All Events” keeps the answers you gave to single events." }
             return ("\(verb) a repeating event?", message, scopes.map {
                 switch $0 {
                 case .this: "This Event"
@@ -533,6 +578,8 @@ enum Question {
             })
         case .guests:
             return ("Send updates to guests?", "They can get an email about this change.", ["Send", "Don’t Send"])
+        case .organizer:
+            return ("Tell the organizer?", "They can get an email that you are not coming.", ["Send", "Don’t Send"])
         }
     }
 

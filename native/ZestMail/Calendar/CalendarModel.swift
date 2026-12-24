@@ -40,6 +40,14 @@ final class CalendarModel {
     private(set) var statuses: [AccountID: CalendarStatus] = [:]
     /// The event whose card is open.
     var selection: EventOccurrence.ID?
+    /// How many invitations wait for an answer, in all accounts.
+    private(set) var unansweredCount = 0
+    /// The hour the grid should bring into view, for an event opened from elsewhere.
+    private(set) var revealedHour: Int?
+    /// What the owner is to the events that have been on the screen.
+    private var roles: [EventID: (role: EventRole, hasAnswer: Bool)] = [:]
+    /// The server has refused an answer to an invitation; the text says why.
+    @ObservationIgnored var onRefusedAnswer: (String) -> Void = { _ in }
 
     /// Creating, changing and deleting events.
     @ObservationIgnored private(set) lazy var editor = CalendarEditor(calendar: self)
@@ -49,6 +57,8 @@ final class CalendarModel {
     @ObservationIgnored private var statusTasks: [AccountID: Task<Void, Never>] = [:]
     @ObservationIgnored private var calendarsTask: Task<Void, Never>?
     @ObservationIgnored private var occurrencesTask: Task<Void, Never>?
+    @ObservationIgnored private var invitationsTask: Task<Void, Never>?
+    @ObservationIgnored private var recountTask: Task<Void, Never>?
     @ObservationIgnored private var watched: DateInterval?
 
     private static let modeKey = "calendar.mode"
@@ -68,6 +78,7 @@ final class CalendarModel {
             } catch {}
         }
         watchOccurrences()
+        watchInvitations()
     }
 
     // MARK: - Accounts
@@ -83,9 +94,13 @@ final class CalendarModel {
         statusTasks[account] = Task { [weak self] in
             for await status in engine.statuses() {
                 guard let self, !Task.isCancelled else { return }
-                let known = self.statuses[account]?.lastWriteFailure?.id
+                let old = self.statuses[account]
                 self.statuses[account] = status
-                if let failure = status.lastWriteFailure, failure.id != known { self.editor.forgetEdits(failure.edits) }
+                if let failure = status.lastWriteFailure, failure.id != old?.lastWriteFailure?.id {
+                    self.editor.forgetEdits(failure.edits)
+                    if failure.kind == .respond { self.onRefusedAnswer(EventText.failure(failure)) }
+                }
+                if old?.isSyncing == true, !status.isSyncing { self.recountInvitations() }
             }
         }
         Task { await engine.start() }
@@ -171,8 +186,25 @@ final class CalendarModel {
         anchor = calendar.startOfDay(for: date)
         if let mode { self.mode = mode }
         selection = nil
+        revealedHour = nil
         editor.resetDrag()
         watchOccurrences()
+    }
+
+    /// Goes to the day of the event and opens its card.
+    func reveal(_ occurrence: EventOccurrence) async {
+        if let target = calendar(occurrence.calendar), !target.isVisible { setVisible(target, true) }
+        // A month may have no room for the event in its cell.
+        show(occurrence.start, mode: mode == .month ? .day : nil)
+        let day = anchor
+        for _ in 0..<60 where !occurrences.contains(where: { $0.id == occurrence.id }) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard anchor == day, occurrences.contains(where: { $0.id == occurrence.id }) else { return }
+        if !occurrence.isAllDay { revealedHour = calendar.component(.hour, from: occurrence.start) }
+        // The card points at the event, so the event has to be in its place first.
+        try? await Task.sleep(for: .milliseconds(250))
+        if anchor == day { selection = "\(occurrence.id)@\(occurrence.isAllDay ? "all-day" : "\(day.timeIntervalSince1970)")" }
     }
 
     func showToday() { show(Date()) }
@@ -206,8 +238,58 @@ final class CalendarModel {
                     guard let self, !Task.isCancelled else { return }
                     self.occurrences = found
                     self.editor.occurrencesChanged(found)
+                    await self.learnRoles(in: found)
                 }
             } catch {}
+        }
+    }
+
+    // MARK: - Invitations
+
+    /// For the menus of the events; nil until it is read. The card and the edits themselves ask the database.
+    func knownRole(of occurrence: EventOccurrence) -> EventRole? {
+        roles[occurrence.event].flatMap { $0.hasAnswer == (occurrence.myResponse != nil) ? $0.role : nil }
+    }
+
+    /// nil: the event is gone.
+    func role(of occurrence: EventOccurrence) -> EventRole? {
+        knownRole(of: occurrence) ?? ((try? store.eventDetails(occurrence.event).fetchNow()) ?? nil).map(EventRole.init)
+    }
+
+    /// An event keeps its organizer, so it is read once. Whether the owner is invited can change with the guest list.
+    private func learnRoles(in occurrences: [EventOccurrence]) async {
+        var found: [EventID: (role: EventRole, hasAnswer: Bool)] = [:]
+        for occurrence in occurrences where found[occurrence.event] == nil && knownRole(of: occurrence) == nil {
+            guard let details = (try? await store.eventDetails(occurrence.event).fetch()) ?? nil else { continue }
+            found[occurrence.event] = (EventRole(details), occurrence.myResponse != nil)
+        }
+        if !found.isEmpty { roles.merge(found) { $1 } }
+    }
+
+    private func watchInvitations() {
+        let store = store
+        invitationsTask = Task { [weak self] in
+            do {
+                for try await count in store.unansweredInvitationCount().values {
+                    guard let self, !Task.isCancelled else { return }
+                    if count != self.unansweredCount { self.unansweredCount = count }
+                }
+            } catch {}
+        }
+        // The database does not report that an event has passed.
+        recountTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(180))
+                guard let self else { return }
+                self.recountInvitations()
+            }
+        }
+    }
+
+    private func recountInvitations() {
+        Task {
+            guard let count = try? await store.unansweredInvitationCount().fetch(), count != unansweredCount else { return }
+            unansweredCount = count
         }
     }
 
@@ -249,6 +331,22 @@ final class CalendarModel {
         return occurrences.first { selection.hasPrefix($0.id + "@") }
     }
 
+    /// Y, M, N.
+    private static let answers: [UInt16: AttendeeResponse] = [16: .accepted, 46: .tentative, 45: .declined]
+
+    /// ⌘Z in the mail takes back an answer to an invitation while its banner is there.
+    func handleUndoKey(_ event: NSEvent) -> Bool {
+        guard let window = event.window, window.isKeyWindow else { return false }
+        return handleUndoKey(event, in: window)
+    }
+
+    func handleUndoKey(_ event: NSEvent, in window: NSWindow) -> Bool {
+        guard event.keyCode == 6, event.modifierFlags.intersection([.command, .control, .option, .shift]) == .command, !event.isARepeat,
+              window.isMailWindow, window.attachedSheet == nil, !(window.firstResponder is NSText), editor.toast?.canUndo == true else { return false }
+        Task { await editor.undo() }
+        return true
+    }
+
     /// A key press while the calendar is on the screen. true means it has been handled.
     func handleKey(_ event: NSEvent) -> Bool {
         guard let window = event.window, window.isKeyWindow else { return false }
@@ -265,6 +363,12 @@ final class CalendarModel {
             // Nothing else may happen under the mouse.
             if event.keyCode == 53 { _ = editor.cancelDrag() }
             return modifiers.isEmpty
+        }
+        // On the card of an invitation the keys answer it; M is the month again when the card is closed.
+        if modifiers.isEmpty, !event.isARepeat, let response = Self.answers[event.keyCode], let selectedOccurrence,
+           role(of: selectedOccurrence)?.isInvited == true {
+            Task { await editor.respond(to: selectedOccurrence, response) }
+            return true
         }
         switch (event.keyCode, modifiers) {
         case (17, []): showToday()                // T
@@ -286,5 +390,21 @@ final class CalendarModel {
         default: return false
         }
         return true
+    }
+}
+
+/// What the owner of the account is to an event, apart from what its calendar allows.
+struct EventRole: Equatable {
+    /// Everything about the event can be changed. Otherwise nothing but the owner's answer.
+    var isOrganizedHere: Bool
+    /// Someone else's event that the owner can answer. In a colleague's shared calendar it is the colleague who is invited.
+    var isInvited: Bool
+
+    init(_ details: EventDetails) {
+        let calendar = details.calendar
+        isOrganizedHere = details.isOrganizedHere
+        isInvited = !details.isOrganizedHere && calendar.canEdit && details.attendees.contains {
+            $0.isSelf && (calendar.isPrimary || $0.email.lowercased() == calendar.accountEmail.lowercased())
+        }
     }
 }

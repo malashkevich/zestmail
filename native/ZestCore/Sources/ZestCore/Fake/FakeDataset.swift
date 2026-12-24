@@ -168,10 +168,20 @@ private struct SampleBuilder {
             locations.swapAt(index, rng.int(0..<(index + 1)))
         }
         for location in locations { addRegular(in: location) }
+        addInvitation()
 
         return FakeDataset(owner: me,
                            userMailboxes: ["Work", "Work/Projects", "Personal", "Receipts"],
                            messages: messages)
+    }
+
+    /// About the event that `FakeCalendarBackend.demo` has. Outside the sequence of dates, so that the others stay.
+    mutating func addInvitation() {
+        let event = FakeCalendarBackend.demoInvitation(to: me, now: now, zone: .current)
+        messages.append(FakeMessage(
+            key: messages.count + 1, from: event.organizer ?? me, to: [me], subject: "Invitation: \(event.title)",
+            text: "Hi Alex,\n\nLet’s agree on the new price list before it goes to the customers.\n\nMaya",
+            attachments: [.invitation(to: event)], date: now.addingTimeInterval(-26 * 3600)))
     }
 
     mutating func addRegular(in location: FakeLocation) {

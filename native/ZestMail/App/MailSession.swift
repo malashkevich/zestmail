@@ -90,7 +90,7 @@ final class MailSession: Identifiable {
 
     /// - Parameter isSignedOut: there are no credentials, the engine works with `SignedOutBackend`.
     init(account: Account, name: MailboxName, store: Store, engine: SyncEngine, settings: MailboxSettings, isSignedOut: Bool = false,
-         notifications: any NotificationCenterClient, hubspot: HubspotService? = nil) {
+         notifications: any NotificationCenterClient, hubspot: HubspotService? = nil, calendar: CalendarLink? = nil) {
         let email = account.email, accountID = account.id
         self.email = email
         self.name = name
@@ -103,8 +103,8 @@ final class MailSession: Identifiable {
         capabilities = engine.capabilities
         sidebar = SidebarModel(store: store, account: accountID)
         messageList = MessageListModel(store: store, engine: engine, account: accountID, owner: email, settings: settings)
-        reader = ReaderModel(store: store, engine: engine, settings: settings)
-        conversation = ConversationModel(store: store, engine: engine, settings: settings)
+        reader = ReaderModel(store: store, engine: engine, settings: settings, calendar: calendar)
+        conversation = ConversationModel(store: store, engine: engine, settings: settings, calendar: calendar)
         directory = PeopleDirectory(store: store, account: accountID, owner: email)
         search = SearchModel(store: store, engine: engine, account: accountID, directory: directory)
         composers = ComposeWindows(store: store, engine: engine, directory: directory, from: name)
@@ -356,6 +356,14 @@ final class MailSession: Identifiable {
     func isOwn(_ address: EmailAddress?) -> Bool {
         guard let key = address?.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
         return key == email.lowercased() || messageList.inbox.aliases.contains(key)
+    }
+
+    /// Answers the invitation of the open message.
+    /// - Returns: false if there is nothing to answer.
+    private func answerInvitation(_ response: AttendeeResponse) -> Bool {
+        guard reader.invitation.state(isOwn: { isOwn($0) }) == .canAnswer else { return false }
+        reader.invitation.respond(response)
+        return true
     }
 
     func openLocalDraft(_ id: DraftID) {
@@ -671,6 +679,9 @@ final class MailSession: Identifiable {
         case (15, []) where !event.isARepeat: reply(.reply)            // R
         case (0, []) where !event.isARepeat: reply(.replyAll)          // A
         case (3, []) where !event.isARepeat: reply(.forward)           // F
+        case (16, []) where !event.isARepeat: return answerInvitation(.accepted)    // Y
+        case (46, []) where !event.isARepeat: return answerInvitation(.tentative)   // M
+        case (45, []) where !event.isARepeat: return answerInvitation(.declined)    // N
         case (4, .shift) where !event.isARepeat && hubspot?.isOffered == true: hubspot?.toggle()  // ⇧H
         case (20, .shift) where !event.isARepeat,                      // #
              (51, []) where !event.isARepeat,                          // ⌫

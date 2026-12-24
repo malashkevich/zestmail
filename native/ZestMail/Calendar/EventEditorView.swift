@@ -25,7 +25,14 @@ struct EventEditorView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.Space.m) {
                     times
-                    row("Repeat") { repeatPicker }
+                    row("Repeat") {
+                        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                            repeatPicker
+                            if let day = form.newSeriesDay {
+                                note("With “This and Following Events”, the new series goes by \(day.formatted(.dateTime.weekday(.wide).day().month(.wide))), the day this event was moved from.")
+                            }
+                        }
+                    }
                     row("Calendar") { calendarPicker }
                     Hairline()
                     row("Location") { field("Location", "Room or address", text: $form.location) }
@@ -106,7 +113,7 @@ struct EventEditorView: View {
                 ForEach(calendar.editor.editableGroups, id: \.account) { group in
                     Section(group.email) {
                         ForEach(group.calendars) { item in
-                            Label { Text(name(item)) } icon: { Image(nsImage: Self.dot(CalendarModel.color(of: item))) }
+                            Label { Text(EventText.name(item)) } icon: { Image(nsImage: Self.dot(CalendarModel.color(of: item))) }
                                 .labelStyle(.titleAndIcon)
                                 .tag(item.id)
                         }
@@ -115,12 +122,7 @@ struct EventEditorView: View {
             }
             .labelsHidden()
             .fixedSize()
-            if let transferNote {
-                Text(transferNote)
-                    .font(Theme.Font.small)
-                    .foregroundStyle(Theme.Palette.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            if let transferNote { note(transferNote) }
         }
     }
 
@@ -136,7 +138,12 @@ struct EventEditorView: View {
         return notes.isEmpty ? nil : notes.joined(separator: " ")
     }
 
-    private func name(_ item: CalendarInfo) -> String { item.isPrimary && item.name == item.accountEmail ? "My calendar" : item.name }
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.Font.small)
+            .foregroundStyle(Theme.Palette.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
 
     /// A menu shows only images, and in their own colours only if they are not templates.
     private static func dot(_ color: Color) -> NSImage {

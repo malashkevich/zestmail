@@ -157,6 +157,7 @@ struct InvitationTests {
         await refusing.engine.refresh()
         #expect(try await refusing.answers() == [.needsAction])
         #expect(refusing.engine.status.lastWriteFailure?.edits == [undo.id])
+        #expect(refusing.engine.status.lastWriteFailure?.kind == .respond)
     }
 
     @Test func theDemoInvitationCanBeAnswered() async throws {
@@ -166,6 +167,13 @@ struct InvitationTests {
         try await app.engine.respond(to: try #require(try await pricing()), .accepted)
         await app.engine.refresh()
         #expect(try await pricing()?.myResponse == .accepted && app.engine.status.lastWriteFailure == nil)
+    }
+
+    @Test func theDemoMailboxHasALetterAboutTheDemoInvitation() throws {
+        let data = FakeDataset.sample(), attachment = try #require(data.messages.flatMap(\.attachments).first { $0.filename == "invite.ics" })
+        let sent = try #require(ICalendar(parsing: String(decoding: attachment.data, as: UTF8.self)))
+        #expect(sent.method == .request && sent.events.count == 1 && sent.events[0].iCalUID == "pricing@calendar.example")
+        #expect(sent.events[0].title == "Pricing sync" && sent.events[0].attendees.map(\.response) == [.needsAction, .accepted])
     }
 
     // MARK: - From a message

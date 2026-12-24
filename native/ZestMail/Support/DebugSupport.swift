@@ -1638,6 +1638,9 @@ enum DebugSupport {
         await calendarTransfers(model: model, calendar: calendar)
         await calendarDragging(calendar: calendar)
         await calendarMouse(calendar: calendar)
+        await calendarInvitations(model: model, calendar: calendar)
+        model.section = .calendar
+        calendar.showToday()
         // ⌘N: an event here, a message in the mail.
         if let window = mainWindow, let commandN = key(45, "n", .command, in: window) {
             let taken = calendar.handleKey(commandN, in: window)
@@ -1701,6 +1704,7 @@ enum DebugSupport {
         let asksGuests = await wait(seconds: 3) { window.attachedSheet?.attachedSheet != nil }
         await settle()
         snapshotWindows(named: "calendar-guests-question")
+        await snapshotDark(named: "calendar-guests-question-dark")
         let sent = await press("Send")
         await saving.value
         let created = await wait(seconds: 3) { found("Debug planning").count == 1 }
@@ -1768,6 +1772,7 @@ enum DebugSupport {
         _ = await wait(seconds: 3) { window.attachedSheet != nil }
         await settle()
         snapshotWindows(named: "calendar-scope-question")
+        await snapshotDark(named: "calendar-scope-question-dark")
         let pressed = await press("This Event")
         await deleting.value
         let fewer = await wait(seconds: 3) { found("Team standup").count == count - 1 }
@@ -1859,6 +1864,266 @@ enum DebugSupport {
         for account in calendar.statuses.keys { calendar.dismissWriteFailure(of: account) }
         check("calendar: the report can be dismissed", await wait(seconds: 3) { calendar.statuses.values.allSatisfy { $0.lastWriteFailure == nil } })
         editor.ask = realAsk
+    }
+
+    /// Invitations: the card in the mail in every state, the answers from there and from the calendar.
+    private static func calendarInvitations(model: AppModel, calendar: CalendarModel) async {
+        let editor = calendar.editor, realAsk = editor.ask
+        defer { editor.ask = realAsk }
+        guard let window = mainWindow, let session = model.session, let connector = model.environment.fakeConnector,
+              let own = calendar.calendars.first(where: \.isPrimary) else { return check("invitations: demo", false) }
+        let mail = connector.backend, backend = connector.mailboxes[0].calendar, list = session.messageList
+        let place = RemoteCalendarID(own.name), me = connector.mailboxes[0].email
+        let maya = EmailAddress(name: "Maya Chen", email: "maya@northwind.example"), jonas = EmailAddress(name: "Jonas Weber", email: "jonas@northwind.example")
+        // Next week: the invitations of this one may be over.
+        let base = calendar.calendar.date(byAdding: .day, value: 8, to: calendar.calendar.startOfDay(for: Date())) ?? Date()
+        func time(_ hour: Int, _ minutes: Int = 60) -> EventTime {
+            let start = calendar.calendar.date(bySettingHour: hour, minute: 0, second: 0, of: base) ?? base
+            return .timed(start: start, end: start.addingTimeInterval(Double(minutes) * 60), timeZone: calendar.zone.identifier)
+        }
+        func event(_ id: String, _ title: String, _ hour: Int, sequence: Int = 0) -> RemoteEvent {
+            RemoteEvent(id: .init(id), title: title, location: "Room Porto", time: time(hour), organizer: maya,
+                        attendees: [EventAttendee(email: me, isSelf: true), EventAttendee(email: maya.email, name: maya.name, response: .accepted, isOrganizer: true),
+                                    EventAttendee(email: jonas.email, name: jonas.name)], sequence: sequence)
+        }
+        func deliver(_ subject: String, _ event: RemoteEvent, _ method: ICalendar.Method = .request, from: EmailAddress? = nil, after parent: RemoteMessageID? = nil) async -> RemoteMessageID? {
+            try? await mail.deliver(from: from ?? maya, subject: subject, text: "Hi Alex,\n\nThe details are in the invitation.\n\n\((from ?? maya).displayName)",
+                                    attachments: [.invitation(to: event, method: method)], replyingTo: parent)
+        }
+        func open(_ subject: String) async -> InvitationModel? {
+            guard await wait(seconds: 20, { list.rows.contains { $0.subject == subject } }), let row = list.rows.first(where: { $0.subject == subject }) else { return nil }
+            session.selectedMessageID = row.id
+            guard await wait(seconds: 10, { session.reader.invitation.invitation != nil }) else { return nil }
+            return session.reader.invitation
+        }
+        func state(_ invitation: InvitationModel?) -> InvitationModel.State? { invitation?.state(isOwn: { session.isOwn($0) }) }
+        func settle() async { try? await Task.sleep(for: .milliseconds(500)) }
+        func both(_ name: String) async {
+            await settle()
+            snapshotWindows(named: "invitation-\(name)-light")
+            await snapshotDark(named: "invitation-\(name)-dark")
+        }
+        func found(_ title: String) -> [EventOccurrence] { calendar.occurrences.filter { $0.title == title } }
+
+        NSApp.appearance = NSAppearance(named: .aqua)
+        model.section = .mail
+        for account in calendar.statuses.keys { calendar.dismissWriteFailure(of: account) }
+
+        // The card has room for one row of buttons without the panel, and not beside it.
+        let hasPanel = session.hubspot?.isPanelShown == true
+        if hasPanel { session.hubspot?.toggle() }
+
+        // In the calendar already.
+        let before = calendar.unansweredCount
+        await backend.put(event("debug-budget", "Debug budget", 10), in: place)
+        calendar.refresh()
+        check("invitations: a new one is counted", await wait(seconds: 5) { calendar.unansweredCount == before + 1 }, "\(before) → \(calendar.unansweredCount)")
+        _ = await deliver("Invitation: Debug budget", event("debug-budget", "Debug budget", 10))
+        let lookups = await backend.lookups
+        guard let budget = await open("Invitation: Debug budget") else { return check("invitations: the message shows its invitation", false) }
+        _ = await wait(seconds: 3) { budget.invitation?.standing == .current }
+        check("invitations: the message shows its invitation", budget.invitation?.standing == .current && budget.invitation?.myResponse == .needsAction && state(budget) == .canAnswer,
+              "\(String(describing: budget.invitation?.standing)) \(String(describing: state(budget)))")
+        check("invitations: the row in the list is marked", await wait(seconds: 3) { list.rows.first { $0.subject == "Invitation: Debug budget" }?.hasInvitation == true }
+              && list.rows.first { !$0.hasAttachments }?.hasInvitation == false)
+        check("invitations: an event that is here is not asked for", await backend.lookups == lookups)
+        await both("current")
+
+        // Y, the count, ⌘Z.
+        let yes = key(16, "y", in: window).map { session.handleKey($0, in: window) } ?? false
+        let accepted = await wait(seconds: 3) { budget.invitation?.occurrence?.myResponse == .accepted && budget.invitation?.myResponse == .accepted }
+        check("invitations: Y in the mail accepts", yes && accepted && editor.toast?.text == "Invitation accepted")
+        check("invitations: an answer lowers the count", await wait(seconds: 3) { calendar.unansweredCount == before }, "\(calendar.unansweredCount)")
+        let answered = await waitFor(seconds: 5) { await backend.events(in: place).first { $0.id.rawValue == "debug-budget" }?.myResponse == .accepted }
+        check("invitations: the answer reaches the server", answered)
+        await both("accepted")
+        let undone = key(6, "z", .command, in: window).map { calendar.handleUndoKey($0, in: window) } ?? false
+        check("invitations: ⌘Z in the mail takes the answer back", await wait(seconds: 3) { budget.invitation?.myResponse == .needsAction && calendar.unansweredCount == before + 1 } && undone)
+        for (code, letter, response) in [(UInt16(46), "m", AttendeeResponse.tentative), (45, "n", .declined)] {
+            let taken = key(code, letter, in: window).map { session.handleKey($0, in: window) } ?? false
+            check("invitations: \(letter.uppercased()) in the mail", await wait(seconds: 3) { budget.invitation?.myResponse == response } && taken)
+        }
+        budget.respond(.needsAction)
+        _ = await wait(seconds: 3) { budget.invitation?.myResponse == .needsAction }
+
+        // Refused by the server while the mail is on the screen.
+        _ = await waitFor(seconds: 5) { await backend.events(in: place).first { $0.id.rawValue == "debug-budget" }?.myResponse == .needsAction }
+        await backend.failWrites(with: BackendError.server(status: 403, message: "No."))
+        budget.respond(.accepted)
+        let told = await wait(seconds: 5) { session.notice?.contains("send your answer") == true && budget.invitation?.myResponse == .needsAction }
+        check("invitations: a refused answer is reported in the mail", told, session.notice ?? "-")
+        await settle()
+        snapshotWindows(named: "invitation-refused")
+        await backend.failWrites(with: nil)
+        for account in calendar.statuses.keys { calendar.dismissWriteFailure(of: account) }
+
+        // The way to the calendar.
+        calendar.mode = .week
+        budget.showInCalendar()
+        let shown = await wait(seconds: 6) { model.section == .calendar && calendar.selectedOccurrence?.title == "Debug budget" }
+        check("invitations: Show in Calendar opens the day and the card", shown && calendar.days.contains(calendar.calendar.startOfDay(for: base)))
+        await both("card")
+
+        // The keys of the card. Without a card M is the month.
+        let maybe = key(46, "m", in: window).map { calendar.handleKey($0, in: window) } ?? false
+        check("invitations: M on the card answers maybe", await wait(seconds: 3) { found("Debug budget").first?.myResponse == .tentative } && maybe && calendar.mode == .week)
+        check("invitations: the card stays open after an answer", calendar.selectedOccurrence != nil)
+        await settle()
+        snapshotWindows(named: "invitation-card-maybe")
+        _ = key(45, "n", in: window).map { calendar.handleKey($0, in: window) }
+        check("invitations: N on the card declines", await wait(seconds: 3) { found("Debug budget").first?.myResponse == .declined })
+        calendar.selection = nil
+        _ = key(46, "m", in: window).map { calendar.handleKey($0, in: window) }
+        check("invitations: M without a card is the month", calendar.mode == .month)
+        calendar.mode = .week
+
+        // A series: the whole of it from the mail, one of it from the calendar.
+        var daily = event("debug-daily", "Debug daily", 15)
+        daily.recurrence = ["RRULE:FREQ=DAILY;COUNT=3"]
+        await backend.put(daily, in: place)
+        calendar.refresh()
+        calendar.show(base, mode: .month)
+        _ = await wait(seconds: 5) { found("Debug daily").count == 3 }
+        func answers() -> [AttendeeResponse?] { found("Debug daily").sorted { $0.start < $1.start }.map(\.myResponse) }
+        _ = await deliver("Invitation: Debug daily", daily)
+        model.section = .mail
+        let series = await open("Invitation: Debug daily")
+        _ = await wait(seconds: 3) { state(series) == .canAnswer }
+        await both("series")
+        series?.respond(.accepted)
+        check("invitations: a series is answered whole from the mail", await wait(seconds: 3) { answers() == [.accepted, .accepted, .accepted] }, "\(answers().count)")
+        var asked: [Question] = []
+        editor.ask = { asked.append($0); return 0 }
+        if let second = found("Debug daily").sorted(by: { $0.start < $1.start }).dropFirst().first {
+            await editor.respond(to: second, .declined)
+            check("invitations: one occurrence is answered on its own", await wait(seconds: 3) { answers() == [.accepted, .declined, .accepted] } && asked.count == 1)
+            await editor.undo()
+            check("invitations: undo of one occurrence", await wait(seconds: 3) { answers() == [.accepted, .accepted, .accepted] })
+            editor.ask = { if case let .scope(_, _, scopes) = $0 { scopes.firstIndex(of: .all) } else { nil } }
+            if let second = found("Debug daily").sorted(by: { $0.start < $1.start }).dropFirst().first { await editor.respond(to: second, .tentative) }
+            check("invitations: all occurrences from the calendar", await wait(seconds: 3) { answers() == [.tentative, .tentative, .tentative] })
+            // The real question, in both themes.
+            editor.ask = realAsk
+            model.section = .calendar
+            await settle()
+            if let second = found("Debug daily").first {
+                let asking = Task { await editor.respond(to: second, .declined) }
+                _ = await wait(seconds: 3) { window.attachedSheet != nil }
+                await both("question")
+                if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
+                await asking.value
+                await settle()
+                check("invitations: a cancelled question changes nothing", answers() == [.tentative, .tentative, .tentative])
+            }
+            model.section = .mail
+        } else { check("invitations: one occurrence is answered on its own", false, "no event") }
+
+        // Not here yet: on the server only, asked for once.
+        await backend.put(event("debug-late", "Debug late", 12), in: place)
+        let asksBefore = await backend.lookups
+        _ = await deliver("Invitation: Debug late", event("debug-late", "Debug late", 12))
+        let late = await open("Invitation: Debug late")
+        check("invitations: an event that is not here is looked up", state(late) == .lookingUp || state(late) == .canAnswer, "\(String(describing: state(late)))")
+        snapshotWindows(named: "invitation-looking")
+        let arrived = await wait(seconds: 5) { state(late) == .canAnswer }
+        check("invitations: the event is fetched with one request", arrived && late?.lookup == .notNeeded, "\(await backend.lookups - asksBefore) requests")
+
+        // In no calendar at all; and in an account without calendars.
+        _ = await deliver("Invitation: Debug nowhere", event("debug-nowhere", "Debug nowhere", 13))
+        let nowhere = await open("Invitation: Debug nowhere")
+        let missing = await wait(seconds: 5) { state(nowhere) == .notInCalendar }
+        let asks = await backend.lookups
+        try? await Task.sleep(for: .seconds(2))
+        let asksLater = await backend.lookups
+        check("invitations: a missing event is said to be missing, and asked for once", missing && nowhere?.lookup == .missing && nowhere?.invitation?.occurrence == nil && asksLater == asks)
+        await both("missing")
+        let keyless = key(16, "y", in: window).map { session.handleKey($0, in: window) } ?? true
+        check("invitations: Y does nothing without an answer to give", !keyless)
+        if let id = session.selectedMessageID {
+            let plain = InvitationModel(store: calendar.store, link: nil)
+            plain.show(id)
+            check("invitations: an account without calendars", state(plain) == .noCalendar && plain.lookup == .notNeeded)
+            plain.cancel()
+        }
+
+        // An update of the event in the same conversation: each message has its own card.
+        await backend.put(event("debug-moved", "Debug moved", 17, sequence: 2), in: place)
+        calendar.refresh()
+        let first = await deliver("Invitation: Debug moved", event("debug-moved", "Debug moved", 16))
+        _ = await wait(seconds: 20) { list.rows.contains { $0.subject == "Invitation: Debug moved" } }
+        _ = await deliver("Updated invitation: Debug moved", event("debug-moved", "Debug moved", 17, sequence: 2), after: first)
+        let updated = await open("Updated invitation: Debug moved")
+        _ = await wait(seconds: 5) { state(updated) == .canAnswer && session.conversation.earlier.count == 1 }
+        let old = session.conversation.earlier.first.flatMap { session.conversation.reader(for: $0.id)?.invitation }
+        let isOutdated = await wait(seconds: 5) { state(old) == .outdated }
+        check("invitations: an outdated one offers no answer, the newer one does", isOutdated && state(updated) == .canAnswer, "\(String(describing: state(old)))")
+        await both("updated")
+        if let earlier = session.conversation.earlier.first?.id {
+            session.selectedMessageID = earlier
+            _ = await wait(seconds: 5) { state(session.reader.invitation) == .outdated }
+            let keyless = key(16, "y", in: window).map { session.handleKey($0, in: window) } ?? true
+            check("invitations: Y does nothing on an outdated one", state(session.reader.invitation) == .outdated && !keyless)
+            await both("outdated")
+        }
+
+        // An invitation can leave the calendar; the question is about the organizer then.
+        if let budget = found("Debug budget").first {
+            var isAboutOrganizer = false
+            editor.ask = { if case .organizer = $0 { isAboutOrganizer = true }; return 1 }
+            await editor.delete(budget)
+            let isGone = await wait(seconds: 3) { found("Debug budget").isEmpty }
+            await editor.undo()
+            check("invitations: an invitation can be deleted and returned", await wait(seconds: 3) { found("Debug budget").count == 1 } && isGone && isAboutOrganizer)
+        } else { check("invitations: an invitation can be deleted and returned", false, "no event") }
+
+        // Cancelled.
+        await backend.put(event("debug-gone", "Debug gone", 9), in: place)
+        calendar.refresh()
+        let gone = event("debug-gone", "Debug gone", 9, sequence: 1)
+        // A refresh during a synchronization joins it, and would not see the removal.
+        _ = await wait(seconds: 5) { found("Debug gone").count == 1 && !calendar.isSyncing }
+        await backend.remove(.init("debug-gone"), from: place)
+        calendar.refresh()
+        _ = await deliver("Cancelled: Debug gone", gone, .cancel)
+        let cancelled = await open("Cancelled: Debug gone")
+        check("invitations: a cancelled one offers no answer", await wait(seconds: 3) { state(cancelled) == .cancelled && cancelled?.invitation?.occurrence == nil } && cancelled?.lookup == .notNeeded)
+        await both("cancelled")
+
+        if hasPanel { session.hubspot?.toggle() }
+
+        // Guests of the owner's own event.
+        let alex = EmailAddress(name: "Alex Morgan", email: me)
+        var review = event("debug-own", "Debug own", 11)
+        review.organizer = alex
+        review.attendees = [EventAttendee(email: me, response: .accepted, isSelf: true, isOrganizer: true), EventAttendee(email: jonas.email, name: jonas.name)]
+        await backend.put(review, in: place)
+        calendar.refresh()
+        var reply = review
+        reply.attendees = [EventAttendee(email: jonas.email, name: jonas.name, response: .declined, comment: "On holiday that week.")]
+        _ = await deliver("Declined: Debug own", reply, .reply, from: jonas)
+        let declined = await open("Declined: Debug own")
+        _ = await wait(seconds: 3) { declined?.invitation?.occurrence != nil }
+        check("invitations: a guest's answer is shown", state(declined) == .answered && declined?.invitation?.answers.first?.response == .declined)
+        await both("reply")
+        reply.time = time(14)
+        reply.attendees[0].response = .tentative
+        reply.attendees[0].comment = nil
+        _ = await deliver("New time proposed: Debug own", reply, .counter, from: jonas)
+        let proposal = await open("New time proposed: Debug own")
+        _ = await wait(seconds: 3) { proposal?.invitation?.occurrence != nil }
+        check("invitations: a proposed time is shown", state(proposal) == .proposedTime)
+        await both("counter")
+        _ = await deliver("Invitation: Debug own", review)
+        let mine = await open("Invitation: Debug own")
+        check("invitations: the owner's own event offers no answer", state(mine) == .organizer)
+        await both("organizer")
+
+        // The message of the demo, below the ones delivered here.
+        if let row = list.rows.first(where: { $0.subject == "Invitation: Pricing sync" }) {
+            session.selectedMessageID = row.id
+            check("invitations: the demo mailbox has one", await wait(seconds: 5) { session.reader.invitation.invitation?.occurrence?.title == "Pricing sync" })
+        } else { check("invitations: the demo mailbox has one", false) }
+        session.selectedMessageID = nil
     }
 
     /// The items of the real menu bar: what they are called, whether they are enabled, and what their keys do. The menu
@@ -1958,19 +2223,23 @@ enum DebugSupport {
             check("calendar: undo returns the series", await wait(seconds: 3) { found("Team standup").count == count && found("Team standup").allSatisfy { $0.calendar == own.id } })
         } else { check("calendar: a series moves whole and without a question", false, "no series") }
 
-        // Someone else's event: refused before anything is saved, the changed title included.
+        // Someone else's event: there is nothing to edit, and it does not follow the mouse.
         if let pricing = found("Pricing sync").first {
+            let kept = await backend.events(in: RemoteCalendarID(own.name)).first { $0.id.rawValue == "pricing" }
             await editor.edit(pricing)
-            editor.form?.title = "Debug pricing"
-            editor.form?.calendar = team.id
-            await editor.save()
-            let reason = editor.form?.problem ?? ""
+            let refusesEdit = editor.form == nil && editor.notice == CalendarEditor.notOrganizer
+            editor.move(pricing, days: 1)
+            let refusesDrag = editor.drag == nil
+            await editor.drop()
             try? await Task.sleep(for: .milliseconds(500))
-            snapshotWindows(named: "calendar-editor-not-organizer")
-            check("calendar: someone else's event stays, unchanged", reason.contains("organizer") && found("Pricing sync").first?.calendar == own.id && found("Debug pricing").isEmpty, reason)
-            editor.cancelForm()
-            await closed()
-        } else { check("calendar: someone else's event stays, unchanged", false, "no event") }
+            snapshotWindows(named: "calendar-not-organizer")
+            check("calendar: someone else's event opens read-only", refusesEdit && refusesDrag && found("Pricing sync").first == pricing,
+                  "edit refused=\(refusesEdit) drag refused=\(refusesDrag)")
+            check("calendar: nothing is sent about someone else's event", await backend.events(in: RemoteCalendarID(own.name)).first { $0.id.rawValue == "pricing" } == kept)
+            check("calendar: what the owner is to an event", calendar.knownRole(of: pricing)?.isInvited == true
+                  && found("Dentist").first.flatMap(calendar.knownRole)?.isOrganizedHere == true
+                  && found("1:1 with Jonas").first.map { calendar.knownRole(of: $0)?.isInvited == false } ?? true)
+        } else { check("calendar: someone else's event opens read-only", false, "no event") }
 
         // Two edits, the second refused.
         if let lunch = found("Lunch with Sam").first, let focus = found("Focus: quarterly plan").first {
@@ -2009,6 +2278,28 @@ enum DebugSupport {
                   details?.isException == true && results == [[.following, .all], [.following], [.following, .all], [.this, .following, .all]], "\(results)")
         } else { check("calendar: All Events is offered where the series can take the rule", false, "no standups") }
         await closed()
+
+        // Friday's place is empty; Tuesday's standup goes to Saturday, and a new rule would count from Tuesday.
+        if let tuesday = standups.first(where: { weekday($0) == 3 }) {
+            editor.ask = { _ in 0 }
+            editor.move(tuesday, days: 4)
+            await editor.drop()
+            _ = await wait(seconds: 3) { found("Team standup").contains { weekday($0) == 7 } }
+            if let moved = found("Team standup").first(where: { weekday($0) == 7 }) {
+                await editor.edit(moved)
+                let before = editor.form?.newSeriesDay
+                editor.form?.repeats = .weekly
+                check("calendar: the editor says which day a new series goes by",
+                      before == nil && editor.form?.newSeriesDay == calendar.calendar.startOfDay(for: tuesday.start), "\(editor.form?.newSeriesDay.map { "\($0)" } ?? "-")")
+                try? await Task.sleep(for: .milliseconds(500))
+                snapshotWindows(named: "calendar-editor-new-series")
+                editor.cancelForm()
+                await closed()
+            } else { check("calendar: the editor says which day a new series goes by", false, "not moved") }
+            await editor.undo()
+            _ = await wait(seconds: 3) { !found("Team standup").contains { weekday($0) == 7 } }
+            editor.ask = { asked.append($0); return 0 }
+        }
 
         // An invitation to one occurrence of a series that is somewhere else.
         let day = calendar.days[5]
@@ -2063,6 +2354,7 @@ enum DebugSupport {
             mouse.update(.bar(bar), from: strip(2), to: place(4, 12.1))
             await settle()
             snapshotWindows(named: "calendar-bar-to-hours")
+            await snapshotDark(named: "calendar-bar-to-hours-dark")
             let preview = editor.preview
             check("calendar: a bar over the hours shows an hour", preview?.isAllDay == false && preview?.start == at(12, 4) && preview?.end == at(13, 4))
             _ = editor.cancelDrag()
@@ -2184,13 +2476,13 @@ enum DebugSupport {
             window.sendEvent(event)
             try? await Task.sleep(for: .milliseconds(40))
         }
-        func drag(_ from: NSPoint, _ to: NSPoint, midway: () -> Void = {}) async {
+        func drag(_ from: NSPoint, _ to: NSPoint, midway: () async -> Void = {}) async {
             await send(.leftMouseDown, from)
             for step in 1...8 {
                 let share = CGFloat(step) / 8
                 await send(.leftMouseDragged, NSPoint(x: from.x + (to.x - from.x) * share, y: from.y + (to.y - from.y) * share))
             }
-            midway()
+            await midway()
             await send(.leftMouseUp, to)
             try? await Task.sleep(for: .milliseconds(700))
         }
@@ -2274,7 +2566,10 @@ enum DebugSupport {
             NSPoint(x: left + cell.width * (CGFloat(index % 7) + 0.5), y: content.frame.height - top - cell.height * CGFloat(index / 7) - depth)
         }
         let line = calendar.occurrences(on: calendar.days[index]).firstIndex { $0.title == "Mouse event" } ?? 0
-        await drag(place(index, 28 + 10 + 19 * CGFloat(line)), place(index - 7, 60)) { snapshotWindows(named: "calendar-month-drag") }
+        await drag(place(index, 28 + 10 + 19 * CGFloat(line)), place(index - 7, 60)) {
+            snapshotWindows(named: "calendar-month-drag")
+            await snapshotDark(named: "calendar-month-drag-dark")
+        }
         let week = calendar.calendar.date(byAdding: .day, value: -7, to: start)
         check("calendar: a drag in the month keeps the hour", event()?.start == week, "\(event().map { "\($0.start)" } ?? "-")")
         for count in 1...2 { await send(.leftMouseDown, place(index, cell.height - 8), count); await send(.leftMouseUp, place(index, cell.height - 8), count) }
@@ -2370,6 +2665,15 @@ enum DebugSupport {
             try? rep.representation(using: .png, properties: [:])?.write(to: url)
             log("snapshot \(url.path)")
         }
+    }
+
+    /// The same moment in the dark theme, then back to the light one.
+    private static func snapshotDark(named name: String) async {
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        try? await Task.sleep(for: .milliseconds(500))
+        snapshotWindows(named: name)
+        NSApp.appearance = NSAppearance(named: .aqua)
+        try? await Task.sleep(for: .milliseconds(200))
     }
 
     /// `-debug-keychain-selftest`: write, read and delete a password in Keychain (like TokenStore).

@@ -55,13 +55,7 @@ struct CalendarView: View {
     private var failureNotices: [Notice] {
         model.sessions.compactMap { session in
             guard let failure = calendar.statuses[session.accountID]?.lastWriteFailure else { return nil }
-            let event = failure.eventTitle.isEmpty ? "the event" : "“\(failure.eventTitle)”"
-            let verb = switch failure.kind {
-            case .delete: "delete"
-            case .move: "move"
-            case .create, .update, .undo: "save"
-            }
-            return Notice(id: failure.id.uuidString, text: "Couldn’t \(verb) \(event): \(failure.message)",
+            return Notice(id: failure.id.uuidString, text: EventText.failure(failure),
                           action: ("Dismiss", { calendar.dismissWriteFailure(of: session.accountID) }))
         }
     }
@@ -210,6 +204,37 @@ enum EventText {
 
     static func time(_ date: Date) -> String { date.formatted(.dateTime.hour().minute()) }
 
+    /// The day and the hours in words. The days of a longer event are shown from the first to the last.
+    static func when(_ time: EventTime, _ calendar: Calendar = .current) -> String {
+        let span = time.interval(in: calendar.timeZone)
+        let day = Date.FormatStyle.dateTime.weekday(.wide).day().month(.wide)
+        if time.isAllDay {
+            let last = calendar.date(byAdding: .day, value: -1, to: span.end) ?? span.start
+            return last > span.start ? "\(span.start.formatted(day)) – \(last.formatted(day))" : span.start.formatted(day)
+        }
+        if calendar.isDate(span.start, inSameDayAs: span.end) {
+            return "\(span.start.formatted(day)) · \(self.time(span.start)) – \(self.time(span.end))"
+        }
+        let full = Date.FormatStyle.dateTime.weekday(.abbreviated).day().month(.abbreviated).hour().minute()
+        return "\(span.start.formatted(full)) – \(span.end.formatted(full))"
+    }
+
+    static func name(_ calendar: CalendarInfo) -> String {
+        calendar.isPrimary && calendar.name == calendar.accountEmail ? "My calendar" : calendar.name
+    }
+
+    /// What the server has refused.
+    static func failure(_ failure: CalendarWriteFailure) -> String {
+        let event = failure.eventTitle.isEmpty ? "the event" : "“\(failure.eventTitle)”"
+        let what = switch failure.kind {
+        case .delete: "delete"
+        case .move: "move"
+        case .respond: "send your answer to"
+        case .create, .update, .undo: "save"
+        }
+        return "Couldn’t \(what) \(event): \(failure.message)"
+    }
+
     static func span(_ occurrence: EventOccurrence) -> String { "\(time(occurrence.start)) – \(time(occurrence.end))" }
 }
 
@@ -279,12 +304,36 @@ struct EventBlock: View {
         .onHover { isHovered = $0 }
         .popover(isPresented: isOpen, arrowEdge: .trailing) { EventCard(calendar: calendar, occurrence: occurrence) }
         .accessibilityLabel("\(EventText.title(occurrence)), \(occurrence.isAllDay ? "all day" : EventText.span(occurrence))")
-        .accessibilityActions {
-            if calendar.editor.canEdit(occurrence) {
-                Button("Edit") { Task { await calendar.editor.edit(occurrence) } }
-                Button("Delete") { Task { await calendar.editor.delete(occurrence) } }
-            }
+        .contextMenu { EventActions(calendar: calendar, occurrence: occurrence) }
+        .accessibilityActions { EventActions(calendar: calendar, occurrence: occurrence) }
+    }
+}
+
+/// What can be done with an event without opening it: the context menu, and the actions of VoiceOver.
+struct EventActions: View {
+    let calendar: CalendarModel
+    let occurrence: EventOccurrence
+
+    var body: some View {
+        let editor = calendar.editor, role = calendar.knownRole(of: occurrence)
+        if role?.isInvited == true {
+            answer("Accept", .accepted)
+            answer("Maybe", .tentative)
+            answer("Decline", .declined)
+            Divider()
         }
+        if editor.canEdit(occurrence) {
+            if role?.isOrganizedHere != false {
+                Button("Edit") { Task { await editor.edit(occurrence) } }
+            }
+            Button("Delete") { Task { await editor.delete(occurrence) } }
+        }
+    }
+
+    private func answer(_ title: String, _ response: AttendeeResponse) -> some View {
+        Toggle(title, isOn: Binding(get: { occurrence.myResponse == response }, set: { _ in
+            Task { await calendar.editor.respond(to: occurrence, response) }
+        }))
     }
 }
 

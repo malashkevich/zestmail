@@ -39,6 +39,7 @@ final class ConversationModel {
     private let store: Store
     private let engine: SyncEngine
     private let settings: MailboxSettings
+    private let calendar: CalendarLink?
     private var readers: [MessageID: ReaderModel] = [:]
     @ObservationIgnored private var threadID: ThreadID?
     @ObservationIgnored private var observation: Task<Void, Never>?
@@ -46,7 +47,8 @@ final class ConversationModel {
     /// Threads the server has been asked about: new messages come with synchronization.
     @ObservationIgnored private var complete: Set<ThreadID> = []
 
-    init(store: Store, engine: SyncEngine, settings: MailboxSettings) {
+    init(store: Store, engine: SyncEngine, settings: MailboxSettings, calendar: CalendarLink? = nil) {
+        self.calendar = calendar
         self.store = store
         self.engine = engine
         self.settings = settings
@@ -183,7 +185,7 @@ final class ConversationModel {
 
     private func load(_ id: MessageID) {
         guard readers[id] == nil else { return }
-        let reader = ReaderModel(store: store, engine: engine, settings: settings, loadDelay: .milliseconds(300))
+        let reader = ReaderModel(store: store, engine: engine, settings: settings, calendar: calendar, loadDelay: .milliseconds(300))
         reader.darkMode = darkMode
         reader.onMessageGone = { [weak self] in self?.close($0) }
         readers[id] = reader

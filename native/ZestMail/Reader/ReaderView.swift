@@ -446,6 +446,10 @@ struct MessageBody: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if let invitation = reader.invitation.invitation, let session, let state = reader.invitation.state(isOwn: { session.isOwn($0) }) {
+                InvitationCard(model: reader.invitation, invitation: invitation, state: state, hasKeys: reader === session.reader)
+                    .padding(.top, Theme.Space.m)
+            }
             if hasBlockedImages {
                 RemoteImagesBar(sender: reader.remoteImagesSender, showOnce: { reader.allowRemoteImages() },
                                 showAlways: { reader.alwaysShowsImagesFromSender = true })

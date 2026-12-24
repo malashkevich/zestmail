@@ -24,6 +24,8 @@ public struct CalendarUndo: Sendable, Equatable, Identifiable {
 /// What the user did.
 public enum CalendarEditKind: String, Sendable {
     case create, update, delete, undo, move
+    /// Answered an invitation.
+    case respond
 }
 
 /// A write and the calendar it goes to: moving an event takes two calendars.
@@ -213,7 +215,7 @@ extension Store {
                 // The same answer again would only bother the organizer.
                 .filter { !place.series.isAnswered($0) }
             guard !actions.isEmpty else { return CalendarUndo(id: UUID(), event: occurrence.event, writes: 0, inverse: [], notify: notify) }
-            return try Self.enqueue(actions.map { CalendarStep(calendar: place.calendar, action: $0) }, kind: .update, notify: notify, db)
+            return try Self.enqueue(actions.map { CalendarStep(calendar: place.calendar, action: $0) }, kind: .respond, notify: notify, db)
         }
     }
 

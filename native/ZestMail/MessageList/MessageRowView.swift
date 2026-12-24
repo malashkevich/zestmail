@@ -149,6 +149,12 @@ struct MessageRowView: View {
                 .help(matches.isExpanded ? "Hide other matches in this conversation" : "Show other matches in this conversation")
             }
             Spacer(minLength: Theme.Space.xs)
+            if row.hasInvitation {
+                Image(systemName: "calendar")
+                    .font(Theme.Font.smallIcon)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .accessibilityLabel("Has an invitation")
+            }
             if row.hasAttachments {
                 Image(systemName: "paperclip")
                     .font(Theme.Font.smallIcon)

@@ -117,11 +117,19 @@ final class EventForm: Identifiable {
     var isSeries: Bool { original?.series != nil }
     /// An invitation to one occurrence of someone's series: there is no series here to repeat in another way.
     var isLoneOccurrence: Bool { occurrence?.isRecurring == true && !isSeries }
-    /// Someone else's event for certain. In a secondary calendar the organizer is the calendar itself, under an address
-    /// only the store knows, so there it finds out.
-    var isSomeoneElses: Bool {
-        guard let original, original.calendar.isPrimary, let organizer = original.organizer else { return isLoneOccurrence }
-        return organizer.email.lowercased() != original.calendar.accountEmail.lowercased() && !original.attendees.contains { $0.isSelf && $0.isOrganizer }
+    /// A new rule makes a new series, and it starts from the day this event had in the old one, not from the day it was
+    /// moved to. nil: they are the same, or the rule has not changed.
+    var newSeriesDay: Date? {
+        guard changesRepeat, repeats != .never, isSeries, let key = original?.originalStart, let originalTime else { return nil }
+        let before = switch key {
+        case let .day(day): day
+        case let .instant(date): CalendarDay(date, in: zone)
+        }
+        let now = switch originalTime {
+        case let .allDay(start, _): start
+        case let .timed(start, _, _): CalendarDay(start, in: zone)
+        }
+        return before == now ? nil : before.start(in: zone)
     }
     var hadGuests: Bool { original.map { !Self.guests(of: $0).isEmpty } ?? false }
 
