@@ -8,6 +8,8 @@ import ZestCore
 public struct CalendarInfo: Hashable, Sendable, Identifiable {
     public var id: CalendarID
     public var account: AccountID
+    /// Names the calendar on the server. Together with `accountEmail` it outlives the database: see `CalendarReference`.
+    public var remoteID: RemoteCalendarID
     /// The address of the account, to group calendars under it.
     public var accountEmail: String
     public var name: String
@@ -16,6 +18,8 @@ public struct CalendarInfo: Hashable, Sendable, Identifiable {
     public var isPrimary: Bool
     public var canEdit: Bool
     public var isVisible: Bool
+    /// When to remind of events with `EventReminders.calendarDefault`: minutes before the start.
+    public var defaultReminders: [Int]
 }
 
 /// One event on the grid: a single event or one occurrence of a series.
@@ -25,6 +29,10 @@ public struct EventOccurrence: Hashable, Sendable, Identifiable {
     /// The row the occurrence comes from: the master for an ordinary occurrence of a series.
     public var event: EventID
     public var calendar: CalendarID
+    public var account: AccountID
+    /// The single event or the series on the server. Unlike `event`, it is the same for an occurrence before and after
+    /// it has been changed on its own.
+    public var seriesID: RemoteEventID
     public var title: String
     public var location: String?
     public var time: EventTime
@@ -38,6 +46,8 @@ public struct EventOccurrence: Hashable, Sendable, Identifiable {
     public var myResponse: AttendeeResponse?
     public var conferenceURL: String?
     public var isTransparent: Bool
+    /// When to remind of it: minutes before the start, the calendar's defaults already taken into account.
+    public var reminders: [Int]
 }
 
 /// Everything about one event, for its card.
@@ -55,6 +65,9 @@ public struct EventDetails: Hashable, Sendable, Identifiable {
     public var conferenceURL: String?
     public var webURL: String?
     public var isTransparent: Bool
+    /// The event's own setting; `calendar.defaultReminders` says what the default means. nil: not known, nothing reminds of
+    /// the event.
+    public var reminders: EventReminders?
     /// One occurrence of a series that was changed on its own.
     public var isException: Bool
     /// For an exception: the start the occurrence had in its series before it was changed.
@@ -100,7 +113,7 @@ extension Store {
             // An all-day event is stored as UTC midnights: a day of slack covers every zone.
             let slack: Int64 = 86_400_000
             let rows = try Row.fetchAll(db, sql: """
-                SELECT e.* FROM calendar_event e JOIN calendar c ON c.id = e.calendar_id
+                \(Self.occurrenceSQL)
                 WHERE c.is_visible = 1 AND (
                     (e.recurrence_json IS NOT NULL AND e.start_at < :to)
                     OR e.master_remote_id IS NOT NULL
@@ -117,27 +130,19 @@ extension Store {
             var found: [EventOccurrence] = []
             for row in rows {
                 let time = Self.time(row)
-                let status = EventStatus(rawValue: row["status"]) ?? .confirmed
+                let isCancelled = row["status"] == EventStatus.cancelled.rawValue
                 let lines = try (row["recurrence_json"] as String?).map { try DatabaseJSON.decode([String].self, from: $0) }
                 let times: [EventTime]
                 if let lines {
                     let skipped = replaced["\(row["calendar_id"] as Int64)/\(row["remote_id"] as String)"] ?? []
                     times = Recurrence.occurrences(of: time, lines: lines, overlapping: window, displayZone: zone)
                         .filter { !skipped.contains(Self.millis($0.key)) }
-                } else if status != .cancelled {
+                } else if !isCancelled {
                     times = Recurrence.occurrences(of: time, lines: [], overlapping: window, displayZone: zone)
                 } else {
                     times = []
                 }
-                for time in times {
-                    let span = time.interval(in: zone)
-                    found.append(EventOccurrence(
-                        id: "\(row["id"] as Int64):\(Self.millis(time.key))", event: row["id"], calendar: row["calendar_id"],
-                        title: row["title"], location: row["location"], time: time, start: span.start, end: span.end,
-                        isRecurring: lines != nil || (row["master_remote_id"] as String?) != nil, status: status,
-                        myResponse: (row["my_response"] as String?).flatMap(AttendeeResponse.init),
-                        conferenceURL: row["conference_url"], isTransparent: row["is_transparent"]))
-                }
+                found += try Self.occurrences(row, at: times, zone: zone)
             }
             return found.sorted { ($0.start, $0.end, $0.title, $0.id) < ($1.start, $1.end, $1.title, $1.id) }
         }
@@ -165,11 +170,11 @@ extension Store {
             let attendees = try DatabaseJSON.decode([EventAttendee].self, from: row["attendees_json"])
             let owner = CalendarOwner(account: calendarRow["account_id"], email: calendarRow["account_email"], calendar: calendarRow["remote_id"])
             return EventDetails(
-                id: id, calendar: Self.calendar(calendarRow), title: row["title"], location: row["location"], notes: row["notes"],
+                id: id, calendar: try Self.calendar(calendarRow), title: row["title"], location: row["location"], notes: row["notes"],
                 time: Self.time(row), recurrence: lines,
                 organizer: organizer, attendees: attendees,
                 conferenceURL: row["conference_url"], webURL: row["web_url"], isTransparent: row["is_transparent"],
-                isException: masterID != nil,
+                reminders: try Self.reminders(row), isException: masterID != nil,
                 originalStart: (row["original_start"] as Int64?).map { Self.key($0, isAllDay: isAllDaySeries) },
                 isOrganizedHere: owner.organized(organizer, attendees), series: series)
         }
@@ -179,10 +184,40 @@ extension Store {
         SELECT c.*, a.email AS account_email FROM calendar c JOIN account a ON a.id = c.account_id
         """
 
-    static func calendar(_ row: Row) -> CalendarInfo {
-        CalendarInfo(id: row["id"], account: row["account_id"], accountEmail: row["account_email"], name: row["name"],
+    /// The rows `occurrences(_:at:zone:)` takes.
+    static let occurrenceSQL = """
+        SELECT e.*, c.account_id, c.default_reminders_json FROM calendar_event e JOIN calendar c ON c.id = e.calendar_id
+        """
+
+    /// Occurrences of the event in `row` at the given times.
+    static func occurrences(_ row: Row, at times: [EventTime], zone: TimeZone) throws -> [EventOccurrence] {
+        guard !times.isEmpty else { return [] }
+        let master = row["master_remote_id"] as String?
+        let reminders = try reminders(row), defaults = try DatabaseJSON.decode([Int].self, from: row["default_reminders_json"])
+        return times.map { time in
+            let span = time.interval(in: zone)
+            return EventOccurrence(
+                id: occurrenceID(row["id"], time), event: row["id"], calendar: row["calendar_id"], account: row["account_id"],
+                seriesID: .init(master ?? row["remote_id"]), title: row["title"], location: row["location"], time: time,
+                start: span.start, end: span.end, isRecurring: master != nil || (row["recurrence_json"] as String?) != nil,
+                status: EventStatus(rawValue: row["status"]) ?? .confirmed,
+                myResponse: (row["my_response"] as String?).flatMap(AttendeeResponse.init),
+                conferenceURL: row["conference_url"], isTransparent: row["is_transparent"],
+                reminders: reminders?.minutes(default: defaults, isAllDay: time.isAllDay) ?? [])
+        }
+    }
+
+    static func occurrenceID(_ event: EventID, _ time: EventTime) -> EventOccurrence.ID { "\(event.rawValue):\(millis(time.key))" }
+
+    static func reminders(_ row: Row) throws -> EventReminders? {
+        try (row["reminders_json"] as String?).map { try DatabaseJSON.decode(EventReminders.self, from: $0) }
+    }
+
+    static func calendar(_ row: Row) throws -> CalendarInfo {
+        CalendarInfo(id: row["id"], account: row["account_id"], remoteID: .init(row["remote_id"] as String), accountEmail: row["account_email"], name: row["name"],
                      colorHex: (row["custom_color"] as String?) ?? row["color"], isPrimary: row["is_primary"],
-                     canEdit: row["can_edit"], isVisible: row["is_visible"])
+                     canEdit: row["can_edit"], isVisible: row["is_visible"],
+                     defaultReminders: try DatabaseJSON.decode([Int].self, from: row["default_reminders_json"]))
     }
 
     static func time(_ row: Row) -> EventTime {
@@ -238,13 +273,16 @@ extension Store {
             try refuseOrphanedWrites(db)
             for (position, calendar) in calendars.enumerated() {
                 try db.execute(sql: """
-                    INSERT INTO calendar (account_id, remote_id, name, color, is_primary, can_edit, is_visible, time_zone, position)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO calendar (account_id, remote_id, name, color, is_primary, can_edit, is_visible, time_zone, position,
+                        default_reminders_json)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT (account_id, remote_id) DO UPDATE SET
                         name = excluded.name, color = excluded.color, is_primary = excluded.is_primary,
-                        can_edit = excluded.can_edit, time_zone = excluded.time_zone, position = excluded.position
+                        can_edit = excluded.can_edit, time_zone = excluded.time_zone, position = excluded.position,
+                        default_reminders_json = excluded.default_reminders_json
                     """, arguments: [account, calendar.id.rawValue, calendar.name, calendar.colorHex, calendar.isPrimary,
-                                     calendar.canEdit, calendar.isSelected || calendar.isPrimary, calendar.timeZone, position])
+                                     calendar.canEdit, calendar.isSelected || calendar.isPrimary, calendar.timeZone, position,
+                                     try DatabaseJSON.encode(calendar.defaultReminders)])
             }
         }
     }
@@ -324,8 +362,8 @@ extension Store {
         try db.execute(sql: """
             INSERT INTO calendar_event (calendar_id, remote_id, title, location, notes, is_all_day, start_at, end_at,
                 time_zone, recurrence_json, master_remote_id, original_start, status, my_response, organizer_json,
-                attendees_json, conference_url, web_url, is_transparent, updated_at, provider_data, ical_uid, sequence)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                attendees_json, conference_url, web_url, is_transparent, updated_at, provider_data, ical_uid, sequence, reminders_json)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT (calendar_id, remote_id) DO UPDATE SET
                 title = excluded.title, location = excluded.location, notes = excluded.notes,
                 is_all_day = excluded.is_all_day, start_at = excluded.start_at, end_at = excluded.end_at,
@@ -334,7 +372,8 @@ extension Store {
                 status = excluded.status, my_response = excluded.my_response, organizer_json = excluded.organizer_json,
                 attendees_json = excluded.attendees_json, conference_url = excluded.conference_url,
                 web_url = excluded.web_url, is_transparent = excluded.is_transparent, updated_at = excluded.updated_at,
-                provider_data = excluded.provider_data, ical_uid = excluded.ical_uid, sequence = excluded.sequence
+                provider_data = excluded.provider_data, ical_uid = excluded.ical_uid, sequence = excluded.sequence,
+                reminders_json = excluded.reminders_json
             """, arguments: [
                 calendar, event.id.rawValue, event.title, event.location, event.notes, isAllDay,
                 span.start.databaseMillis, span.end.databaseMillis, zone,
@@ -343,6 +382,7 @@ extension Store {
                 event.myResponse?.rawValue, try event.organizer.map(DatabaseJSON.encode),
                 try DatabaseJSON.encode(event.attendees), event.conferenceURL, event.webURL, event.isTransparent,
                 event.updatedAt?.databaseMillis, event.providerData, event.iCalUID, event.sequence,
+                try event.reminders.map(DatabaseJSON.encode),
             ])
     }
 

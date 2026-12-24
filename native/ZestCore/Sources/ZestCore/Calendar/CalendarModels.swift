@@ -144,11 +144,14 @@ public struct RemoteCalendar: Hashable, Sendable, Identifiable {
     /// The server's own "shown in the list" flag: the starting value of the local one.
     public var isSelected: Bool
     public var timeZone: String?
+    /// When to remind of events that leave it to the calendar: minutes before the start. Only notifications, no mail.
+    public var defaultReminders: [Int]
 
     public init(id: RemoteCalendarID, name: String, colorHex: String? = nil, isPrimary: Bool = false,
-                canEdit: Bool = false, isSelected: Bool = true, timeZone: String? = nil) {
+                canEdit: Bool = false, isSelected: Bool = true, timeZone: String? = nil, defaultReminders: [Int] = []) {
         self.id = id; self.name = name; self.colorHex = colorHex; self.isPrimary = isPrimary
         self.canEdit = canEdit; self.isSelected = isSelected; self.timeZone = timeZone
+        self.defaultReminders = defaultReminders
     }
 }
 
@@ -177,7 +180,7 @@ public struct RemoteEvent: Hashable, Sendable, Codable, Identifiable {
     /// The event does not make the owner busy.
     public var isTransparent: Bool
     public var updatedAt: Date?
-    /// What the provider keeps about the event and the app does not show: visibility, color, reminders and so on, in a
+    /// What the provider keeps about the event and the app does not show: visibility, color and so on, in a
     /// form only the backend reads. A copy of the event has to carry it. nil: not known yet, so the event must not be
     /// copied, or a private one could become visible.
     public var providerData: String?
@@ -186,18 +189,21 @@ public struct RemoteEvent: Hashable, Sendable, Codable, Identifiable {
     public var iCalUID: String?
     /// The version of the event as iCalendar counts it: the organizer raises it with every important change.
     public var sequence: Int?
+    /// The owner's own reminders; other guests do not see them. nil: not known, so nothing reminds of the event.
+    public var reminders: EventReminders?
 
     public init(id: RemoteEventID, title: String = "", location: String? = nil, notes: String? = nil, time: EventTime,
                 recurrence: [String] = [], masterID: RemoteEventID? = nil, originalStart: OccurrenceKey? = nil,
                 status: EventStatus = .confirmed, organizer: EmailAddress? = nil, attendees: [EventAttendee] = [],
                 conferenceURL: String? = nil, webURL: String? = nil, isTransparent: Bool = false, updatedAt: Date? = nil,
-                providerData: String? = nil, iCalUID: String? = nil, sequence: Int? = nil) {
+                providerData: String? = nil, iCalUID: String? = nil, sequence: Int? = nil,
+                reminders: EventReminders? = nil) {
         self.id = id; self.title = title; self.location = location; self.notes = notes; self.time = time
         self.recurrence = recurrence; self.masterID = masterID; self.originalStart = originalStart
         self.status = status; self.organizer = organizer; self.attendees = attendees
         self.conferenceURL = conferenceURL; self.webURL = webURL; self.isTransparent = isTransparent
         self.updatedAt = updatedAt; self.providerData = providerData
-        self.iCalUID = iCalUID; self.sequence = sequence
+        self.iCalUID = iCalUID; self.sequence = sequence; self.reminders = reminders
     }
 
     /// How the owner of the calendar answered. nil: they are not among the guests (their own event, or no guests).
@@ -236,6 +242,10 @@ public protocol CalendarBackend: Sendable {
     /// The event with this iCalendar UID as it is now: a single event, or a series with its exceptions. Empty: the
     /// calendar does not have it.
     func events(withUID uid: String, in calendar: RemoteCalendarID) async throws -> [RemoteEvent]
+
+    /// When these people are busy within `window`, by the addresses as given. An address the provider says nothing about
+    /// is `.unknown`, so every one of them is in the result.
+    func busyTimes(of addresses: [String], in window: DateInterval) async throws -> [String: GuestAvailability]
 
     /// Performs one write and returns the event as the server has it afterwards; nil after a deletion.
     ///

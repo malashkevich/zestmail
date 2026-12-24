@@ -11,6 +11,8 @@ public final class GoogleCalendarBackend: CalendarBackend {
     static let maxRetries = 3
     /// The largest page the API gives.
     static let pageSize = 2500
+    /// How many calendars one free/busy request may name.
+    static let freeBusyLimit = 50
 
     let tokens: TokenProvider
     let transport: any HTTPTransport
@@ -86,6 +88,20 @@ public final class GoogleCalendarBackend: CalendarBackend {
         return found
     }
 
+    public func busyTimes(of addresses: [String], in window: DateInterval) async throws -> [String: GuestAvailability] {
+        guard window.duration > 0 else { return Dictionary(addresses.map { ($0, .unknown) }, uniquingKeysWith: { $1 }) }
+        var found: [String: GuestAvailability] = [:]
+        let unique = Array(Set(addresses)).sorted()
+        for start in stride(from: 0, to: unique.count, by: Self.freeBusyLimit) {
+            let part = unique[start..<min(unique.count, start + Self.freeBusyLimit)]
+            let body = try GoogleCalendarBody.freeBusy(Array(part), in: window)
+            let reply: GoogleFreeBusy = try decode(try await send("freeBusy", query: [], method: "POST", body: body))
+            let calendars = Dictionary((reply.calendars ?? [:]).map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { $1 })
+            for address in part { found[address] = GoogleCalendarMapper.availability(calendars[address.lowercased()]) }
+        }
+        return found
+    }
+
     // MARK: - Writing
 
     public func apply(_ write: CalendarWrite, in calendar: RemoteCalendarID) async throws -> RemoteEvent? {
@@ -128,7 +144,13 @@ public final class GoogleCalendarBackend: CalendarBackend {
             return nil
         case let .patch(target, patch):
             let id = try await self.id(of: target, in: events)
-            let body = try GoogleCalendarBody.patch(patch, conferenceRequest: write.requestID)
+            var mail: [JSONValue] = []
+            if case .custom = patch.reminders, patch.providerData == nil {
+                // The list of reminders is replaced whole, and the app does not know about those that come by mail.
+                let now: GoogleEvent = try await get("\(events)/\(URLEncoding.escape(id))")
+                mail = GoogleReminders.mail(in: now.reminders)
+            }
+            let body = try GoogleCalendarBody.patch(patch, conferenceRequest: write.requestID, mailReminders: mail)
             do {
                 let saved: GoogleEvent = try decode(try await send("\(events)/\(URLEncoding.escape(id))", query: query, method: "PATCH", body: body))
                 // Only one guest was sent, and the response may have no others either.
@@ -282,6 +304,7 @@ enum GoogleCalendarBody {
         if !event.recurrence.isEmpty { body["recurrence"] = event.recurrence }
         if !event.attendees.isEmpty { body["attendees"] = event.attendees.map(attendee) }
         if let conferenceRequest { body["conferenceData"] = meet(conferenceRequest) }
+        if let reminders = event.reminders { body["reminders"] = GoogleReminders.object(reminders, mail: GoogleReminders.mail(inCarried: event.providerData)) }
         return try encode(body)
     }
 
@@ -291,20 +314,25 @@ enum GoogleCalendarBody {
         var body: [String: Any] = [:]
         if all {
             var patch = EventPatch(title: event.title, location: event.location ?? "", notes: event.notes ?? "", time: event.time,
-                                   recurrence: event.recurrence, attendees: event.attendees, isTransparent: event.isTransparent)
+                                   recurrence: event.recurrence, attendees: event.attendees, isTransparent: event.isTransparent, reminders: event.reminders)
             patch.providerData = event.providerData
             // The video call is left as it is: it is still the event's own.
-            body = fields(patch, conferenceRequest: "")
+            body = fields(patch, conferenceRequest: "", mailReminders: [])
         }
         body["status"] = event.status.rawValue
         return try encode(body)
     }
 
-    static func patch(_ patch: EventPatch, conferenceRequest: String) throws -> Data {
-        try encode(fields(patch, conferenceRequest: conferenceRequest))
+    /// - Parameter mailReminders: the event's reminders by mail, to be kept. Those in `patch.providerData` are kept anyway.
+    static func patch(_ patch: EventPatch, conferenceRequest: String, mailReminders: [JSONValue] = []) throws -> Data {
+        try encode(fields(patch, conferenceRequest: conferenceRequest, mailReminders: mailReminders))
     }
 
-    private static func fields(_ patch: EventPatch, conferenceRequest: String) -> [String: Any] {
+    static func freeBusy(_ addresses: [String], in window: DateInterval) throws -> Data {
+        try encode(["timeMin": window.start.formatted(.iso8601), "timeMax": window.end.formatted(.iso8601), "items": addresses.map { ["id": $0] }])
+    }
+
+    private static func fields(_ patch: EventPatch, conferenceRequest: String, mailReminders: [JSONValue]) -> [String: Any] {
         var body = GoogleCarried.object(patch.providerData).filter { !GoogleCarried.immutable.contains($0.key) }
         body["summary"] = patch.title
         body["location"] = patch.location
@@ -329,6 +357,9 @@ enum GoogleCalendarBody {
         case .add: body["conferenceData"] = meet(conferenceRequest)
         case .remove: body["conferenceData"] = NSNull()
         case nil: break
+        }
+        if let reminders = patch.reminders {
+            body["reminders"] = GoogleReminders.object(reminders, mail: mailReminders + GoogleReminders.mail(inCarried: patch.providerData), clearing: true)
         }
         if patch.restores { body["status"] = "confirmed" }
         return body
@@ -383,6 +414,20 @@ struct GoogleCalendarEntry: Decodable, Sendable {
     var hidden: Bool?
     var deleted: Bool?
     var timeZone: String?
+    var defaultReminders: [GoogleReminder]?
+}
+
+struct GoogleReminder: Decodable, Sendable {
+    /// `popup` or `email`.
+    var method: String?
+    var minutes: Int?
+}
+
+struct GoogleFreeBusy: Decodable, Sendable {
+    struct Period: Decodable, Sendable { var start: String?; var end: String? }
+    struct Failure: Decodable, Sendable { var reason: String? }
+    struct Entry: Decodable, Sendable { var busy: [Period]?; var errors: [Failure]? }
+    var calendars: [String: Entry]?
 }
 
 struct GoogleEventList: Decodable, Sendable {
@@ -481,6 +526,47 @@ enum JSONValue: Codable, Sendable, Equatable {
     }
 }
 
+/// `reminders` of an event. The app shows only the notifications (`popup`); reminders by mail are kept as they are.
+enum GoogleReminders {
+    /// nil: the server says nothing about reminders.
+    static func reminders(_ value: JSONValue?) -> EventReminders? {
+        guard case let .object(fields) = value else { return nil }
+        if fields["useDefault"] == .bool(true) { return .calendarDefault }
+        return EventReminders.custom(overrides(fields, method: "popup").compactMap {
+            guard case let .object(item) = $0, case let .number(minutes) = item["minutes"] else { return nil }
+            return Int(exactly: minutes)
+        }).normalized
+    }
+
+    static func mail(in value: JSONValue?) -> [JSONValue] {
+        guard case let .object(fields) = value, fields["useDefault"] != .bool(true) else { return [] }
+        return overrides(fields, method: "email")
+    }
+
+    static func mail(inCarried providerData: String?) -> [JSONValue] {
+        struct Carried: Decodable { var reminders: JSONValue? }
+        return mail(in: providerData.flatMap { try? JSONDecoder().decode(Carried.self, from: Data($0.utf8)) }?.reminders)
+    }
+
+    /// - Parameter clearing: the event may have a list of its own, which the server does not accept next to the default.
+    static func object(_ reminders: EventReminders, mail: [JSONValue], clearing: Bool = false) -> [String: Any] {
+        guard case let .custom(minutes) = reminders else {
+            return clearing ? ["useDefault": true, "overrides": [Any]()] : ["useDefault": true]
+        }
+        let kept: [[String: Any]] = mail.compactMap {
+            guard case let .object(item) = $0, case let .number(minutes) = item["minutes"] else { return nil }
+            return ["method": "email", "minutes": Int(minutes)]
+        }
+        let all = minutes.map { ["method": "popup", "minutes": $0] as [String: Any] } + kept
+        return ["useDefault": false, "overrides": Array(all.prefix(EventReminders.limit))]
+    }
+
+    private static func overrides(_ fields: [String: JSONValue], method: String) -> [JSONValue] {
+        guard case let .array(items) = fields["overrides"] else { return [] }
+        return items.filter { if case let .object(item) = $0 { item["method"] == .string(method) } else { false } }
+    }
+}
+
 /// `RemoteEvent.providerData` of Google events: the properties the app does not model, as a JSON object.
 enum GoogleCarried {
     /// Only an insert accepts them.
@@ -534,7 +620,17 @@ enum GoogleCalendarMapper {
         return RemoteCalendar(id: .init(entry.id), name: name, colorHex: entry.backgroundColor,
                               isPrimary: entry.primary == true,
                               canEdit: entry.accessRole == "owner" || entry.accessRole == "writer",
-                              isSelected: entry.selected == true, timeZone: entry.timeZone)
+                              isSelected: entry.selected == true, timeZone: entry.timeZone,
+                              defaultReminders: EventReminders.normalized((entry.defaultReminders ?? []).filter { $0.method == "popup" }.compactMap(\.minutes)))
+    }
+
+    /// An error for one address (someone outside the organization, no such calendar) does not fail the rest.
+    static func availability(_ entry: GoogleFreeBusy.Entry?) -> GuestAvailability {
+        guard let entry, entry.errors?.isEmpty != false else { return .unknown }
+        return .busy((entry.busy ?? []).compactMap { period in
+            guard let start = period.start.flatMap(instant), let end = period.end.flatMap(instant), end > start else { return nil }
+            return DateInterval(start: start, end: end)
+        })
     }
 
     /// nil: nothing to show and nothing to remove (a working-location marker, an event without a time).
@@ -570,7 +666,8 @@ enum GoogleCalendarMapper {
             organizer: item.organizer?.email.map { EmailAddress(name: item.organizer?.displayName, email: $0) },
             attendees: attendees, conferenceURL: item.hangoutLink ?? video, webURL: item.htmlLink,
             isTransparent: item.transparency == "transparent", updatedAt: item.updated.flatMap(instant),
-            providerData: GoogleCarried.text(item), iCalUID: item.iCalUID, sequence: item.sequence))
+            providerData: GoogleCarried.text(item), iCalUID: item.iCalUID, sequence: item.sequence,
+            reminders: GoogleReminders.reminders(item.reminders)))
     }
 
     static func time(start: GoogleEvent.Moment?, end: GoogleEvent.Moment?) -> EventTime? {

@@ -12,6 +12,7 @@ enum Schema {
         migrator.registerMigration("v6-calendar-writes") { db in try db.execute(sql: v6) }
         migrator.registerMigration("v7-calendar-copies") { db in try db.execute(sql: v7) }
         migrator.registerMigration("v8-invitations") { db in try db.execute(sql: v8) }
+        migrator.registerMigration("v9-reminders") { db in try db.execute(sql: v9) }
         return migrator
     }
 
@@ -449,5 +450,13 @@ enum Schema {
         message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
         ics TEXT NOT NULL
     );
+    """
+
+    private static let v9 = """
+    -- Minutes before the start, for events that leave it to the calendar.
+    ALTER TABLE calendar ADD COLUMN default_reminders_json TEXT NOT NULL DEFAULT '[]';
+    -- EventReminders. NULL: not known. As in v7, the next synchronization reads every calendar again and fills them in.
+    ALTER TABLE calendar_event ADD COLUMN reminders_json TEXT;
+    UPDATE calendar SET cursor = NULL;
     """
 }

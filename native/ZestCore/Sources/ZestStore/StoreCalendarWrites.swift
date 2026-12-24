@@ -646,6 +646,7 @@ extension Store {
             attendees: try DatabaseJSON.decode([EventAttendee].self, from: row["attendees_json"]),
             conferenceURL: row["conference_url"], webURL: row["web_url"], isTransparent: row["is_transparent"],
             updatedAt: (row["updated_at"] as Int64?).map(Date.init(databaseMillis:)), providerData: row["provider_data"],
-            iCalUID: row["ical_uid"], sequence: row["sequence"])
+            iCalUID: row["ical_uid"], sequence: row["sequence"],
+            reminders: try reminders(row))
     }
 }

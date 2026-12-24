@@ -65,7 +65,7 @@ public final class MailNotifier {
         center.remove([NotificationTarget.inbox(account).identifier])
     }
 
-    /// The mailbox is being disconnected: takes back all its notifications. Those of other mailboxes stay. Call after
+    /// The mailbox is being disconnected: takes back all its notifications, reminders of events included. Those of other mailboxes stay. Call after
     /// `stop()`.
     public func removeAll() async {
         let own = await center.delivered().filter { NotificationTarget(identifier: $0)?.account == account }
@@ -88,6 +88,8 @@ public final class MailNotifier {
             return switch target {
             case let .message(_, id): !unread.contains(id)
             case .inbox: unread.isEmpty
+            // `EventReminderNotifier` looks after these.
+            case .event: false
             }
         }
         if !stale.isEmpty, !Task.isCancelled { center.remove(stale) }

@@ -428,6 +428,8 @@ final class AppModel {
         case let (.message(_, id), .archive): session.archive([id])
         case let (.message(_, id), .markRead): session.setRead([id], true)
         case let (.message(_, id), .reply): session.reply(.reply, to: id)
+        // Nothing posts reminders of events yet.
+        case (.event, _), (.message, .join): break
         }
     }
 }

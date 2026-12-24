@@ -23,6 +23,19 @@ public struct CalendarStatus: Sendable, Equatable {
             case .offline, .failed: false
             }
         }
+
+        /// What an error of the calendar service means to the user. nil: the work was cancelled, which is not a problem.
+        public init?(_ error: any Error) {
+            switch error {
+            case is CancellationError: return nil
+            case CalendarError.accessNotGranted: self = .accessNeeded
+            case let CalendarError.serviceUnavailable(message): self = .unavailable(message)
+            case BackendError.offline, CalendarError.unreachable: self = .offline
+            case BackendError.authenticationRequired: self = .signInNeeded
+            case BackendError.rateLimited: self = .failed("The calendar service asked to slow down.")
+            default: self = .failed("The calendar service isn’t responding properly. Trying again soon.")
+            }
+        }
     }
 
     public var isSyncing = false
@@ -214,6 +227,16 @@ public actor CalendarEngine {
         return try await lookup.value
     }
 
+    /// Asks the server when these people are busy within `window`. Works only online, and nothing is stored: ask again when
+    /// the guests or the days change, and cancel the task of the previous question. Leave the owner out: their events are
+    /// in the database.
+    /// - Returns: an entry for every address, as given.
+    /// - Throws: an error of the backend; `CalendarStatus.Problem(error)` says what it means to the user.
+    public nonisolated func busyTimes(of guests: [String], in window: DateInterval) async throws -> [String: GuestAvailability] {
+        guard !guests.isEmpty else { return [:] }
+        return try await backend.busyTimes(of: guests, in: window)
+    }
+
     private func lookUp(_ message: MessageID) async throws -> Bool {
         guard let invitation = try await store.invitation(of: message).fetch(), let uid = invitation.event.iCalUID else { return false }
         switch invitation.standing {
@@ -297,7 +320,7 @@ public actor CalendarEngine {
             let finished = now()
             broadcaster.update { $0.isSyncing = false; $0.problem = nil; $0.lastSyncedAt = finished }
         } catch {
-            let problem = Self.problem(error)
+            let problem = CalendarStatus.Problem(error)
             broadcaster.update { $0.isSyncing = false; if let problem { $0.problem = problem } }
         }
     }
@@ -370,18 +393,5 @@ public actor CalendarEngine {
             replacing = true
         }
         try await store.apply(changes, to: target.id, replacing: replacing)
-    }
-
-    /// nil: the pass was cancelled, which is not a problem.
-    private static func problem(_ error: any Error) -> CalendarStatus.Problem? {
-        switch error {
-        case is CancellationError: nil
-        case CalendarError.accessNotGranted: .accessNeeded
-        case let CalendarError.serviceUnavailable(message): .unavailable(message)
-        case BackendError.offline, CalendarError.unreachable: .offline
-        case BackendError.authenticationRequired: .signInNeeded
-        case BackendError.rateLimited: .failed("The calendar service asked to slow down.")
-        default: .failed("The calendar service isn’t responding properly. Trying again soon.")
-        }
     }
 }

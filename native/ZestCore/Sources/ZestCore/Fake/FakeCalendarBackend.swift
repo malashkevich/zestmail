@@ -19,6 +19,8 @@ public actor FakeCalendarBackend: CalendarBackend {
     private var writeFailure: (any Error)?
     private var writeCondition: @Sendable (CalendarWrite) -> Bool = { _ in true }
     private var forgetsDeleted = false
+    /// By address in lowercase.
+    private var availability: [String: GuestAvailability] = [:]
     private let delay: Duration
     /// How many times `changes` was called.
     public private(set) var changeRequests = 0
@@ -27,8 +29,10 @@ public actor FakeCalendarBackend: CalendarBackend {
     /// The writes that were performed, in order.
     public private(set) var writes: [CalendarWrite] = []
 
-    public init(calendars: [RemoteCalendar] = [], events: [RemoteCalendarID: [RemoteEvent]] = [:], delay: Duration = .zero) {
+    public init(calendars: [RemoteCalendar] = [], events: [RemoteCalendarID: [RemoteEvent]] = [:],
+                availability: [String: GuestAvailability] = [:], delay: Duration = .zero) {
         self.calendars = calendars
+        self.availability = Dictionary(availability.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { $1 })
         self.delay = delay
         for (calendar, list) in events {
             self.events[calendar] = Dictionary(list.map { ($0.id, Entry(event: Self.complete($0), version: 0)) }, uniquingKeysWith: { $1 })
@@ -40,6 +44,7 @@ public actor FakeCalendarBackend: CalendarBackend {
         event.providerData = event.providerData ?? "{}"
         event.iCalUID = event.iCalUID ?? "\((event.masterID ?? event.id).rawValue)@calendar.example"
         event.sequence = event.sequence ?? 0
+        if event.status != .cancelled { event.reminders = event.reminders ?? .calendarDefault }
         return event
     }
 
@@ -76,6 +81,11 @@ public actor FakeCalendarBackend: CalendarBackend {
 
     /// Deleted events cannot be restored any more.
     public func forgetDeleted(_ forgets: Bool = true) { forgetsDeleted = forgets }
+
+    /// What `busyTimes` says about these people. Everyone else is `.unknown`.
+    public func setAvailability(_ availability: [String: GuestAvailability]) {
+        self.availability = Dictionary(availability.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { $1 })
+    }
 
     /// What the server has now, by id.
     public func events(in calendar: RemoteCalendarID) -> [RemoteEvent] {
@@ -115,6 +125,14 @@ public actor FakeCalendarBackend: CalendarBackend {
         try await pause()
         guard calendars.contains(where: { $0.id == calendar }) else { throw BackendError.notFound }
         return events(in: calendar).filter { $0.iCalUID == uid }
+    }
+
+    public func busyTimes(of addresses: [String], in window: DateInterval) async throws -> [String: GuestAvailability] {
+        try await pause()
+        return Dictionary(addresses.map { address in
+            guard case let .busy(times)? = availability[address.lowercased()] else { return (address, .unknown) }
+            return (address, .busy(times.compactMap { $0.intersection(with: window) }.filter { $0.duration > 0 }))
+        }, uniquingKeysWith: { $1 })
     }
 
     public func apply(_ write: CalendarWrite, in calendar: RemoteCalendarID) async throws -> RemoteEvent? {
@@ -252,11 +270,13 @@ extension FakeCalendarBackend {
                                            ("Priya Nair", "priya@northwind.example", .needsAction)], mine: .accepted)),
             RemoteEvent(id: .init("lunch"), title: "Lunch with Sam", location: "Café Lumen", time: at(1, 13, minutes: 60)),
             demoInvitation(to: owner, now: now, zone: zone),
-            RemoteEvent(id: .init("focus"), title: "Focus: quarterly plan", time: at(3, 10, minutes: 120), isTransparent: true),
+            RemoteEvent(id: .init("focus"), title: "Focus: quarterly plan", time: at(3, 10, minutes: 120), isTransparent: true,
+                        reminders: .off),
             RemoteEvent(id: .init("one-on-one"), title: "1:1 with Jonas", time: at(3, 15, minutes: 30),
                         recurrence: ["RRULE:FREQ=WEEKLY;INTERVAL=2;BYDAY=TH"], organizer: owner,
                         attendees: guests([("Jonas Weber", "jonas@northwind.example", .accepted)], mine: .accepted)),
-            RemoteEvent(id: .init("dentist"), title: "Dentist", location: "Praça da Alegria 12", time: at(4, 16, 30, minutes: 45)),
+            RemoteEvent(id: .init("dentist"), title: "Dentist", location: "Praça da Alegria 12", time: at(4, 16, 30, minutes: 45),
+                        reminders: .custom([60, 1440])),
             RemoteEvent(id: .init("trip"), title: "Offsite in Porto",
                         time: .allDay(start: monday.adding(days: 7), end: monday.adding(days: 9))),
         ]
@@ -273,9 +293,29 @@ extension FakeCalendarBackend {
                         recurrence: ["RRULE:FREQ=YEARLY"]),
         ]
         return FakeCalendarBackend(calendars: [
-            RemoteCalendar(id: personal, name: owner.email, colorHex: "#4f7df0", isPrimary: true, canEdit: true, timeZone: zone.identifier),
-            RemoteCalendar(id: team, name: "Product team", colorHex: "#e8833a", canEdit: true, timeZone: zone.identifier),
+            RemoteCalendar(id: personal, name: owner.email, colorHex: "#4f7df0", isPrimary: true, canEdit: true, timeZone: zone.identifier,
+                           defaultReminders: [10]),
+            RemoteCalendar(id: team, name: "Product team", colorHex: "#e8833a", canEdit: true, timeZone: zone.identifier, defaultReminders: [10]),
             RemoteCalendar(id: holidays, name: "Holidays", colorHex: "#3d9a6a", canEdit: false, timeZone: zone.identifier),
-        ], events: [personal: personalEvents, team: teamEvents, holidays: holidayEvents], delay: delay)
+        ], events: [personal: personalEvents, team: teamEvents, holidays: holidayEvents], availability: demoAvailability(monday: monday, zone: zone), delay: delay)
+    }
+
+    /// The working days of the people in the demo week, a year around it. The same every week, apart from the meetings
+    /// with the owner. Other addresses cannot be looked up.
+    private static func demoAvailability(monday: CalendarDay, zone: TimeZone) -> [String: GuestAvailability] {
+        /// Day of the week from Monday, hour, minutes.
+        let weeks: [String: [(day: Int, hour: Double, minutes: Double)]] = [
+            "maya@northwind.example": [(0, 14, 90), (1, 9, 60), (1, 11, 60), (2, 10, 120), (2, 14, 45), (3, 13, 60), (4, 11, 60), (4, 15, 60)],
+            "jonas@northwind.example": [(0, 10, 60), (1, 11, 60), (1, 15, 90), (2, 9, 60), (3, 11, 60), (3, 15, 30), (4, 13, 120)],
+            "priya@northwind.example": [(0, 9, 180), (1, 11, 60), (2, 13, 60), (3, 9, 120), (3, 16, 60), (4, 10, 60)],
+        ]
+        return weeks.mapValues { week in
+            .busy((-26...26).flatMap { number in
+                week.map { item in
+                    let start = monday.adding(days: number * 7 + item.day).start(in: zone).addingTimeInterval(item.hour * 3600)
+                    return DateInterval(start: start, duration: item.minutes * 60)
+                }
+            })
+        }
     }
 }

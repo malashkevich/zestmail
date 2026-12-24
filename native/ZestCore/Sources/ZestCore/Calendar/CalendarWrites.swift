@@ -18,12 +18,14 @@ public struct EventDraft: Hashable, Sendable {
     public var addsConference: Bool
     /// Show the owner as free.
     public var isTransparent: Bool
+    public var reminders: EventReminders
 
     public init(title: String = "", location: String? = nil, notes: String? = nil, time: EventTime, recurrence: [String] = [],
-                attendees: [EventAttendee] = [], addsConference: Bool = false, isTransparent: Bool = false) {
+                attendees: [EventAttendee] = [], addsConference: Bool = false, isTransparent: Bool = false,
+                reminders: EventReminders = .calendarDefault) {
         self.title = title; self.location = location; self.notes = notes; self.time = time
         self.recurrence = recurrence; self.attendees = attendees
-        self.addsConference = addsConference; self.isTransparent = isTransparent
+        self.addsConference = addsConference; self.isTransparent = isTransparent; self.reminders = reminders
     }
 }
 
@@ -45,6 +47,8 @@ public struct EventPatch: Hashable, Sendable, Codable {
     public var attendees: [EventAttendee]?
     public var conference: Conference?
     public var isTransparent: Bool?
+    /// Replaces the event's reminders. Private to the owner, so they can be changed in someone else's event too.
+    public var reminders: EventReminders?
     /// Brings a cancelled event back. Only undoing needs it.
     package var restores = false
     /// See `RemoteEvent.providerData`.
@@ -63,10 +67,10 @@ public struct EventPatch: Hashable, Sendable, Codable {
 
     public init(title: String? = nil, location: String? = nil, notes: String? = nil, time: EventTime? = nil,
                 recurrence: [String]? = nil, attendees: [EventAttendee]? = nil, conference: Conference? = nil,
-                isTransparent: Bool? = nil) {
+                isTransparent: Bool? = nil, reminders: EventReminders? = nil) {
         self.title = title; self.location = location; self.notes = notes; self.time = time
         self.recurrence = recurrence; self.attendees = attendees; self.conference = conference
-        self.isTransparent = isTransparent
+        self.isTransparent = isTransparent; self.reminders = reminders
     }
 }
 

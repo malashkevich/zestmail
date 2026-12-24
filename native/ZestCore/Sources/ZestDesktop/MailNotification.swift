@@ -8,10 +8,12 @@ public enum NotificationTarget: Hashable, Sendable {
     case message(AccountID, MessageID)
     /// Several new messages at once.
     case inbox(AccountID)
+    /// A reminder of an event. `Store.occurrence(_:zone:)` finds it.
+    case event(AccountID, EventOccurrence.ID)
 
     public var account: AccountID {
         switch self {
-        case let .message(account, _), let .inbox(account): account
+        case let .message(account, _), let .inbox(account), let .event(account, _): account
         }
     }
 
@@ -19,10 +21,20 @@ public enum NotificationTarget: Hashable, Sendable {
         switch self {
         case let .message(account, message): "message-\(account.rawValue)-\(message.rawValue)"
         case let .inbox(account): "inbox-\(account.rawValue)"
+        case let .event(account, occurrence): "event-\(account.rawValue)-\(occurrence)"
         }
     }
 
     public init?(identifier: String) {
+        if identifier.hasPrefix("event-") {
+            // The start inside the id can be negative, with a hyphen of its own.
+            let parts = identifier.split(separator: "-", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3, let account = Int64(parts[1]) else { return nil }
+            let numbers = parts[2].split(separator: ":", omittingEmptySubsequences: false)
+            guard numbers.count == 2, numbers.allSatisfy({ Int64($0) != nil }) else { return nil }
+            self = .event(AccountID(rawValue: account), String(parts[2]))
+            return
+        }
         let parts = identifier.split(separator: "-", omittingEmptySubsequences: false)
         let numbers = parts.dropFirst().compactMap { Int64($0) }
         guard numbers.count == parts.count - 1 else { return nil }
@@ -34,15 +46,23 @@ public enum NotificationTarget: Hashable, Sendable {
     }
 }
 
-/// The buttons of a message notification, in order.
+/// The buttons of notifications.
 public enum NotificationAction: String, CaseIterable, Sendable {
     case archive, markRead, reply
+    /// Opens `MailNotification.url`, the video call of an event.
+    case join
+
+    /// The buttons of a message, in order.
+    public static let forMessages: [NotificationAction] = [.archive, .markRead, .reply]
+    /// The buttons of a reminder of an event with a video call.
+    public static let forCalls: [NotificationAction] = [.join]
 
     public var title: String {
         switch self {
         case .archive: "Archive"
         case .markRead: "Mark as Read"
         case .reply: "Reply"
+        case .join: "Join"
         }
     }
 
@@ -50,6 +70,7 @@ public enum NotificationAction: String, CaseIterable, Sendable {
     public var opensApp: Bool { self == .reply }
 }
 
+/// One notification: about mail, or a reminder of an event.
 public struct MailNotification: Hashable, Sendable {
     public var target: NotificationTarget
     public var title: String
@@ -57,9 +78,19 @@ public struct MailNotification: Hashable, Sendable {
     public var body: String
     /// Notifications of one conversation are stacked together.
     public var group: String
+    /// The video call of the event. The system's notification has to carry it to the click: the app may be another
+    /// launch by then.
+    public var url: URL?
 
-    /// The summary of several messages has no buttons: it is unclear what they would apply to.
-    public var hasActions: Bool { if case .message = target { true } else { false } }
+    /// The buttons, in order. The summary of several messages has none: it is unclear what they would apply to.
+    public var actions: [NotificationAction] {
+        switch target {
+        case .message: NotificationAction.forMessages
+        case .inbox: []
+        case .event: url == nil ? [] : NotificationAction.forCalls
+        }
+    }
+    public var hasActions: Bool { !actions.isEmpty }
 
     /// More messages than this at once (the Mac was asleep) come as one notification.
     static let individualLimit = 5
@@ -85,7 +116,8 @@ public struct MailNotification: Hashable, Sendable {
                   group: row.threadID.map { "thread-\(account.rawValue)-\($0.rawValue)" } ?? "inbox-\(account.rawValue)")
     }
 
-    init(target: NotificationTarget, title: String, subtitle: String, body: String, group: String) {
+    init(target: NotificationTarget, title: String, subtitle: String, body: String, group: String, url: URL? = nil) {
+        self.url = url
         self.target = target; self.title = title; self.subtitle = subtitle; self.body = body; self.group = group
     }
 

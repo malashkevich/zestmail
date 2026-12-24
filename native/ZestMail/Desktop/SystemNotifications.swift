@@ -6,25 +6,28 @@ import ZestDesktop
 struct NotificationResponse {
     var target: NotificationTarget
     var action: NotificationAction?
+    /// The video call of the event, see `MailNotification.url`.
+    var url: URL?
 }
 
 /// Notifications of macOS. Create it before the app finishes launching: a click on a notification can be what
 /// launched the app.
 @MainActor
 final class SystemNotifications: NSObject, NotificationCenterClient {
-    private static let messageCategory = "message"
+    private static let messageCategory = "message", callCategory = "call"
+    private nonisolated static let urlKey = "url"
     private let center = UNUserNotificationCenter.current()
     var onResponse: (NotificationResponse) -> Void = { _ in }
 
     override init() {
         super.init()
         center.delegate = self
-        let actions = NotificationAction.allCases.map {
-            UNNotificationAction(identifier: $0.rawValue, title: $0.title, options: $0.opensApp ? [.foreground] : [])
-        }
-        center.setNotificationCategories([
-            UNNotificationCategory(identifier: Self.messageCategory, actions: actions, intentIdentifiers: []),
-        ])
+        let categories = [(Self.messageCategory, NotificationAction.forMessages), (Self.callCategory, NotificationAction.forCalls)]
+        center.setNotificationCategories(Set(categories.map { name, actions in
+            UNNotificationCategory(identifier: name, actions: actions.map {
+                UNNotificationAction(identifier: $0.rawValue, title: $0.title, options: $0.opensApp ? [.foreground] : [])
+            }, intentIdentifiers: [])
+        }))
     }
 
     func requestPermission() async {
@@ -38,7 +41,10 @@ final class SystemNotifications: NSObject, NotificationCenterClient {
         content.body = notification.body
         content.threadIdentifier = notification.group
         content.sound = .default
-        if notification.hasActions { content.categoryIdentifier = Self.messageCategory }
+        if notification.hasActions {
+            content.categoryIdentifier = notification.actions == NotificationAction.forCalls ? Self.callCategory : Self.messageCategory
+        }
+        if let url = notification.url { content.userInfo = [Self.urlKey: url.absoluteString] }
         // An error means the user has turned notifications off.
         try? await center.add(UNNotificationRequest(identifier: notification.target.identifier, content: content, trigger: nil))
     }
@@ -59,12 +65,12 @@ final class SystemNotifications: NSObject, NotificationCenterClient {
         center.removeAllDeliveredNotifications()
     }
 
-    private func respond(to identifier: String, action: String) {
+    private func respond(to identifier: String, action: String, url: URL?) {
         guard let target = NotificationTarget(identifier: identifier) else { return }
         if action == UNNotificationDefaultActionIdentifier {
-            onResponse(NotificationResponse(target: target, action: nil))
+            onResponse(NotificationResponse(target: target, action: nil, url: url))
         } else if let action = NotificationAction(rawValue: action) {
-            onResponse(NotificationResponse(target: target, action: action))
+            onResponse(NotificationResponse(target: target, action: action, url: url))
         }
     }
 }
@@ -79,6 +85,7 @@ extension SystemNotifications: UNUserNotificationCenterDelegate {
 
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let identifier = response.notification.request.identifier, action = response.actionIdentifier
-        await respond(to: identifier, action: action)
+        let url = (response.notification.request.content.userInfo[Self.urlKey] as? String).flatMap(URL.init(string:))
+        await respond(to: identifier, action: action, url: url)
     }
 }

@@ -17,10 +17,11 @@ private func row(_ id: Int64, from: EmailAddress? = EmailAddress(name: "Ann", em
 
 @Suite struct NotificationContent {
     @Test func identifiersSurviveARoundTrip() {
-        for target in [NotificationTarget.message(account, MessageID(rawValue: 42)), .inbox(account)] {
+        for target in [NotificationTarget.message(account, MessageID(rawValue: 42)), .inbox(account), .event(account, "42:1766480400000"),
+                       .event(account, "42:-3600000")] {
             #expect(NotificationTarget(identifier: target.identifier) == target)
         }
-        for text in ["", "message", "message-7", "message-7-x", "message-7-1-2", "inbox-", "other-7-1"] {
+        for text in ["", "message", "message-7", "message-7-x", "message-7-1-2", "inbox-", "other-7-1", "event-7", "event-7-42", "event-x-42:1", "event-7-42:x", "event-7-42:1:2"] {
             #expect(NotificationTarget(identifier: text) == nil, "\(text)")
         }
     }

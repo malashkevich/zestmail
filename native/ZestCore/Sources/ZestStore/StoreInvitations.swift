@@ -94,7 +94,8 @@ extension Store {
                 $0.recurrence.isEmpty ? $0 : series.occurrence(at: $0.time.key)
             } ?? series.events.last
         }
-        invitation.calendar = Self.calendar(calendar)
+        let info = try Self.calendar(calendar)
+        invitation.calendar = info
         let known = found?.sequence ?? series.main?.sequence, sent = invitation.event.sequence ?? 0
         if let known, known < sent {
             invitation.standing = .calendarIsBehind
@@ -111,9 +112,10 @@ extension Store {
                                             arguments: [place.calendar, stored.rawValue]) else { return }
         let span = found.time.interval(in: zone)
         invitation.occurrence = EventOccurrence(
-            id: "\(id.rawValue):\(millis(found.time.key))", event: id, calendar: place.calendar, title: found.title, location: found.location,
+            id: occurrenceID(id, found.time), event: id, calendar: place.calendar, account: info.account, seriesID: place.root, title: found.title, location: found.location,
             time: found.time, start: span.start, end: span.end, isRecurring: found.masterID != nil, status: found.status,
-            myResponse: found.myResponse, conferenceURL: found.conferenceURL, isTransparent: found.isTransparent)
+            myResponse: found.myResponse, conferenceURL: found.conferenceURL, isTransparent: found.isTransparent,
+            reminders: found.reminders?.minutes(default: info.defaultReminders, isAllDay: found.time.isAllDay) ?? [])
     }
 
     /// How many upcoming events wait for an answer from the owners of the accounts, in the visible calendars. A series

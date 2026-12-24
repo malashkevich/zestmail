@@ -162,7 +162,7 @@ extension CalendarWrite.Action {
                 title: second.title ?? first.title, location: second.location ?? first.location, notes: second.notes ?? first.notes,
                 time: second.time ?? first.time, recurrence: second.recurrence ?? first.recurrence,
                 attendees: second.attendees ?? first.attendees, conference: second.conference ?? first.conference,
-                isTransparent: second.isTransparent ?? first.isTransparent)
+                isTransparent: second.isTransparent ?? first.isTransparent, reminders: second.reminders ?? first.reminders)
             patch.restores = first.restores || second.restores
             patch.providerData = second.providerData ?? first.providerData
             patch.answer = second.answer ?? first.answer
@@ -205,6 +205,7 @@ extension RemoteEvent {
         if let attendees = patch.attendees { self.attendees = attendees }
         if patch.conference == .remove { conferenceURL = nil }
         if let isTransparent = patch.isTransparent { self.isTransparent = isTransparent }
+        if let reminders = patch.reminders { self.reminders = reminders }
         if patch.restores { status = .confirmed }
         if let providerData = patch.providerData { self.providerData = providerData }
         if let answer = patch.answer, let index = attendees.firstIndex(where: \.isSelf) {
@@ -223,7 +224,8 @@ extension RemoteEvent {
                                  case .add: conferenceURL == nil ? .remove : nil
                                  case .remove: conferenceURL == nil ? nil : .add
                                  }
-                             }, isTransparent: patch.isTransparent.map { _ in isTransparent })
+                             }, isTransparent: patch.isTransparent.map { _ in isTransparent },
+                             reminders: patch.reminders.map { _ in reminders ?? .calendarDefault })
         if let answer = patch.answer, let me = attendees.first(where: \.isSelf) {
             old.answer = .init(email: me.email, response: me.response, comment: me.comment ?? answer.comment.map { _ in "" })
         }
@@ -239,6 +241,7 @@ extension RemoteEvent {
         if attendees == old.attendees { event.attendees = new.attendees }
         if conferenceURL == old.conferenceURL { event.conferenceURL = new.conferenceURL }
         if isTransparent == old.isTransparent { event.isTransparent = new.isTransparent }
+        if reminders == old.reminders { event.reminders = new.reminders }
         return event
     }
 
@@ -249,6 +252,8 @@ extension RemoteEvent {
         patch.restores = true
         // Only what is the exception's own: the visibility of one occurrence can spread over the whole series.
         if providerData != master?.providerData { patch.providerData = providerData }
+        // The provider's data can hold older reminders, so they never go without these.
+        if patch.providerData != nil || reminders != master?.reminders { patch.reminders = reminders }
         return patch
     }
 
@@ -445,7 +450,8 @@ extension EventDraft {
     package func event(organizer: EmailAddress) throws -> RemoteEvent {
         RemoteEvent(id: .new(), title: title, location: location.flatMap { $0.isEmpty ? nil : $0 },
                     notes: notes.flatMap { $0.isEmpty ? nil : $0 }, time: try time.prepared(zone: nil), recurrence: recurrence,
-                    organizer: organizer, attendees: try attendees.prepared(existing: []), isTransparent: isTransparent, providerData: "{}")
+                    organizer: organizer, attendees: try attendees.prepared(existing: []), isTransparent: isTransparent, providerData: "{}",
+                    reminders: reminders.normalized)
     }
 }
 
@@ -462,6 +468,7 @@ extension EventPatch {
         let zone: String? = if case let .timed(_, _, zone) = event.time { zone } else { nil }
         patch.time = try time?.prepared(zone: zone)
         patch.attendees = try attendees?.prepared(existing: event.attendees)
+        patch.reminders = reminders?.normalized
         if patch.recurrence?.isEmpty == false, patch.time == nil, event.masterID == nil { patch.time = try event.time.prepared(zone: zone) }
         return patch
     }

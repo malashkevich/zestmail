@@ -246,6 +246,7 @@ struct CalendarEditTests {
         invitation.providerData = "{}"
         event.iCalUID = "a@example.com"; event.sequence = 1
         invitation.iCalUID = "b@example.com"; invitation.sequence = 2
+        event.reminders = .custom([15]); invitation.reminders = .off
         let app = try await make([event, invitation])
         for title in ["A", "B"] {
             let token = try await app.engine.delete(try await app.find(title, 22))
