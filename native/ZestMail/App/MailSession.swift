@@ -44,6 +44,8 @@ final class MailSession: Identifiable {
     let remoteImages: RemoteImages
     /// The addresses to write from, and the signatures.
     let senders: SendersModel
+    /// Snoozed conversations, reminders and scheduled messages.
+    let schedule: ScheduleModel
     private let calendar: CalendarLink?
     private let notifier: MailNotifier
 
@@ -53,12 +55,16 @@ final class MailSession: Identifiable {
             guard selectedMailboxID != oldValue else { return }
             selectedMessageID = nil
             if let selectedMailboxID {
+                place = nil
                 messageList.show(selectedMailboxID)
             } else {
                 messageList.clear()
             }
         }
     }
+
+    /// A list that is not a mailbox, instead of one, see `show(_:)`.
+    var place: SchedulePlace?
 
     /// The selected message. Changing it opens the message in the reader and marks it read.
     var selectedMessageID: MessageID? {
@@ -104,6 +110,10 @@ final class MailSession: Identifiable {
     private(set) var picker: MailboxPicker?
     /// Waiting for the user to agree to delete something for good.
     var deletionQuestion: DeletionQuestion?
+    /// A new folder or label, its new name, or its deletion.
+    var mailboxQuestion: MailboxQuestion?
+    /// Choosing until when to snooze, or when to remind, in a popover.
+    var laterRequest: LaterRequest?
     /// Trash and Junk that are being emptied.
     private(set) var emptying: Set<MailboxID> = []
     /// Messages being dragged to the sidebar.
@@ -128,6 +138,7 @@ final class MailSession: Identifiable {
         self.settings = settings
         self.preferences = preferences
         senders = SendersModel(store: store, account: accountID)
+        schedule = ScheduleModel(store: store, account: accountID)
         let remoteImages = RemoteImages(settings: settings, preferences: preferences)
         self.remoteImages = remoteImages
         self.calendar = calendar
@@ -150,9 +161,15 @@ final class MailSession: Identifiable {
         search.containers = { [weak self] in self?.sidebar.searchContainers ?? [] }
         directory.onChange = { [weak self] in self?.search.directoryChanged() }
         composers.onSent = { [weak self] id in self?.toast = .queued(id) }
+        composers.onScheduled = { [weak self] in self?.messageScheduled(at: $0) }
         composers.archivesThread = { [weak self] in self?.leavingThread($0) ?? {} }
         senders.onProblem = { [weak self] in self?.showNotice($0) }
         conversation.onOpenFollowsEarlier = { [weak self] in self?.reader.followsEarlier = $0 }
+        schedule.onReturned = { [weak self] in self?.messageList.setReturned($0) }
+        schedule.onLate = { [weak self] items in
+            guard let self else { return }
+            Task { await self.notifier.announceUnsent(self.preferences.value.mailNotifications ? items.map(\.subject) : []) }
+        }
         // The message disappeared from the database (deleted for good on the server): close it.
         reader.onMessageGone = { [weak self] id in
             if self?.selectedMessageID == id { self?.selectedMessageID = nil }
@@ -171,6 +188,15 @@ final class MailSession: Identifiable {
         senders.start(earlier: settings.string(.signature)) { [settings] in settings.remove(.signature) }
         hubspot?.start()
         notifier.start(newMail: engine.newMail())
+        schedule.start()
+        let returned = engine.returnedMail()
+        tasks.append(Task { [weak self] in
+            for await mail in returned {
+                guard let self, !Task.isCancelled else { return }
+                guard preferences.value.mailNotifications else { continue }
+                for item in mail { await notifier.announceReturned(item.message, isNoReply: item.reason == .noReply) }
+            }
+        })
         let store = self.store, engine = self.engine, account = accountID
 
         tasks.append(Task { [weak self] in
@@ -196,7 +222,7 @@ final class MailSession: Identifiable {
                 for try await inbox in store.mailbox(of: account, role: .inbox).values {
                     guard let self, !Task.isCancelled else { return }
                     if let inbox {
-                        if self.selectedMailboxID == nil { self.selectedMailboxID = inbox.id }
+                        if self.selectedMailboxID == nil, self.place == nil { self.selectedMailboxID = inbox.id }
                         return
                     }
                 }
@@ -246,7 +272,7 @@ final class MailSession: Identifiable {
     /// - Parameter drafts: the messages that were being written.
     func resume(from previous: MailSession, drafts: [DraftID]) async {
         sidebar.expanded = previous.sidebar.expanded
-        if let mailbox = previous.selectedMailboxID { selectedMailboxID = mailbox }
+        if let mailbox = previous.selectedMailboxID { selectedMailboxID = mailbox } else if let place = previous.place { show(place) }
         selectedMessageID = previous.selectedMessageID
         toast = previous.toast
         undoable = previous.undoable
@@ -264,7 +290,7 @@ final class MailSession: Identifiable {
     }
 
     var selectedMailboxTitle: String {
-        selectedMailboxID.flatMap(sidebar.node(for:))?.title ?? Brand.name
+        place?.title ?? selectedMailboxID.flatMap(sidebar.node(for:))?.title ?? Brand.name
     }
 
     var selectedMailboxRole: MailboxRole? {
@@ -273,6 +299,7 @@ final class MailSession: Identifiable {
 
     /// The user has opened a conversation. When that makes it read is up to the settings.
     private func openConversationWasSeen() {
+        returnedWasSeen()
         readTask?.cancel()
         switch preferences.value.markAsRead {
         case .opened: markOpenConversationRead()
@@ -287,6 +314,15 @@ final class MailSession: Identifiable {
         }
     }
 
+    /// A conversation that has come back is no longer news.
+    private func returnedWasSeen() {
+        guard isActive, let id = selectedMessageID, let row = row(for: id), let item = schedule.returnedItem(for: row), !item.isSeen else { return }
+        let engine = self.engine
+        if let message = item.message { notifier.removeReturned(message) }
+        notifier.removeReturned(id)
+        Task { try? await engine.markReturnedSeen([id]) }
+    }
+
     /// The whole thread is on the screen, not only the selected message.
     private func markOpenConversationRead() {
         guard let id = selectedMessageID else { return }
@@ -299,7 +335,9 @@ final class MailSession: Identifiable {
 
     /// The order of rows on the screen: search results if search is active, otherwise the container's messages.
     var displayOrder: [MessageID] {
-        search.isActive ? search.displayOrder : messageList.displayOrder
+        if search.isActive { return search.displayOrder }
+        if let place { return schedule.items(in: place).compactMap(\.message) }
+        return messageList.displayOrder
     }
 
     func row(for id: MessageID) -> MessageRow? {
@@ -343,7 +381,7 @@ final class MailSession: Identifiable {
         return all
     }
 
-    private func wholeConversations(_ ids: [MessageID]) -> [MessageID] {
+    func wholeConversations(_ ids: [MessageID]) -> [MessageID] {
         var seen = Set<MessageID>()
         return ids.flatMap { id in [id] + conversationRows(of: id).map(\.id) }.filter { seen.insert($0).inserted }
     }
@@ -483,6 +521,8 @@ final class MailSession: Identifiable {
     /// What to ask before an action on a message that is not on the server yet. The answer is final.
     enum DraftQuestion: Equatable {
         case sendAgain(DraftID), discard(DraftID)
+        /// A message that waits for its time.
+        case discardScheduled(DraftID)
     }
     var draftQuestion: DraftQuestion?
 
@@ -495,6 +535,9 @@ final class MailSession: Identifiable {
             $0.hideToast(after: max(deadline.timeIntervalSinceNow, 0) + 1.5)
         }
     }
+
+    /// The message is on its way and can still be taken back.
+    func messageQueued(_ id: DraftID) { toast = .queued(id) }
 
     /// Messages being marked as sent: the server may have to save the whole message to Sent first.
     private(set) var savingToSent: Set<DraftID> = []
@@ -521,7 +564,7 @@ final class MailSession: Identifiable {
         resolveDraft { try await $0.engine.discardDraft(id) }
     }
 
-    private func resolveDraft(_ action: @escaping @MainActor (MailSession) async throws -> Void) {
+    func resolveDraft(_ action: @escaping @MainActor (MailSession) async throws -> Void) {
         guard !isClosed else { return }
         Task {
             do { try await action(self) } catch { showNotice(ErrorText.describe(error)) }
@@ -548,9 +591,13 @@ final class MailSession: Identifiable {
         let engine = self.engine
         Task {
             do {
+                // Opening takes it out of the schedule.
+                let scheduled = Set(schedule.sends.compactMap(\.draft))
                 let id = try await make(engine)
                 guard !isClosed else { return }
+                let wasScheduled = scheduled.contains(id)
                 try await composers.open(id)
+                if wasScheduled { showNotice("The message is a draft again and won’t be sent by itself.") }
             } catch {
                 showNotice("Couldn’t open the message. \(ErrorText.describe(error))")
             }
@@ -560,7 +607,7 @@ final class MailSession: Identifiable {
     /// What to show above the list: unsent messages always, the rest in the drafts folder.
     var visibleLocalDrafts: [DraftItem] {
         localDrafts.filter { draft in
-            guard !draft.isOpen else { return false }
+            guard !draft.isOpen, !schedule.isScheduled(draft.id) else { return false }
             if case .failed = draft.state { return true }
             return selectedMailboxRole == .drafts
         }
@@ -657,12 +704,25 @@ final class MailSession: Identifiable {
 
     /// Remove from Inbox. If the message is open, the selection moves as the settings say.
     func archive(_ ids: [MessageID]) {
-        let count = ids.count, ids = wholeConversations(ids)
+        // Here only because nobody has replied: there is nothing to archive, the sent message stays in Sent.
+        let (reminders, others) = splitReminders(ids)
+        if !reminders.isEmpty {
+            moveSelection(awayFrom: reminders)
+            perform(undoTitle: "Archive", done: Self.phrase(reminders.count, "archived")) { try await $0.dismissReturned(reminders) }
+        }
+        guard !others.isEmpty else { return }
+        let count = others.count, ids = wholeConversations(others)
         // With labels, archiving removes the message only from Inbox: in another list it stays in place, and so
         // does the selection.
         let leavesList = !search.isActive && (capabilities.containerKind == .folders || selectedMailboxRole == .inbox)
         if leavesList { moveSelection(awayFrom: ids) }
         perform(.archive(ids), undoTitle: "Archive", done: Self.phrase(count, "archived"))
+    }
+
+    private func splitReminders(_ ids: [MessageID]) -> (reminders: [MessageID], others: [MessageID]) {
+        guard !search.isActive, selectedMailboxRole == .inbox else { return ([], ids) }
+        let reminders = ids.filter { row(for: $0).map(schedule.isOnlyReminder) ?? false }
+        return (reminders, ids.filter { !reminders.contains($0) })
     }
 
     func trash(_ ids: [MessageID]) {
@@ -712,7 +772,7 @@ final class MailSession: Identifiable {
         perform(.changeLabels(ids, add: add, remove: remove), undoTitle: "Label Change", done: done)
     }
 
-    private static func phrase(_ count: Int, _ what: String) -> String {
+    static func phrase(_ count: Int, _ what: String) -> String {
         count == 1 ? "Conversation \(what)" : "\(count) conversations \(what)"
     }
 
@@ -768,7 +828,9 @@ final class MailSession: Identifiable {
 
     /// Where messages can be put by hand. Sent and Drafts belong to the server, and the rest follow from other things.
     private func isDestination(_ node: MailboxNode) -> Bool {
-        switch node.role {
+        // Without a time a conversation would stay there for good.
+        if node.id == sidebar.snoozedID { return false }
+        return switch node.role {
         case .inbox, .archive, .junk, .trash, nil: true
         case .flagged, .drafts, .sent, .all: false
         }
@@ -815,7 +877,7 @@ final class MailSession: Identifiable {
         }
     }
 
-    private func showActionToast(_ text: String, canUndo: Bool) {
+    func showActionToast(_ text: String, canUndo: Bool) {
         actionToast = .init(id: (actionToast?.id ?? 0) + 1, text: text, canUndo: canUndo)
         actionToastTask?.cancel()
         actionToastTask = Task {
@@ -875,11 +937,15 @@ final class MailSession: Identifiable {
     ///   - undoTitle: the name of the action in "Undo …".
     ///   - done: the text of the banner with "Undo". It appears only if there is something to undo.
     func perform(_ intent: ZestEngine.MailIntent, undoTitle: String = "", done: String? = nil) {
+        perform(undoTitle: undoTitle, done: done) { try await $0.perform(intent) }
+    }
+
+    func perform(undoTitle: String, done: String?, _ action: @escaping @Sendable (SyncEngine) async throws -> MailUndo) {
         guard !isClosed else { return }
         let engine = self.engine
         Task {
             do {
-                let undo = try await engine.perform(intent)
+                let undo = try await action(engine)
                 guard let done, !undo.isEmpty else { return }
                 undoable = undoable.suffix(Self.undoLimit - 1) + [UndoableAction(title: undoTitle, undo: undo)]
                 showActionToast(done, canUndo: true)
@@ -892,7 +958,7 @@ final class MailSession: Identifiable {
     }
 
     /// The message is about to leave the list: open what the settings say instead.
-    private func moveSelection(awayFrom ids: [MessageID]) {
+    func moveSelection(awayFrom ids: [MessageID]) {
         guard let current = selectedMessageID, ids.contains(current) else { return }
         // Selecting marks as read, and nobody sees the neighbour while another mailbox is on the screen.
         guard isActive else {
@@ -958,6 +1024,10 @@ final class MailSession: Identifiable {
 
     /// The settings shared by all mailboxes have changed.
     func preferencesChanged(from old: AppPreferences) {
+        if preferences.value.lateSendLimit != old.lateSendLimit {
+            let engine = self.engine, limit = preferences.value.lateSendInterval
+            Task { await engine.setLateSendLimit(limit) }
+        }
         if preferences.value.showsRemoteImages != old.showsRemoteImages { remoteImagesChanged() }
     }
 
@@ -992,6 +1062,12 @@ final class MailSession: Identifiable {
     func networkBecameAvailable() {
         let engine = self.engine
         Task { await engine.networkBecameAvailable() }
+    }
+
+    /// The clock or the time zone has changed.
+    func clockChanged() {
+        let engine = self.engine
+        Task { await engine.clockChanged() }
     }
 
     /// The mailbox is in front of the user: the summary of its new messages has done its job.
@@ -1030,6 +1106,7 @@ final class MailSession: Identifiable {
         case (45, []) where !event.isARepeat: return answerInvitation(.declined)    // N
         case (18, .shift) where !event.isARepeat: toggleJunkSelected()               // !
         case (9, []) where !event.isARepeat: pickMailboxForSelected(.move)           // V
+        case (4, []) where !event.isARepeat: pickLaterForSelected()                  // H
         case (37, []) where !event.isARepeat: pickMailboxForSelected(.labels)        // L
         case (6, .command) where !event.isARepeat && !undoable.isEmpty: undoLastAction()   // ⌘Z
         case (4, .shift) where !event.isARepeat && hubspot?.isOffered == true: hubspot?.toggle()  // ⇧H
@@ -1075,6 +1152,7 @@ final class MailSession: Identifiable {
         search.cancel()
         directory.cancel()
         senders.cancel()
+        schedule.cancel()
         hubspot?.cancel()
     }
 

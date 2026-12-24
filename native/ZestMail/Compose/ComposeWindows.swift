@@ -15,6 +15,8 @@ final class ComposeWindows {
     private let preferences: PreferencesModel
     private var controllers: [DraftID: ComposeWindowController] = [:]
     var onSent: (DraftID) -> Void = { _ in }
+    /// The message waits until this moment.
+    var onScheduled: (Date) -> Void = { _ in }
     /// A reply is about to be sent and its thread archived. The result is called when that is done.
     var archivesThread: (ThreadID) -> () -> Void = { _ in {} }
 
@@ -44,6 +46,10 @@ final class ComposeWindows {
         model.onSent = { [weak self, weak controller] in
             controller?.closeNow()
             self?.onSent(id)
+        }
+        model.onScheduled = { [weak self, weak controller] in
+            controller?.closeNow()
+            self?.onScheduled($0)
         }
         model.archivesThread = { [weak self] in self?.archivesThread($0) ?? {} }
         model.onDiscarded = { [weak controller] in controller?.closeNow() }
@@ -91,12 +97,13 @@ final class ComposeWindowController: NSObject, NSWindowDelegate {
                                styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         super.init()
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 460, height: 340)
+        window.minSize = NSSize(width: 540, height: 340)
         window.title = model.title
         window.delegate = self
         window.contentView = NSHostingView(rootView: ComposeView(model: model, actions: ComposeActions(
             send: { [weak self] in self?.send() },
             sendOtherwise: { [weak self] in self?.sendOtherwise() },
+            sendLater: { [weak self] in self?.send(at: $0) },
             attach: { [weak self] in self?.chooseFiles() },
             discard: { [weak self] in self?.discard() },
             titleChanged: { [weak window] in window?.title = $0 })))
@@ -143,13 +150,16 @@ final class ComposeWindowController: NSObject, NSWindowDelegate {
         send(archiving: !model.archivesByDefault)
     }
 
-    private func send(archiving: Bool) {
+    /// Archives or not as the main button does.
+    func send(at date: Date) { send(archiving: model.archivesByDefault, at: date) }
+
+    private func send(archiving: Bool, at date: Date? = nil) {
         guard !isAsking, !model.isSending else { return }
         commitFields()
         isAsking = true
         Task {
             defer { isAsking = false }
-            if await isReadyToSend() { await model.send(archiving: archiving) }
+            if await isReadyToSend() { await model.send(archiving: archiving, at: date) }
         }
     }
 

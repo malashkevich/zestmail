@@ -36,9 +36,9 @@ struct ShortcutsSettingsView: View {
             Shortcut("Next message", "↓", "J"), Shortcut("Previous message", "↑", "K"),
             Shortcut("Reply", isSender ? "R" : "A"), Shortcut("Reply all", isSender ? "A" : "R"), Shortcut("Forward", "F"),
             Shortcut("New message", "C"), Shortcut("Archive", "E"), Shortcut("Move to Trash", "⌫", "#"),
-            Shortcut("Spam or not spam", "!"), Shortcut("Move to…", "V"), Shortcut("Labels", "L"),
+            Shortcut("Snooze, or remind if no reply", "H"), Shortcut("Spam or not spam", "!"), Shortcut("Move to…", "V"), Shortcut("Labels", "L"),
             Shortcut("Flag", "S"), Shortcut("Mark as read or unread", "U"), Shortcut("Search", "/"),
-            Shortcut("Undo archive, move, label", "⌘Z"),
+            Shortcut("Undo archive, snooze, move, label", "⌘Z"),
             Shortcut("Close message or search", "Esc"), Shortcut("Answer yes, maybe, no", "Y", "M", "N"),
             Shortcut("Show or hide HubSpot", "⇧H"),
         ]

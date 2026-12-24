@@ -12,9 +12,12 @@ struct MailboxNode: Identifiable, Hashable {
     var unreadCount: Int
     /// nil means a leaf (OutlineGroup draws no triangle).
     var children: [MailboxNode]?
+    /// Instead of the usual icon.
+    var symbol: String?
 
     var systemImage: String {
-        switch role {
+        if let symbol { return symbol }
+        return switch role {
         case .inbox: "tray"
         case .flagged: "flag"
         case .drafts: "doc"
@@ -46,6 +49,9 @@ final class SidebarModel {
     private(set) var state: State = .loading
     private(set) var roleNodes: [MailboxNode] = []
     private(set) var userNodes: [MailboxNode] = []
+    /// Snoozed conversations: the app's own label or folder. nil until something is snoozed for the first time.
+    private(set) var snoozedNode: MailboxNode?
+    var snoozedID: MailboxID? { snoozedNode?.id }
     /// Expanded nodes of the custom container tree.
     var expanded: Set<MailboxID> = []
     private var index: [MailboxID: MailboxNode] = [:]
@@ -86,6 +92,11 @@ final class SidebarModel {
         }
     }
 
+    /// What has just been written, without waiting for the observation.
+    func reload() {
+        if let mailboxes = try? store.mailboxes(of: account).fetchNow() { apply(mailboxes) }
+    }
+
     func cancel() {
         task?.cancel()
         task = nil
@@ -102,7 +113,13 @@ final class SidebarModel {
         }
 
         // Custom ones: a tree by parentID, alphabetically. Orphans go to the root.
-        let user = mailboxes.filter { $0.role == nil }
+        let own = AppMailbox.hidden(in: mailboxes)
+        let user = mailboxes.filter { $0.role == nil && !own.contains($0.id) }
+        snoozedNode = AppMailbox.snoozed(in: mailboxes).map {
+            var node = Self.node($0, title: "Snoozed", children: nil)
+            node.symbol = "clock"
+            return node
+        }
         let ids = Set(user.map(\.id))
         let grouped = Dictionary(grouping: user) { mailbox in
             mailbox.parentID.flatMap { ids.contains($0) ? $0 : nil }
@@ -125,6 +142,7 @@ final class SidebarModel {
             }
         }
         register(roleNodes)
+        register(snoozedNode.map { [$0] } ?? [])
         register(userNodes)
         self.index = index
         state = mailboxes.isEmpty ? .loading : .loaded

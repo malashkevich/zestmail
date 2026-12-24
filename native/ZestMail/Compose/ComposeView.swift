@@ -5,6 +5,7 @@ struct ComposeActions {
     var send: () -> Void
     /// The other of "Send" and "Send & Archive".
     var sendOtherwise: () -> Void
+    var sendLater: (Date) -> Void
     var attach: () -> Void
     var discard: () -> Void
     var titleChanged: (String) -> Void
@@ -135,18 +136,36 @@ struct ComposeView: View {
     }
 
     private var toolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            tools(isNarrow: false)
+            tools(isNarrow: true)
+        }
+    }
+
+    private func tools(isNarrow: Bool) -> some View {
         HStack(spacing: Theme.Space.xs) {
-            Button(action: actions.send) {
-                Label(model.isSending ? "Sending…" : sendTitle(archiving: model.archivesByDefault), systemImage: "paperplane.fill")
+            HStack(spacing: 2) {
+                Button(action: actions.send) {
+                    Label(model.isSending ? "Sending…" : sendTitle(archiving: model.archivesByDefault), systemImage: "paperplane.fill")
+                        .lineLimit(1)
+                }
+                .buttonStyle(ZestButtonStyle())
+                .help(ActionHint.text(sendTitle(archiving: model.archivesByDefault), key: "⌘⏎"))
+                // One that may have been sent already goes out exactly as it was, or not at all.
+                if !model.mayHaveBeenSent { SendLaterButton(model: model, send: actions.sendLater) }
             }
-            .buttonStyle(ZestButtonStyle())
-            .help(ActionHint.text(sendTitle(archiving: model.archivesByDefault), key: "⌘⏎"))
-            if model.canArchive {
+            .fixedSize()
+            if model.canArchive, isNarrow {
+                ComposeToolButton(systemImage: model.archivesByDefault ? "paperplane" : "archivebox",
+                                  help: ActionHint.text(sendTitle(archiving: !model.archivesByDefault), key: "⇧⌘⏎"), action: actions.sendOtherwise)
+            } else if model.canArchive {
                 Button(sendTitle(archiving: !model.archivesByDefault), action: actions.sendOtherwise)
                     .buttonStyle(SubtleButtonStyle(height: 30))
+                    .fixedSize()
                     .help(ActionHint.text(sendTitle(archiving: !model.archivesByDefault), key: "⇧⌘⏎"))
             }
-            Spacer().frame(width: Theme.Space.s)
+            ReminderButton(model: model)
+            Spacer().frame(width: Theme.Space.xs)
             tool("bold", "Bold", "⌘B", model.format.bold, .toggleBold)
             tool("italic", "Italic", "⌘I", model.format.italic, .toggleItalic)
             tool("underline", "Underline", "⌘U", model.format.underline, .toggleUnderline)
@@ -271,12 +290,15 @@ struct ComposeToolButton: View {
 
 /// The primary action: a lime fill with dark text (Send, Sign In, Add Account). Lime is never a text colour.
 struct ZestButtonStyle: ButtonStyle {
+    var inset: CGFloat = 14
+
     func makeBody(configuration: Configuration) -> some View {
-        Face(configuration: configuration)
+        Face(configuration: configuration, inset: inset)
     }
 
     private struct Face: View {
         let configuration: ButtonStyleConfiguration
+        let inset: CGFloat
         @Environment(\.isEnabled) private var isEnabled
         @State private var isHovered = false
 
@@ -284,7 +306,7 @@ struct ZestButtonStyle: ButtonStyle {
             configuration.label
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.Palette.onZest)
-                .padding(.horizontal, 14)
+                .padding(.horizontal, inset)
                 .frame(height: 30)
                 .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
                     .fill(isHovered && isEnabled ? Theme.Palette.zestHover : Theme.Palette.zest)

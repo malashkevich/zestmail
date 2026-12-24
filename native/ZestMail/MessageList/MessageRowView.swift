@@ -100,6 +100,7 @@ struct MessageRowView: View {
         .onHover { isHovered = $0 }
         .contextMenu { menu }
         .mailboxPicker(session, at: .row(row.id), edge: .trailing)
+        .laterPicker(session, at: .row(row.id), edge: .trailing)
         .draggableToSidebar(row, session: session)
     }
 
@@ -264,6 +265,12 @@ struct MessageRowView: View {
         }
         if actions.canMarkJunk {
             Button("Mark as Spam") { session.markJunk([row.id]) }
+        }
+        if actions.canSnooze {
+            Button("Snooze…") { session.pickLater(.snooze, for: [row.id], at: .row(row.id)) }
+        }
+        if actions.role == .sent {
+            Button("Remind If No Reply…") { session.pickLater(.remind, for: [row.id], at: .row(row.id)) }
         }
         if actions.canMove {
             Button("Move to…") { session.pickMailbox(.move, for: [row.id], at: .row(row.id)) }

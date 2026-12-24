@@ -20,6 +20,8 @@ final class ComposeModel {
     var cc: [EmailAddress] { didSet { changed() } }
     var bcc: [EmailAddress] { didSet { changed() } }
     var subject: String { didSet { changed() } }
+    /// Bring the conversation back if nobody replies.
+    var reminder: ReplyReminder? { didSet { changed() } }
     private(set) var attachments: [DraftAttachment]
     private(set) var format = EditorFormat()
     private(set) var isSending = false
@@ -31,10 +33,11 @@ final class ComposeModel {
     @ObservationIgnored let editor: EditorController
     @ObservationIgnored let suggest: @MainActor (String) -> [EmailAddress]
     @ObservationIgnored let senders: SendersModel
-    @ObservationIgnored private let preferences: PreferencesModel
+    @ObservationIgnored let preferences: PreferencesModel
     /// See `ComposeWindows`.
     @ObservationIgnored var archivesThread: (ThreadID) -> () -> Void = { _ in {} }
     @ObservationIgnored var onSent: () -> Void = {}
+    @ObservationIgnored var onScheduled: (Date) -> Void = { _ in }
     @ObservationIgnored var onDiscarded: () -> Void = {}
 
     private let engine: SyncEngine
@@ -64,6 +67,7 @@ final class ComposeModel {
         cc = content.cc
         bcc = content.bcc
         subject = content.subject
+        reminder = content.reminder
         html = content.html
         quote = content.quote
         sender = content.from
@@ -88,6 +92,7 @@ final class ComposeModel {
         content.to = to; content.cc = cc; content.bcc = bcc
         content.subject = subject; content.html = html; content.quote = quote
         content.from = sender; content.signatureID = signature; content.signatureHTML = signatureHTML
+        content.reminder = reminder
         return content
     }
 
@@ -200,7 +205,8 @@ final class ComposeModel {
         return !MessageSignature.removed(from: html).contains("<img src=\"data:")
     }
 
-    func send(archiving: Bool = false) async {
+    /// - Parameter date: when to send; nil: now.
+    func send(archiving: Bool = false, at date: Date? = nil) async {
         guard !isSending, !isFinished else { return }
         isSending = true
         problem = nil
@@ -213,14 +219,16 @@ final class ComposeModel {
             let delay = preferences.undoSendDelay
             let isArchiving = archiving && canArchive
             let leave = isArchiving ? saved.threadID.map(archivesThread) : nil
-            if mayHaveBeenSent {
+            if let date {
+                try await engine.schedule(id, at: date, archiving: isArchiving)
+            } else if mayHaveBeenSent {
                 try await engine.sendAgain(id, undoDelay: delay, archiving: isArchiving)
             } else {
                 try await engine.send(id, undoDelay: delay, archiving: isArchiving)
             }
             leave?()
             isFinished = true
-            onSent()
+            if let date { onScheduled(date) } else { onSent() }
         } catch {
             problem = ErrorText.describe(error)
         }

@@ -7,6 +7,8 @@ import Network
 final class SystemEvents {
     /// The Mac woke up or the network came back.
     var onConnection: () -> Void = {}
+    /// The clock or the time zone was changed.
+    var onClockChange: () -> Void = {}
     /// The user returned to the app.
     var onActivation: () -> Void = {}
     /// A key press in any window of the app. true means it has been handled and goes no further.
@@ -32,7 +34,12 @@ final class SystemEvents {
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.onActivation() }
         }
-        observers = [wake, active]
+        let clock = [Notification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange].map {
+            NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.onClockChange() }
+            }
+        }
+        observers = [wake, active] + clock
 
         // Message keys work with any focus in the window (list, reader) except while typing text. By key code,
         // not by character: the keyboard layout does not matter.

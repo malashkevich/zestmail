@@ -27,13 +27,15 @@ struct MessageListView: View {
                 ProblemBar(text: error, button: "Try Again") { list.retry() }
             }
             LocalDraftsStrip(session: session)
+            LateSendsStrip(session: session)
             EmptyMailboxBar(session: session)
             ZStack {
                 // During a search the container's list stays in place so as not to lose the scroll position.
                 MailboxRows(session: session, focus: $focus)
-                    .opacity(session.search.isActive ? 0 : 1)
-                    .allowsHitTesting(!session.search.isActive)
-                    .accessibilityHidden(session.search.isActive)
+                    .opacity(isCovered ? 0 : 1)
+                    .allowsHitTesting(!isCovered)
+                    .accessibilityHidden(isCovered)
+                if let place = session.place, !session.search.isActive { SchedulePlaceView(session: session, place: place) }
                 if session.search.isActive {
                     SearchRows(session: session, focus: $focus)
                 } else if session.search.isShowingRecents {
@@ -54,6 +56,9 @@ struct MessageListView: View {
         .onChange(of: session.selectedMailboxID) { focus = .list }
         .onChange(of: session.status.lastSyncedAt) { list.retryIfFailed() }
     }
+
+    /// Something else is in the place of the mailbox's messages.
+    private var isCovered: Bool { session.search.isActive || session.place != nil }
 
     // MARK: - Keys
 
@@ -82,6 +87,7 @@ struct MessageListView: View {
         case "u", "г": if press.phase == .down { session.toggleReadSelected() }
         case "!": if press.phase == .down { session.toggleJunkSelected() }
         case "v", "м": if press.phase == .down { session.pickMailboxForSelected(.move) }
+        case "h", "р": if press.phase == .down { session.pickLaterForSelected() }
         case "l", "д": if press.phase == .down { session.pickMailboxForSelected(.labels) }
         case "/": focus = .search
         default: return .ignored
@@ -187,9 +193,10 @@ private struct MailboxRows: View {
         }
     }
 
-    /// Why the message is important. Not needed in Seen.
+    /// When the conversation returns or why it is back; otherwise why the message is important, not needed in Seen.
     private func note(_ row: MessageRow) -> String? {
         let list = session.messageList
+        if let note = session.schedule.note(for: row, isInbox: list.isInbox) { return note }
         return list.isInImportant(row.id) ? list.classifications[row.id]?.reason?.label : nil
     }
 
@@ -223,7 +230,7 @@ private struct MailboxRows: View {
                          message: message, actionTitle: "Try Again") { list.retry() }
         case .loaded:
             // If the server has more messages, an empty list will load them itself (see ListFooter).
-            if list.rows.isEmpty, !list.hasMore {
+            if list.sections.isEmpty, !list.hasMore {
                 StateMessage(systemImage: "tray", title: "No Messages", message: "This mailbox is empty.")
             }
         }

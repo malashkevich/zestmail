@@ -47,6 +47,15 @@ struct RowActions {
     /// Out of Junk ("not spam") and out of Trash.
     var canRestore: Bool { role == .junk || role == .trash }
 
+    /// Received mail that is not thrown away.
+    var canSnooze: Bool {
+        guard session.capabilities.managesMailboxes, session.place == nil || session.search.isActive else { return false }
+        return switch role {
+        case .inbox, .archive, .all, .flagged, nil: true
+        case .sent, .drafts, .junk, .trash: false
+        }
+    }
+
     var canMove: Bool { role != .drafts }
 
     var canLabel: Bool {
@@ -157,6 +166,11 @@ struct MessageMenuItems: View {
         item(row?.isRead == false ? "Mark as Read" : "Mark as Unread", key: "U", isEnabled: row != nil) { $0.toggleReadSelected() }
         item(row?.isFlagged == true ? "Remove Flag" : "Flag", key: "S", isEnabled: row != nil) { $0.toggleFlaggedSelected() }
         Divider()
+        if session?.canSnoozeSelected != true, session?.canRemindSelected == true {
+            item("Remind If No Reply…", key: "H", isEnabled: true) { $0.pickLaterForSelected() }
+        } else {
+            item("Snooze…", key: "H", isEnabled: session?.canSnoozeSelected) { $0.pickLaterForSelected() }
+        }
         item("Move to…", key: "V", isEnabled: actions?.canMove) { $0.pickMailboxForSelected(.move) }
         if session?.capabilities.customLabels == true {
             item("Labels…", key: "L", isEnabled: actions?.canLabel) { $0.pickMailboxForSelected(.labels) }

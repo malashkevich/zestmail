@@ -119,6 +119,7 @@ final class AppModel {
             self?.sessions.forEach { $0.networkBecameAvailable() }
             self?.reminders?.look()
         }
+        systemEvents.onClockChange = { [weak self] in self?.sessions.forEach { $0.clockChanged() } }
         systemEvents.onActivation = { [weak self] in
             self?.reminders?.look()
             self?.session?.wasLookedAt()
@@ -239,6 +240,7 @@ final class AppModel {
         var configuration = EngineConfiguration()
         // Sent is needed right away: Smart Inbox and the suggestions learn from it who the user writes to.
         configuration.eagerRoles = [.inbox, .sent]
+        configuration.lateSendLimit = preferences.value.lateSendInterval
         if let demo = environment.demoUnsubscribe { configuration.sendOneClick = { try await demo.send($0) } }
         let engine = try await SyncEngine(store: store, account: account.id, backend: backend, configuration: configuration)
         let settings = MailboxSettings(defaults: environment.settings, kind: account.kind, email: account.email)
@@ -552,6 +554,8 @@ final class AppModel {
         }
         switch (response.target, response.action) {
         case (.inbox, _): session.openInbox()
+        case let (.returned(_, id), _): session.openFromInbox(id)
+        case (.unsent, _): session.show(.scheduled)
         case let (.message(_, id), nil): session.openFromInbox(id)
         case let (.message(_, id), .archive): session.archive([id])
         case let (.message(_, id), .markRead): session.setRead([id], true)

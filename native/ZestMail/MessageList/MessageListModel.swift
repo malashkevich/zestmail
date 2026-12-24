@@ -39,6 +39,11 @@ final class MessageListModel {
     private(set) var mailboxID: MailboxID?
     /// All loaded messages, newest first. On the screen those of one thread are a single row, see `sections`.
     private(set) var rows: [MessageRow] = []
+    /// `rows` and, in the inbox, what has come back there and is not among them.
+    private var listed: [MessageRow] = []
+    /// Conversations that stand above the others because of a time, not of their date.
+    private var returned: [ReturnedConversation] = []
+    private var returnedOf: [ListConversation.ID: ScheduledItem] = [:]
     /// Non-empty sections from top to bottom. "New" has unread messages and messages opened from this section.
     private(set) var sections: [ListSection] = []
     /// The user's decisions for Smart Inbox: mode, VIPs, marks.
@@ -134,7 +139,7 @@ final class MessageListModel {
     var hasMore: Bool { mailboxID != nil && (rows.count >= window || !paging.reachedEnd) }
 
     func row(for id: MessageID) -> MessageRow? {
-        positions[id].map { rows[$0] }
+        positions[id].map { listed[$0] }
     }
 
     /// The conversation of this message as far as it is in the list.
@@ -314,7 +319,7 @@ final class MessageListModel {
     func selectionChanged(to id: MessageID?) {
         let conversation = id.flatMap(conversation(of:))
         selectedConversation = conversation?.id
-        if let conversation, held[conversation.id] == nil { held[conversation.id] = !conversation.row.isRead }
+        if let conversation, held[conversation.id] == nil { held[conversation.id] = isNew(conversation) }
         releaseTask?.cancel()
         guard held.keys.contains(where: { $0 != conversation?.id }) else { return }
         // Release the previous message with a delay. If it is being archived, the selection leaves before the
@@ -330,11 +335,38 @@ final class MessageListModel {
     private func apply(_ rows: [MessageRow]) {
         guard rows != self.rows else { return }
         self.rows = rows
+        arrange()
+    }
+
+    /// The conversations that have come back to the inbox: from snooze, or because nobody has replied.
+    func setReturned(_ returned: [ReturnedConversation]) {
+        guard returned != self.returned else { return }
+        self.returned = returned
+        if isInbox { arrange() }
+    }
+
+    private func arrange() {
+        listed = rows
+        if isInbox, !returned.isEmpty {
+            let known = Set(rows.map(\.id)), missing = returned.flatMap(\.rows).filter { !known.contains($0.id) }
+            if !missing.isEmpty { listed = (rows + missing).sorted { ($0.date, $0.id.rawValue) > ($1.date, $1.id.rawValue) } }
+        }
         var positions: [MessageID: Int] = [:]
-        positions.reserveCapacity(rows.count)
-        for (offset, row) in rows.enumerated() { positions[row.id] = offset }
+        positions.reserveCapacity(listed.count)
+        for (offset, row) in listed.enumerated() { positions[row.id] = offset }
         self.positions = positions
-        conversations = ListConversation.group(rows, byThread: groupsByThread)
+        conversations = ListConversation.group(listed, byThread: groupsByThread)
+        returnedOf = [:]
+        if isInbox, !returned.isEmpty {
+            for item in returned {
+                for row in item.rows { returnedOf[row.threadID.map { .thread($0) } ?? .message(row.id)] = item.item }
+            }
+            func date(_ conversation: ListConversation) -> Date { max(returnedOf[conversation.id]?.returnedAt ?? .distantPast, conversation.messages[0].date) }
+            conversations = conversations.enumerated().sorted { a, b in
+                let (first, second) = (date(a.element), date(b.element))
+                return first == second ? a.offset < b.offset : first > second
+            }.map(\.element)
+        }
         conversationOf = [:]
         for (offset, conversation) in conversations.enumerated() {
             for message in conversation.messages { conversationOf[message.id] = offset }
@@ -364,6 +396,11 @@ final class MessageListModel {
         if collapsed != before { regroup() }
     }
 
+    /// Not looked at: unread, or back and not opened since.
+    private func isNew(_ conversation: ListConversation) -> Bool {
+        !conversation.row.isRead || returnedOf[conversation.id].map { !$0.isSeen } ?? false
+    }
+
     func isInImportant(_ id: MessageID) -> Bool {
         sections.first { $0.kind == .important }?.rows.contains { $0.id == id } ?? false
     }
@@ -373,12 +410,14 @@ final class MessageListModel {
         var classifications: [MessageID: InboxClassification] = [:]
         for conversation in conversations {
             let row = conversation.row
-            var kind: ListSection.Kind = held[conversation.id] ?? !row.isRead ? .new : .seen
+            var kind: ListSection.Kind = held[conversation.id] ?? isNew(conversation) ? .new : .seen
             if isSmart {
                 let result = classifier.classify(conversation)
                 classifications[row.id] = result
                 // Mail that was looked at moves to Seen. Mail marked by hand stays until the mark is removed.
                 if result.group == .important, kind == .new || result.isManual { kind = .important }
+                // What has come back belongs at the very top, not under the important mail.
+                if kind == .new, returnedOf[conversation.id] != nil { kind = .important }
             }
             groups[kind, default: []].append(row)
         }

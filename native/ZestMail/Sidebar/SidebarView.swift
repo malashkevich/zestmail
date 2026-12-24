@@ -53,13 +53,17 @@ struct SidebarView: View {
                         SectionLabel(title: "Mailboxes")
                             .padding(.top, Theme.Space.xs)
                     }
-                    ForEach(roleNodes) { node in
-                        row(node, depth: 0)
-                    }
+                    // What is planned stands next to Inbox: it is about to return there.
+                    let inbox = roleNodes.prefix { $0.role == .inbox }
+                    ForEach(inbox) { row($0, depth: 0) }
+                    if let snoozed = sidebar.snoozedNode { row(snoozed, depth: 0) }
+                    ForEach([SchedulePlace.scheduled, .reminders].filter(session.isShown), id: \.self) { placeRow($0) }
+                    ForEach(roleNodes.dropFirst(inbox.count)) { row($0, depth: 0) }
                 }
-                if !sidebar.userNodes.isEmpty {
+                if !sidebar.userNodes.isEmpty || (session.capabilities.managesMailboxes && sidebar.state == .loaded) {
                     // The section title depends only on the backend's capabilities, not on the provider.
-                    SectionLabel(title: session.capabilities.containerKind == .labels ? "Labels" : "Folders")
+                    SectionLabel(title: "\(session.mailboxWord)s", addTitle: "New \(session.mailboxWord)…",
+                                 add: session.capabilities.managesMailboxes ? { session.askForNewMailbox() } : nil)
                         .padding(.top, Theme.Space.s)
                     ForEach(visibleUserRows, id: \.node.id) { item in
                         row(item.node, depth: item.depth)
@@ -90,6 +94,14 @@ struct SidebarView: View {
         return rows
     }
 
+    private func placeRow(_ place: SchedulePlace) -> some View {
+        // Not a mailbox, so the identifier is never used.
+        SidebarRow(node: MailboxNode(id: MailboxID(rawValue: -1), title: place.title, role: nil, kind: .folders,
+                                     unreadCount: session.schedule.items(in: place).count, symbol: place.systemImage),
+                   depth: 0, isSelected: session.place == place, isExpanded: false, countLabel: "waiting",
+                   select: { session.show(place) }, toggle: {})
+    }
+
     private func row(_ node: MailboxNode, depth: Int) -> some View {
         let sidebar = session.sidebar
         return SidebarRow(node: node, depth: depth,
@@ -107,6 +119,14 @@ struct SidebarView: View {
             .contextMenu {
                 if session.canEmpty(node) {
                     Button("Empty \(node.title)…") { session.askToEmpty(node) }.disabled(session.emptying.contains(node.id))
+                }
+                if session.canManage(node) {
+                    let word = session.mailboxWord
+                    Button("New \(word)…") { session.askForNewMailbox() }
+                    Button("New \(word) Inside “\(node.title)”…") { session.askForNewMailbox(in: node) }
+                    Divider()
+                    Button("Rename…") { session.askToRename(node) }
+                    Button("Delete…", role: .destructive) { session.askToDelete(node) }
                 }
             }
     }
@@ -164,15 +184,40 @@ private enum Metrics {
 
 private struct SectionLabel: View {
     let title: String
+    var addTitle = ""
+    /// nil: nothing can be added here.
+    var add: (() -> Void)?
+
+    @State private var isHovered = false
 
     var body: some View {
-        Text(title)
-            .font(Theme.Font.sidebarSection)
-            .foregroundStyle(Theme.Palette.sidebarSecondary)
-            .padding(.horizontal, Theme.Space.s + Theme.Space.xxs)
-            .padding(.top, Theme.Space.m)
-            .padding(.bottom, Theme.Space.xs + Theme.Space.xxs)
-            .accessibilityAddTraits(.isHeader)
+        HStack(spacing: 0) {
+            Text(title)
+                .font(Theme.Font.sidebarSection)
+                .foregroundStyle(Theme.Palette.sidebarSecondary)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if let add {
+                Button(action: add) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isHovered ? Theme.Palette.sidebarTextStrong : Theme.Palette.sidebarSecondary)
+                        .frame(width: 20, height: 20)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(isHovered ? Theme.Palette.sidebarHover : .clear))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .onHover { isHovered = $0 }
+                .help(addTitle)
+                .accessibilityLabel(addTitle)
+                // The title stays as tall as without the button.
+                .padding(.vertical, -4)
+            }
+        }
+        .padding(.leading, Theme.Space.s + Theme.Space.xxs)
+        .padding(.trailing, Theme.Space.xs)
+        .padding(.top, Theme.Space.m)
+        .padding(.bottom, Theme.Space.xs + Theme.Space.xxs)
     }
 }
 
@@ -302,6 +347,7 @@ private struct ProviderSuffix: View {
 private struct UnreadCount: View {
     let count: Int
     var isInbox = false
+    var label = "unread"
 
     var body: some View {
         if count > 0 {
@@ -317,7 +363,7 @@ private struct UnreadCount: View {
                 Text("\(count)")
                     .font(Theme.Font.count)
                     .foregroundStyle(Theme.Palette.sidebarSecondary)
-                    .accessibilityLabel("\(count) unread")
+                    .accessibilityLabel("\(count) \(label)")
             }
         }
     }
@@ -383,6 +429,8 @@ private struct SidebarRow: View {
     let depth: Int
     let isSelected: Bool
     let isExpanded: Bool
+    /// What the number at the end counts.
+    var countLabel = "unread"
     let select: () -> Void
     let toggle: () -> Void
 
@@ -418,7 +466,7 @@ private struct SidebarRow: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: Theme.Space.s)
-            UnreadCount(count: node.unreadCount, isInbox: node.role == .inbox)
+            UnreadCount(count: node.unreadCount, isInbox: node.role == .inbox, label: countLabel)
         }
         .padding(.trailing, Theme.Space.s)
         .frame(height: Metrics.rowHeight)
@@ -434,7 +482,7 @@ private struct SidebarRow: View {
     /// A label has a small square of its own colour; everything else has an icon, muted, lime when selected.
     @ViewBuilder
     private var marker: some View {
-        if node.role == nil, node.kind == .labels {
+        if node.role == nil, node.kind == .labels, node.symbol == nil {
             RoundedRectangle(cornerRadius: 3)
                 .fill(Theme.tint(forName: node.title))
                 .frame(width: 8, height: 8)
