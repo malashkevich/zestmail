@@ -18,6 +18,7 @@ struct ListHeader: View {
                 } else if session.messageList.isInbox {
                     InboxModeMenu(session: session)
                 }
+                ListMenu(session: session)
                 if session.status.isSyncing {
                     ProgressView().controlSize(.mini)
                         .frame(width: ToolMetrics.size, height: ToolMetrics.size)
@@ -248,6 +249,20 @@ private struct HeaderMenu<Content: View>: View {
         .onHover { isHovered = $0 }
         .help("\(help): \(title)")
         .accessibilityLabel("\(help): \(title)")
+    }
+}
+
+/// What can be done with the whole list.
+private struct ListMenu: View {
+    let session: MailSession
+
+    var body: some View {
+        HeaderMenu(systemImage: "checklist", title: session.search.isActive ? "Search Results" : session.selectedMailboxTitle, help: "Whole List",
+                   isActive: session.hasSelection) {
+            Button("Mark All as Read") { session.markAllRead() }.disabled(!session.canMarkAllRead)
+            Button("Select All") { session.selectAllRows() }.disabled(session.displayOrder.isEmpty)
+            if session.hasSelection { Button("Clear Selection") { session.clearSelection() } }
+        }
     }
 }
 

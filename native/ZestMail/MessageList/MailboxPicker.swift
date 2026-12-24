@@ -45,12 +45,9 @@ final class MailboxPicker: Identifiable {
     /// Reads which labels the messages have.
     func load() async {
         guard kind == .labels else { return }
-        var counts: [MailboxID: Int] = [:], total = 0
-        for id in messages {
-            guard let message = try? await session.store.message(id).fetch() else { continue }
-            total += 1
-            for mailbox in message.mailboxIDs { counts[mailbox, default: 0] += 1 }
-        }
+        let places = (try? await session.store.mailboxIDs(ofMessages: messages).fetch()) ?? [:], total = places.count
+        var counts: [MailboxID: Int] = [:]
+        for mailbox in places.values.joined() { counts[mailbox, default: 0] += 1 }
         guard original.isEmpty else { return }
         for item in all { original[item.id] = counts[item.id, default: 0] == 0 ? .off : counts[item.id] == total ? .on : .some }
         marks = original.merging(marks) { $1 }

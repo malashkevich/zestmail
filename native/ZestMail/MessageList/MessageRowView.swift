@@ -76,6 +76,12 @@ struct MessageRowView: View {
             RoundedRectangle(cornerRadius: Self.cornerRadius)
                 .fill(isSelected ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : .clear))
         }
+        .overlay {
+            // Where the keyboard is while several rows are being chosen.
+            if session.hasCursor(row.id) {
+                RoundedRectangle(cornerRadius: Self.cornerRadius).strokeBorder(Theme.Palette.accent, lineWidth: 1)
+            }
+        }
         .overlay(alignment: .top) {
             // A separator from the row above, set in to the text; not needed next to a selected or hovered row.
             if showsDivider && !isSelected && !isHovered {
@@ -215,33 +221,33 @@ struct MessageRowView: View {
         HStack(spacing: 0) {
             if actions.canArchive {
                 PlainIconButton(systemImage: "archivebox", help: ActionHint.text("Archive", key: "E")) {
-                    session.archive([row.id])
+                    act { session.archive($0, conversations: $1) }
                 }
             }
             if actions.canRestore {
                 PlainIconButton(systemImage: "tray.and.arrow.down",
                                 help: actions.isJunk ? ActionHint.text("Not Spam", key: "!") : "Move to Inbox") {
-                    session.moveToInbox([row.id])
+                    act { session.moveToInbox($0, conversations: $1) }
                 }
             }
             if actions.canTrash {
                 PlainIconButton(systemImage: "trash", help: ActionHint.text("Move to Trash", key: "#")) {
-                    session.trash([row.id])
+                    act { session.trash($0, conversations: $1) }
                 }
             }
             if actions.canDeletePermanently {
                 PlainIconButton(systemImage: "trash", help: ActionHint.text("Delete Permanently…", key: "#")) {
-                    session.askToDeletePermanently([row.id])
+                    act { session.askToDeletePermanently($0, conversations: $1) }
                 }
             }
             PlainIconButton(systemImage: row.isFlagged ? "flag.fill" : "flag",
                             help: ActionHint.text(flagTitle, key: "S"),
                             tint: row.isFlagged ? Theme.Palette.flag : Theme.Palette.textSecondary) {
-                session.toggleFlagged(row.id)
+                toggleFlagged()
             }
-            PlainIconButton(systemImage: isUnread ? "envelope.open" : "envelope.badge",
+            PlainIconButton(systemImage: (isPicked ? session.marks.hasUnread : isUnread) ? "envelope.open" : "envelope.badge",
                             help: ActionHint.text(readTitle, key: "U")) {
-                session.toggleRead(row.id)
+                toggleRead()
             }
         }
         .padding(2)
@@ -254,34 +260,51 @@ struct MessageRowView: View {
     @ViewBuilder
     private var menu: some View {
         if actions.canArchive {
-            Button("Archive") { session.archive([row.id]) }
+            Button("Archive") { act { session.archive($0, conversations: $1) } }
         }
         if actions.canTrash {
-            Button("Move to Trash") { session.trash([row.id]) }
+            Button("Move to Trash") { act { session.trash($0, conversations: $1) } }
         }
         if actions.canRestore {
-            Button(actions.isJunk ? "Not Spam" : "Move to Inbox") { session.moveToInbox([row.id]) }
+            Button(actions.isJunk ? "Not Spam" : "Move to Inbox") { act { session.moveToInbox($0, conversations: $1) } }
         }
         if actions.canMarkJunk {
-            Button("Mark as Spam") { session.markJunk([row.id]) }
+            Button("Mark as Spam") { act { session.markJunk($0, conversations: $1) } }
         }
         if actions.canMove {
-            Button("Move to…") { session.pickMailbox(.move, for: [row.id], at: .row(row.id)) }
+            Button("Move to…") { act { session.pickMailbox(.move, for: $0, conversations: $1, at: .row(row.id)) } }
         }
         if actions.canLabel {
-            Button("Labels…") { session.pickMailbox(.labels, for: [row.id], at: .row(row.id)) }
+            Button("Labels…") { act { session.pickMailbox(.labels, for: $0, conversations: $1, at: .row(row.id)) } }
         }
         if actions.canDeletePermanently {
-            Button("Delete Permanently…", role: .destructive) { session.askToDeletePermanently([row.id]) }
+            Button("Delete Permanently…", role: .destructive) { act { session.askToDeletePermanently($0, conversations: $1) } }
         }
         Divider()
-        Button(flagTitle) { session.toggleFlagged(row.id) }
-        Button(readTitle) { session.toggleRead(row.id) }
-        PriorityMenu(session: session, row: row)
+        Button(flagTitle) { toggleFlagged() }
+        Button(readTitle) { toggleRead() }
+        // Importance and VIPs are about one sender.
+        if !isPicked { PriorityMenu(session: session, row: row) }
     }
 
-    private var flagTitle: String { row.isFlagged ? "Remove Flag" : "Flag" }
-    private var readTitle: String { isUnread ? "Mark as Read" : "Mark as Unread" }
+    /// The row is in the selection: its actions are about all of it.
+    private var isPicked: Bool { session.isPicked(row.id) }
+
+    private func act(_ action: ([MessageID], Int?) -> Void) {
+        let targets = session.targets(of: row.id)
+        action(targets.messages, targets.conversations)
+    }
+
+    private func toggleFlagged() {
+        if isPicked { session.toggleFlaggedSelected() } else { session.toggleFlagged(row.id) }
+    }
+
+    private func toggleRead() {
+        if isPicked { session.toggleReadSelected() } else { session.toggleRead(row.id) }
+    }
+
+    private var flagTitle: String { (isPicked ? !session.marks.hasUnflagged : row.isFlagged) ? "Remove Flag" : "Flag" }
+    private var readTitle: String { (isPicked ? session.marks.hasUnread : isUnread) ? "Mark as Read" : "Mark as Unread" }
 }
 
 /// Smart Inbox items: the message's importance and a VIP sender. Shared by the list row and the reader.

@@ -64,7 +64,14 @@ final class SearchModel {
 
     /// The previous results stay here until the new ones arrive, so that the list does not flicker on every
     /// letter.
-    private(set) var results: [SearchHit] = []
+    private(set) var results: [SearchHit] = [] {
+        didSet { if results != oldValue { onResultsChanged(oldValue) } }
+    }
+    /// The results before the change.
+    @ObservationIgnored var onResultsChanged: ([SearchHit]) -> Void = { _ in }
+    /// The search has begun or ended.
+    @ObservationIgnored var onActiveChanged: () -> Void = {}
+    @ObservationIgnored private var wasActive = false
     /// Rows whose other messages of the conversation are shown.
     private(set) var expanded: Set<MessageID> = []
     /// The first search for a new query is running (no results yet).
@@ -210,6 +217,10 @@ final class SearchModel {
     private func inputChanged() {
         // A mailbox that is not on the screen may get new text too: the ranges in the old filters are of the old text.
         filters = []
+        if isActive != wasActive {
+            wasActive = isActive
+            onActiveChanged()
+        }
         updateSuggestions()
         guard isActive else {
             cancel()

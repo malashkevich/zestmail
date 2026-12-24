@@ -124,22 +124,13 @@ struct DocumentCommands: View {
     let model: AppModel
 
     var body: some View {
-        Button("Print…") { perform { $0.printMessage() } }
-            .keyboardShortcut("p", modifiers: .command)
-        Button("Print Conversation…") { perform { $0.printMessage(wholeConversation: true) } }
-            .keyboardShortcut("p", modifiers: [.command, .option])
-        Button("Export as PDF…") { perform { $0.exportPDF() } }
-        Button("Export Conversation as PDF…") { perform { $0.exportPDF(wholeConversation: true) } }
-        Button("Save Original…") { perform { $0.saveOriginal() } }
+        CommandButton("message.print", model: model)
+        CommandButton("message.printConversation", model: model)
+        CommandButton("message.pdf", model: model)
+        CommandButton("message.conversationPDF", model: model)
+        CommandButton("message.saveOriginal", model: model)
         Divider()
-        Button("Show All Headers") { perform { $0.showSource(headersOnly: true) } }
-        Button("View Source") { perform { $0.showSource() } }
-            .keyboardShortcut("u", modifiers: [.command, .option])
-    }
-
-    private func perform(_ action: (MailSession) -> Void) {
-        // The open message is not what the user has in mind in a message being written or in the calendar.
-        guard let session = model.session, model.section == .mail, NSApp.keyWindow?.isMailWindow == true else { return NSSound.beep() }
-        action(session)
+        CommandButton("message.headers", model: model)
+        CommandButton("message.source", model: model)
     }
 }

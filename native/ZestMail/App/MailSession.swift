@@ -9,6 +9,7 @@ import ZestSmartInbox
 import ZestStore
 import Foundation
 import Observation
+import WebKit
 
 /// An open mailbox: the database, the engine and the column models. Lives until the user signs out of it. There is
 /// one per mailbox; all of them synchronize and notify, but only the one on the screen gets keys (see `AppModel`).
@@ -52,6 +53,7 @@ final class MailSession: Identifiable {
         didSet {
             guard selectedMailboxID != oldValue else { return }
             selectedMessageID = nil
+            resetSelection()
             if let selectedMailboxID {
                 messageList.show(selectedMailboxID)
             } else {
@@ -63,6 +65,8 @@ final class MailSession: Identifiable {
     /// The selected message. Changing it opens the message in the reader and marks it read.
     var selectedMessageID: MessageID? {
         didSet {
+            // Opening a message ends a selection, and the next range starts from it.
+            if let selectedMessageID { resetSelection(to: key(of: selectedMessageID)) }
             guard selectedMessageID != oldValue else { return }
             // The list learns about the selection before the message is marked read: an open message must not
             // jump between sections.
@@ -73,6 +77,13 @@ final class MailSession: Identifiable {
         }
     }
 
+    /// Conversations chosen together; see `MailSession+Selection`. While there are any, no message is open.
+    var selection = ListSelection<ConversationKey>()
+    /// All conversations of the mailbox that are on this Mac. Known after ⌘A.
+    var everything: [ConversationKey]?
+    /// The part of the list column that a command wants the keyboard in.
+    private(set) var focusRequest: (field: ListFocus, number: Int) = (.list, 0)
+
     /// The connection to the server: online, no network, synchronizing. For the status line.
     private(set) var status = EngineStatus()
     /// The server no longer lets this mailbox in, or its credentials are gone. The mail stays readable, and unsent
@@ -81,6 +92,7 @@ final class MailSession: Identifiable {
     /// The mailbox is on the screen.
     var isActive = false {
         didSet {
+            if !isActive { resetSelection(to: selectedMessageID.map(key(of:))) }
             guard isActive, !oldValue else { return }
             if notice != nil { hideNoticeLater() }
             // The time runs only while the message is in front of the user.
@@ -148,6 +160,10 @@ final class MailSession: Identifiable {
         notifier.select = { [weak self] in await self?.worthNotifying($0) ?? [] }
         remoteImages.onChange = { [weak self] in self?.remoteImagesChanged() }
         search.containers = { [weak self] in self?.sidebar.searchContainers ?? [] }
+        messageList.onConversationsChanged = { [weak self] in self?.listChanged(from: $0) }
+        search.onResultsChanged = { [weak self] in self?.searchChanged(from: $0) }
+        // Another list, where the rows mean something else.
+        search.onActiveChanged = { [weak self] in self?.resetSelection() }
         directory.onChange = { [weak self] in self?.search.directoryChanged() }
         composers.onSent = { [weak self] id in self?.toast = .queued(id) }
         composers.archivesThread = { [weak self] in self?.leavingThread($0) ?? {} }
@@ -204,9 +220,9 @@ final class MailSession: Identifiable {
         })
         tasks.append(Task { [weak self] in
             do {
-                for try await actions in store.pendingActions(of: account).values {
+                for try await count in store.pendingActionCount(of: account).values {
                     guard let self, !Task.isCancelled else { return }
-                    self.pendingActionCount = actions.count
+                    self.pendingActionCount = count
                 }
             } catch {}
         })
@@ -225,9 +241,10 @@ final class MailSession: Identifiable {
             do {
                 for try await failed in store.failedActions(of: account).values {
                     guard let self, !Task.isCancelled else { return }
-                    for action in failed {
-                        self.showNotice(Self.failureText(action))
-                        try? await store.dismissFailedAction(action.id)
+                    // Of many messages refused at once, one notice.
+                    if let text = Self.failureText(failed) {
+                        self.showNotice(text)
+                        try? await store.dismissFailedActions(failed.map(\.id))
                     }
                 }
             } catch {}
@@ -313,7 +330,7 @@ final class MailSession: Identifiable {
     func selectAdjacentMessage(_ offset: Int) {
         let order = displayOrder
         guard !order.isEmpty else { return }
-        guard let current = selectedMessageID, let index = order.firstIndex(of: shownID(of: current)) else {
+        guard let current = selectedMessageID ?? cursorID, let index = order.firstIndex(of: shownID(of: current)) else {
             selectedMessageID = offset >= 0 ? order.first : order.last
             return
         }
@@ -343,7 +360,9 @@ final class MailSession: Identifiable {
         return all
     }
 
-    private func wholeConversations(_ ids: [MessageID]) -> [MessageID] {
+    /// - Parameter areWhole: `ids` already has all messages of the conversations.
+    private func wholeConversations(_ ids: [MessageID], areWhole: Bool = false) -> [MessageID] {
+        if areWhole { return ids }
         var seen = Set<MessageID>()
         return ids.flatMap { id in [id] + conversationRows(of: id).map(\.id) }.filter { seen.insert($0).inserted }
     }
@@ -381,10 +400,14 @@ final class MailSession: Identifiable {
         }
     }
 
-    /// Close the message (clear the selection).
+    /// Close the message, or drop the selection if there is one.
     func closeMessage() {
+        if hasSelection { return clearSelection() }
         selectedMessageID = nil
+        resetSelection()
     }
+
+    func focus(_ field: ListFocus) { focusRequest = (field, focusRequest.number + 1) }
 
     // MARK: - Composing
 
@@ -656,38 +679,38 @@ final class MailSession: Identifiable {
     }
 
     /// Remove from Inbox. If the message is open, the selection moves as the settings say.
-    func archive(_ ids: [MessageID]) {
-        let count = ids.count, ids = wholeConversations(ids)
+    /// - Parameter conversations: here and below, how many there are, if `ids` already has all their messages.
+    func archive(_ ids: [MessageID], conversations: Int? = nil) {
+        let count = conversations ?? ids.count, ids = wholeConversations(ids, areWhole: conversations != nil)
         // With labels, archiving removes the message only from Inbox: in another list it stays in place, and so
         // does the selection.
         let leavesList = !search.isActive && (capabilities.containerKind == .folders || selectedMailboxRole == .inbox)
         if leavesList { moveSelection(awayFrom: ids) }
-        perform(.archive(ids), undoTitle: "Archive", done: Self.phrase(count, "archived"))
+        perform(.archive(ids), undoTitle: "Archive", done: phrase(count, "archived"))
     }
 
-    func trash(_ ids: [MessageID]) {
-        let count = ids.count, ids = wholeConversations(ids)
+    func trash(_ ids: [MessageID], conversations: Int? = nil) {
+        let count = conversations ?? ids.count, ids = wholeConversations(ids, areWhole: conversations != nil)
         moveSelection(awayFrom: ids)
-        perform(.trash(ids), undoTitle: "Move to Trash", done: Self.phrase(count, "moved to Trash"))
+        perform(.trash(ids), undoTitle: "Move to Trash", done: phrase(count, "moved to Trash"))
     }
 
     /// Spam: to Junk, where the server learns from it.
-    func markJunk(_ ids: [MessageID]) {
-        let count = ids.count, ids = wholeConversations(ids)
+    func markJunk(_ ids: [MessageID], conversations: Int? = nil) {
+        let count = conversations ?? ids.count, ids = wholeConversations(ids, areWhole: conversations != nil)
         moveSelection(awayFrom: ids)
-        perform(.markJunk(ids), undoTitle: "Mark as Spam", done: Self.phrase(count, "marked as spam"))
+        perform(.markJunk(ids), undoTitle: "Mark as Spam", done: phrase(count, "marked as spam"))
     }
 
     /// "Not Spam", and out of Trash.
-    func moveToInbox(_ ids: [MessageID]) {
-        let count = ids.count, ids = wholeConversations(ids)
+    func moveToInbox(_ ids: [MessageID], conversations: Int? = nil) {
+        let count = conversations ?? ids.count, ids = wholeConversations(ids, areWhole: conversations != nil)
         moveSelection(awayFrom: ids)
-        perform(.moveToInbox(ids), undoTitle: "Move to Inbox", done: Self.phrase(count, "moved to Inbox"))
+        perform(.moveToInbox(ids), undoTitle: "Move to Inbox", done: phrase(count, "moved to Inbox"))
     }
 
-    /// - Parameter conversations: how many there are, if `ids` already has all their messages.
     func move(_ ids: [MessageID], to mailbox: MailboxID, conversations: Int? = nil) {
-        let count = conversations ?? ids.count, ids = wholeConversations(ids)
+        let count = conversations ?? ids.count, ids = wholeConversations(ids, areWhole: conversations != nil)
         let target = sidebar.node(for: mailbox)
         let current = search.isActive ? nil : selectedMailboxID.flatMap(sidebar.node(for:))
         // With labels these lists do not depend on where the message is, unless it is thrown away.
@@ -697,30 +720,32 @@ final class MailSession: Identifiable {
         // Out of the list of a label: the label is taken off.
         let source = current.flatMap { $0.role == nil && $0.kind == .labels ? $0.id : nil }
         perform(.move(ids, to: mailbox, from: source), undoTitle: "Move",
-                done: Self.phrase(count, "moved to \(target?.title ?? "another mailbox")"))
+                done: phrase(count, "moved to \(target?.title ?? "another mailbox")"))
     }
 
     func changeLabels(_ ids: [MessageID], add: [MailboxID], remove: [MailboxID], conversations: Int? = nil) {
-        let count = conversations ?? ids.count, ids = wholeConversations(ids)
+        let count = conversations ?? ids.count, ids = wholeConversations(ids, areWhole: conversations != nil)
         if !search.isActive, let current = selectedMailboxID, remove.contains(current) { moveSelection(awayFrom: ids) }
         let titles = (add.isEmpty ? remove : add).compactMap { sidebar.node(for: $0)?.title }
         let done = switch (titles.count, add.isEmpty, remove.isEmpty) {
-        case (1, false, true): Self.phrase(count, "labeled \(titles[0])")
-        case (1, true, false): Self.phrase(count, "no longer labeled \(titles[0])")
+        case (1, false, true): phrase(count, "labeled \(titles[0])")
+        case (1, true, false): phrase(count, "no longer labeled \(titles[0])")
         default: "Labels changed"
         }
         perform(.changeLabels(ids, add: add, remove: remove), undoTitle: "Label Change", done: done)
     }
 
-    private static func phrase(_ count: Int, _ what: String) -> String {
-        count == 1 ? "Conversation \(what)" : "\(count) conversations \(what)"
+    /// A search finds messages, a mailbox lists conversations.
+    func phrase(_ count: Int, _ what: String) -> String {
+        let noun = search.isActive ? "message" : "conversation"
+        return count == 1 ? "\(noun.capitalized) \(what)" : "\(count) \(noun)s \(what)"
     }
 
     // MARK: Deleting for good
 
     /// Asks first: there is no way back.
-    func askToDeletePermanently(_ ids: [MessageID]) {
-        deletionQuestion = .messages(wholeConversations(ids), conversations: ids.count)
+    func askToDeletePermanently(_ ids: [MessageID], conversations: Int? = nil) {
+        deletionQuestion = .messages(wholeConversations(ids, areWhole: conversations != nil), conversations: conversations ?? ids.count)
     }
 
     func canEmpty(_ node: MailboxNode) -> Bool {
@@ -759,9 +784,10 @@ final class MailSession: Identifiable {
     // MARK: Choosing a mailbox
 
     /// Opens the popover: where to move the conversations, or which labels they have.
-    func pickMailbox(_ kind: MailboxPicker.Kind, for ids: [MessageID], at anchor: MailboxPicker.Anchor) {
+    func pickMailbox(_ kind: MailboxPicker.Kind, for ids: [MessageID], conversations: Int? = nil, at anchor: MailboxPicker.Anchor) {
         guard !isClosed, !ids.isEmpty else { return }
-        picker = MailboxPicker(kind: kind, anchor: anchor, messages: wholeConversations(ids), conversations: ids.count, session: self)
+        picker = MailboxPicker(kind: kind, anchor: anchor, messages: wholeConversations(ids, areWhole: conversations != nil),
+                               conversations: conversations ?? ids.count, session: self)
     }
 
     func closePicker() { picker = nil }
@@ -799,7 +825,7 @@ final class MailSession: Identifiable {
 
     var lastUndoTitle: String? { undoable.last?.title }
 
-    /// Takes back the last action that moved messages or changed their labels.
+    /// Takes back the last action that had a banner, on however many messages it was.
     func undoLastAction() {
         guard !isClosed, let last = undoable.popLast() else { return }
         let engine = self.engine
@@ -827,10 +853,11 @@ final class MailSession: Identifiable {
     private static let undoToastTime: Duration = .seconds(7)
     private static let undoLimit = 20
 
-    // MARK: The selected conversation
+    // MARK: The selected conversations, or the open one
 
-    /// What can be done with it; nil if nothing is selected.
+    /// What can be done with them; nil if nothing is selected.
     var openActions: RowActions? {
+        if hasSelection { return RowActions(session: self) }
         guard let id = selectedMessageID else { return nil }
         if let header = reader.header, header.id == id { return RowActions(session: self, header: header) }
         return RowActions(session: self)
@@ -840,34 +867,49 @@ final class MailSession: Identifiable {
     var selectedRow: MessageRow? { selectedMessageID.flatMap(row(for:)).map(listedRow) }
 
     /// An action on the selected message (shortcuts, menu). Does nothing where the action makes no sense.
-    func archiveSelected() { if let id = selectedMessageID, openActions?.canArchive == true { archive([id]) } }
+    func archiveSelected() {
+        if openActions?.canArchive == true, let targets = selectedTargets { archive(targets.messages, conversations: targets.conversations) }
+    }
 
     /// In Trash the same key deletes for good.
     func trashSelected() {
-        guard let id = selectedMessageID, let actions = openActions else { return }
+        guard let targets = selectedTargets, let actions = openActions else { return }
         if actions.canTrash {
-            trash([id])
+            trash(targets.messages, conversations: targets.conversations)
         } else if actions.canDeletePermanently {
-            askToDeletePermanently([id])
+            askToDeletePermanently(targets.messages, conversations: targets.conversations)
         } else {
             showNotice("This account doesn’t let apps delete messages permanently. The mail service empties Trash itself.")
         }
     }
 
     func toggleJunkSelected() {
-        guard let id = selectedMessageID, let actions = openActions else { return }
-        if actions.isJunk { moveToInbox([id]) } else if actions.canMarkJunk { markJunk([id]) }
+        guard let targets = selectedTargets, let actions = openActions else { return }
+        if actions.isJunk {
+            moveToInbox(targets.messages, conversations: targets.conversations)
+        } else if actions.canMarkJunk {
+            markJunk(targets.messages, conversations: targets.conversations)
+        }
     }
 
-    func restoreSelected() { if let id = selectedMessageID, openActions?.canRestore == true { moveToInbox([id]) } }
+    func restoreSelected() {
+        if openActions?.canRestore == true, let targets = selectedTargets { moveToInbox(targets.messages, conversations: targets.conversations) }
+    }
 
     func pickMailboxForSelected(_ kind: MailboxPicker.Kind) {
-        guard let id = selectedMessageID, let actions = openActions, kind == .move ? actions.canMove : actions.canLabel else { return }
-        pickMailbox(kind, for: [id], at: .toolbar)
+        guard let actions = openActions, kind == .move ? actions.canMove : actions.canLabel, let targets = selectedTargets else { return }
+        pickMailbox(kind, for: targets.messages, conversations: targets.conversations, at: .toolbar)
     }
 
-    func toggleFlaggedSelected() { if let id = selectedMessageID { toggleFlagged(id) } }
-    func toggleReadSelected() { if let id = selectedMessageID { toggleRead(id) } }
+    /// Of a mixed selection, first all get the flag, then all lose it.
+    func toggleFlaggedSelected() {
+        if hasSelection { setFlaggedPicked(marks.hasUnflagged) } else if let id = selectedMessageID { toggleFlagged(id) }
+    }
+
+    /// Of a mixed selection, first all become read, then all unread.
+    func toggleReadSelected() {
+        if hasSelection { setReadPicked(marks.hasUnread) } else if let id = selectedMessageID { toggleRead(id) }
+    }
 
     /// Hands the intent to the engine: the database changes at once, the action goes to the server from the
     /// queue (later if there is no network).
@@ -893,6 +935,7 @@ final class MailSession: Identifiable {
 
     /// The message is about to leave the list: open what the settings say instead.
     private func moveSelection(awayFrom ids: [MessageID]) {
+        if leaveSelection(with: ids) { return }
         guard let current = selectedMessageID, ids.contains(current) else { return }
         // Selecting marks as read, and nobody sees the neighbour while another mailbox is on the screen.
         guard isActive else {
@@ -919,7 +962,8 @@ final class MailSession: Identifiable {
         }
     }
 
-    private static func failureText(_ item: ActionItem) -> String {
+    private static func failureText(_ items: [ActionItem]) -> String? {
+        guard let item = items.last else { return nil }
         let what = switch item.action {
         case .setRead(true): "mark as read"
         case .setRead(false): "mark as unread"
@@ -933,7 +977,7 @@ final class MailSession: Identifiable {
         case .relabel: "change the labels of"
         case .deletePermanently: "delete"
         }
-        let subject = item.messageSubject.isEmpty ? "the message" : "“\(item.messageSubject)”"
+        let subject = items.count > 1 ? "\(items.count) messages" : item.messageSubject.isEmpty ? "the message" : "“\(item.messageSubject)”"
         let reason = item.failure?.message ?? ""
         return "Couldn’t \(what) \(subject). \(reason)"
     }
@@ -1014,10 +1058,17 @@ final class MailSession: Identifiable {
             return true
         }
         guard !(window.firstResponder is NSText) else { return false }
+        // In the text of a message these select the text.
+        let isInText = window.firstResponder?.isInWebView == true
         let modifiers = event.modifierFlags.intersection([.command, .control, .option, .shift])
         switch (event.keyCode, modifiers) {
-        case (38, []): selectAdjacentMessage(1)            // J
-        case (40, []): selectAdjacentMessage(-1)           // K
+        case (38, []): moveCursor(1)                       // J
+        case (40, []): moveCursor(-1)                      // K
+        case (7, []) where !event.isARepeat: toggleSelectionAtCursor()   // X
+        case (53, []) where hasSelection: clearSelection()               // Esc
+        case (0, .command) where !isInText: selectAllRows()              // ⌘A
+        case (125, .shift) where !isInText: extendSelection(by: 1)       // ⇧↓
+        case (126, .shift) where !isInText: extendSelection(by: -1)      // ⇧↑
         case (14, []) where !event.isARepeat: archiveSelected()        // E
         case (1, []) where !event.isARepeat: toggleFlaggedSelected()   // S
         case (32, []) where !event.isARepeat: toggleReadSelected()     // U
@@ -1084,6 +1135,17 @@ final class MailSession: Identifiable {
         await composers.closeAll()
         close()
         await engine.stop()
+    }
+}
+
+private extension NSResponder {
+    var isInWebView: Bool {
+        var view = self as? NSView
+        while let current = view {
+            if current is WKWebView { return true }
+            view = current.superview
+        }
+        return false
     }
 }
 

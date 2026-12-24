@@ -9,6 +9,10 @@ final class MailDrag {
     struct Load: Equatable {
         var messages: [MessageID]
         var title: String
+        /// How many, if `messages` are all messages of theirs.
+        var conversations: Int?
+        /// The row under the pointer.
+        var origin: MessageID?
     }
 
     private(set) var load: Load?
@@ -78,21 +82,31 @@ struct MailDragOverlay: View {
     }
 }
 
+extension MailSession {
+    /// The selection if the row is in it.
+    func dragLoad(_ row: MessageRow) -> MailDrag.Load {
+        let targets = targets(of: row.id)
+        let title = targets.conversations.map { "\($0) \(search.isActive ? "message" : "conversation")\($0 == 1 ? "" : "s")" }
+        return .init(messages: targets.messages, title: title ?? (row.subject.isEmpty ? "(No Subject)" : row.subject),
+                     conversations: targets.conversations, origin: row.id)
+    }
+}
+
 extension View {
     /// The row can be dragged to a mailbox of the sidebar.
     func draggableToSidebar(_ row: MessageRow, session: MailSession) -> some View {
         gesture(DragGesture(minimumDistance: 6, coordinateSpace: .global)
             .onChanged { value in
                 guard RowActions(session: session).canMove else { return }
-                let load = MailDrag.Load(messages: [row.id], title: row.subject.isEmpty ? "(No Subject)" : row.subject)
+                let load = session.drag.load ?? session.dragLoad(row)
                 session.drag.drag(load, to: value.location) { session.canDrop(on: $0) }
             }
             .onEnded { _ in
                 let load = session.drag.load
-                if let mailbox = session.drag.finish(), let load { session.move(load.messages, to: mailbox) }
+                if let mailbox = session.drag.finish(), let load { session.move(load.messages, to: mailbox, conversations: load.conversations) }
             })
             // The message has left the list: nobody will report the end of the drag.
-            .onDisappear { if session.drag.load?.messages.contains(row.id) == true { session.drag.cancel() } }
+            .onDisappear { if session.drag.load?.origin == row.id { session.drag.cancel() } }
     }
 
     /// The row of the sidebar takes dragged messages.

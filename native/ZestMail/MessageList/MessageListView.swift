@@ -28,6 +28,7 @@ struct MessageListView: View {
             }
             LocalDraftsStrip(session: session)
             EmptyMailboxBar(session: session)
+            SelectAllBar(session: session)
             ZStack {
                 // During a search the container's list stays in place so as not to lose the scroll position.
                 MailboxRows(session: session, focus: $focus)
@@ -52,6 +53,7 @@ struct MessageListView: View {
             list.retryIfFailed()
         }
         .onChange(of: session.selectedMailboxID) { focus = .list }
+        .onChange(of: session.focusRequest.number) { focus = session.focusRequest.field }
         .onChange(of: session.status.lastSyncedAt) { list.retryIfFailed() }
     }
 
@@ -63,18 +65,21 @@ struct MessageListView: View {
         // Navigation repeats while a key is held, actions don't: otherwise a stuck "e" would go through the
         // whole mailbox.
         switch press.key {
-        case .downArrow: session.selectAdjacentMessage(1); return .handled
-        case .upArrow: session.selectAdjacentMessage(-1); return .handled
+        case .downArrow, .upArrow:
+            let offset = press.key == .downArrow ? 1 : -1
+            if press.modifiers.contains(.shift) { session.extendSelection(by: offset) } else { session.selectAdjacentMessage(offset) }
+            return .handled
         case .escape:
             guard press.phase == .down else { return .handled }
-            if session.search.isActive { session.search.clear() } else { session.closeMessage() }
+            if session.search.isActive, !session.hasSelection { session.search.clear() } else { session.closeMessage() }
             return .handled
         default: break
         }
         // The second characters are the same keys in the Russian layout.
         switch press.characters.lowercased() {
-        case "j", "о": session.selectAdjacentMessage(1)
-        case "k", "л": session.selectAdjacentMessage(-1)
+        case "j", "о": session.moveCursor(1)
+        case "k", "л": session.moveCursor(-1)
+        case "x", "ч": if press.phase == .down { session.toggleSelectionAtCursor() }
         case "e", "у": if press.phase == .down { session.archiveSelected() }
         case "#", "№", "\u{8}", "\u{7F}", "\u{F728}":
             if press.phase == .down { session.trashSelected() }
@@ -114,6 +119,9 @@ private struct MailboxRows: View {
             .onChange(of: session.selectedMessageID) { _, id in
                 // Minimal scrolling: the row simply becomes visible.
                 if let id = id.flatMap(list.rowID(for:)) { proxy.scrollTo(ListItemID.row(id)) }
+            }
+            .onChange(of: session.cursorID) { _, id in
+                if let id, session.hasSelection, !session.search.isActive { proxy.scrollTo(ListItemID.row(id)) }
             }
             // Back from another mailbox: the open message is in sight again.
             .onAppear {
@@ -195,12 +203,12 @@ private struct MailboxRows: View {
 
     private func row(_ row: MessageRow, previous: MessageID?, showRecipients: Bool, lastID: MessageID?,
                      selectedID: MessageID?) -> some View {
-        MessageRowView(row: row, showRecipients: showRecipients, isSelected: selectedID == row.id,
+        MessageRowView(row: row, showRecipients: showRecipients, isSelected: selectedID == row.id || session.isPicked(row.id),
                        session: session, note: note(row),
-                       showsDivider: previous != nil && previous != selectedID)
+                       showsDivider: previous.map { $0 != selectedID && !session.isPicked($0) } ?? false)
             .onTapGesture {
                 focus.wrappedValue = .list
-                session.openConversation(row.id)
+                if !session.selectWithClick(row.id) { session.openConversation(row.id) }
             }
             .onAppear {
                 // The last row is on the screen: load the next page.
@@ -283,6 +291,9 @@ private struct SearchRows: View {
             .onChange(of: session.selectedMessageID) { _, id in
                 if let id, search.row(for: id) != nil { proxy.scrollTo(ListItemID.row(id)) }
             }
+            .onChange(of: session.cursorID) { _, id in
+                if let id, session.hasSelection { proxy.scrollTo(ListItemID.row(id)) }
+            }
             .onChange(of: search.query) { proxy.scrollTo(Self.topID, anchor: .top) }
             .onChange(of: search.person) { proxy.scrollTo(Self.topID, anchor: .top) }
         }
@@ -329,11 +340,12 @@ private struct SearchRows: View {
     private func row(_ row: MessageRow, previous: MessageID?, note: String? = nil, highlighter: SearchHighlighter?,
                      matches: MessageRowView.Matches? = nil) -> some View {
         MessageRowView(row: row, showRecipients: row.from.first.map(session.isOwn) ?? false,
-                       isSelected: session.selectedMessageID == row.id, session: session, highlighter: highlighter,
+                       isSelected: session.selectedMessageID == row.id || session.isPicked(row.id), session: session, highlighter: highlighter,
                        note: note, matches: matches,
-                       showsDivider: previous != nil && previous != session.selectedMessageID)
+                       showsDivider: previous.map { $0 != session.selectedMessageID && !session.isPicked($0) } ?? false)
             .onTapGesture {
                 focus.wrappedValue = .list
+                if session.selectWithClick(row.id) { return }
                 session.search.remember()
                 session.selectedMessageID = row.id
             }

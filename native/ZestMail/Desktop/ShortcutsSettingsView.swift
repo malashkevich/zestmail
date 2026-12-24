@@ -1,8 +1,8 @@
 import SwiftUI
 import ZestCore
 
-/// The keys the app knows, for reference. They are handled in `ZestMailApp` (the menus), `MailSession.handleKey`,
-/// `MessageListView`, `CalendarModel.handleKey` and `ComposeWindow`: keep the lists together.
+/// The keys the app knows, for reference. Those of commands come from `CommandRegistry`; the rest, listed here, only move
+/// around or belong to the calendar and to a message being written.
 struct ShortcutsSettingsView: View {
     let preferences: PreferencesModel
 
@@ -12,7 +12,8 @@ struct ShortcutsSettingsView: View {
         let keys: [String]
         var id: String { title }
 
-        init(_ title: String, _ keys: String...) { self.title = title; self.keys = keys }
+        init(_ title: String, _ keys: String...) { self.init(title, keys: keys) }
+        init(_ title: String, keys: [String]) { self.title = title; self.keys = keys }
     }
 
     var body: some View {
@@ -23,7 +24,7 @@ struct ShortcutsSettingsView: View {
                     group("Writing", writing)
                 }
                 VStack(spacing: SettingsLayout.sectionSpacing) {
-                    group("Everywhere", Self.everywhere)
+                    group("Everywhere", everywhere)
                     group("Calendar", Self.calendar)
                 }
             }
@@ -31,17 +32,20 @@ struct ShortcutsSettingsView: View {
     }
 
     private var mail: [Shortcut] {
-        let isSender = preferences.value.replyKey == .sender
-        return [
-            Shortcut("Next message", "↓", "J"), Shortcut("Previous message", "↑", "K"),
-            Shortcut("Reply", isSender ? "R" : "A"), Shortcut("Reply all", isSender ? "A" : "R"), Shortcut("Forward", "F"),
-            Shortcut("New message", "C"), Shortcut("Archive", "E"), Shortcut("Move to Trash", "⌫", "#"),
-            Shortcut("Spam or not spam", "!"), Shortcut("Move to…", "V"), Shortcut("Labels", "L"),
-            Shortcut("Flag", "S"), Shortcut("Mark as read or unread", "U"), Shortcut("Search", "/"),
-            Shortcut("Undo archive, move, label", "⌘Z"),
-            Shortcut("Close message or search", "Esc"), Shortcut("Answer yes, maybe, no", "Y", "M", "N"),
-            Shortcut("Show or hide HubSpot", "⇧H"),
-        ]
+        [Shortcut("Next message", "↓", "J"), Shortcut("Previous message", "↑", "K"), Shortcut("Select several", "⇧↓", "⇧↑", "⇧ click"),
+         Shortcut("Add to selection", "X", "⌘ click")]
+            + commands([.writing, .message, .list], except: ["list.select", "message.deletePermanently", "list.clearSelection", "list.clearSearch"])
+            + [Shortcut("Close message, search or selection", "Esc"), Shortcut("Answer yes, maybe, no", "Y", "M", "N")]
+    }
+
+    private var everywhere: [Shortcut] {
+        commands([.app, .go]) + [Shortcut("Switch mailbox", "⌘1 – ⌘9"), Shortcut("Settings", "⌘,")]
+    }
+
+    private func commands(_ sections: Set<AppCommand.Section>, except hidden: Set<String> = []) -> [Shortcut] {
+        CommandRegistry.all.filter { sections.contains($0.section) && !hidden.contains($0.id) }
+            .map { Shortcut($0.title.replacingOccurrences(of: "…", with: ""), keys: $0.keys(preferences.value)) }
+            .filter { !$0.keys.isEmpty }
     }
 
     private var writing: [Shortcut] {
@@ -51,13 +55,6 @@ struct ShortcutsSettingsView: View {
             Shortcut("Bold", "⌘B"), Shortcut("Italic", "⌘I"), Shortcut("Underline", "⌘U"),
         ]
     }
-
-    private static let everywhere = [
-        Shortcut("New message or event", "⌘N"), Shortcut("Quick add event", "⇧⌘N"), Shortcut("Event from message", "⇧⌘E"),
-        Shortcut("Refresh", "⌘R"), Shortcut("Mail", "⌥⌘1"), Shortcut("Calendar", "⌥⌘2"), Shortcut("Contacts", "⌥⌘3"),
-        Shortcut("Switch mailbox", "⌘1 – ⌘9"),
-        Shortcut("Settings", "⌘,"),
-    ]
 
     private static let calendar = [
         Shortcut("Today", "T"), Shortcut("Day, week, month", "D", "W", "M"), Shortcut("Earlier", "←", "K"), Shortcut("Later", "→", "J"),
@@ -80,20 +77,5 @@ struct ShortcutsSettingsView: View {
                 .accessibilityElement(children: .combine)
             }
         }
-    }
-}
-
-private struct KeyCap: View {
-    let text: String
-
-    var body: some View {
-        Text(text)
-            .font(Theme.Font.caption)
-            .foregroundStyle(Theme.Palette.textSecondary)
-            .padding(.horizontal, 6)
-            .frame(minWidth: 22, minHeight: 22)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(Theme.Palette.listBackground))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.small).strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 1))
-            .fixedSize()
     }
 }

@@ -58,10 +58,13 @@ final class MessageListModel {
     private let owner: String
     private let settings: MailboxSettings
     private var positions: [MessageID: Int] = [:]
-    private var conversations: [ListConversation] = []
+    private(set) var conversations: [ListConversation] = []
+    private var conversationAt: [ConversationKey: Int] = [:]
+    /// The rows have changed; the conversations before it.
+    @ObservationIgnored var onConversationsChanged: ([ListConversation]) -> Void = { _ in }
     private var conversationOf: [MessageID: Int] = [:]
     /// Drafts are written one by one even in one thread.
-    private var groupsByThread = true
+    private(set) var groupsByThread = true
     private var paging = MailboxPaging()
     private var limit = MessageListModel.step
     /// Smart Inbox sorts everything in the database at once, up to this many messages. Otherwise Important
@@ -131,6 +134,9 @@ final class MessageListModel {
     /// entirely, and the list would download mail without showing anything: then only by a button.
     var loadsMoreByItself: Bool { !sections.contains { $0.isCollapsed == true } }
 
+    /// Everything the server has is in the database.
+    var isComplete: Bool { paging.reachedEnd }
+
     var hasMore: Bool { mailboxID != nil && (rows.count >= window || !paging.reachedEnd) }
 
     func row(for id: MessageID) -> MessageRow? {
@@ -141,6 +147,11 @@ final class MessageListModel {
     func conversation(of id: MessageID) -> ListConversation? {
         conversationOf[id].map { conversations[$0] }
     }
+
+    func conversation(for key: ConversationKey) -> ListConversation? { conversationAt[key].map { conversations[$0] } }
+
+    /// There are older messages in the database than the last row.
+    var isCutOff: Bool { rows.count >= window }
 
     /// The row on the screen that stands for this message.
     func rowID(for id: MessageID) -> MessageID? { conversation(of: id)?.messages[0].id }
@@ -334,12 +345,16 @@ final class MessageListModel {
         positions.reserveCapacity(rows.count)
         for (offset, row) in rows.enumerated() { positions[row.id] = offset }
         self.positions = positions
+        let old = conversations
         conversations = ListConversation.group(rows, byThread: groupsByThread)
         conversationOf = [:]
+        conversationAt = [:]
         for (offset, conversation) in conversations.enumerated() {
+            conversationAt[conversation.id] = offset
             for message in conversation.messages { conversationOf[message.id] = offset }
         }
         regroup()
+        onConversationsChanged(old)
     }
 
     private func apply(_ state: InboxState) {

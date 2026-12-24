@@ -33,7 +33,7 @@ extension DebugSupport {
 
 /// While it lasts, the window says that it is key and its app that it is active.
 @MainActor
-private struct PretendKey {
+struct PretendKey {
     private var replaced: [(method: Method, original: IMP)] = []
 
     init(_ window: NSWindow) {

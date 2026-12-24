@@ -70,6 +70,11 @@ final class AppModel {
     let preferences: PreferencesModel
     /// Brings the main window back, even if the user has closed it. Set by the window itself.
     var showMainWindow: () -> Void = {}
+    /// Open the other windows. Set by the main window.
+    @ObservationIgnored var openContacts: () -> Void = {}
+    @ObservationIgnored var openSettings: () -> Void = {}
+    /// ⌘K.
+    let palette: PaletteModel
     /// Opens a link outside the app. Replaceable for checks.
     @ObservationIgnored var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
 
@@ -100,10 +105,12 @@ final class AppModel {
         isInboxSectionCollapsed = environment.settings.bool(forKey: Self.inboxCollapsedKey)
         section = environment.settings.string(forKey: Self.sectionKey).flatMap(Section.init) ?? .mail
         settingsPane = environment.settings.string(forKey: Self.settingsPaneKey).flatMap(SettingsPane.init) ?? .general
+        palette = PaletteModel(settings: environment.settings)
         signIn = AccountSignIn(providers: environment.providers)
         loginItem = LoginItem(service: environment.loginItem)
         mailHandler = MailHandler(service: environment.mailHandler)
         preferences = PreferencesModel(settings: environment.settings)
+        palette.attach(self)
         preferences.onChange = { [weak self] in self?.preferencesChanged(from: $0) }
         (environment.notifications as? SystemNotifications)?.onResponse = { [weak self] in self?.respond(to: $0) }
         signIn.accept = { [weak self] in try await self?.signedIn(to: $0) }
@@ -293,6 +300,24 @@ final class AppModel {
             let isAmbiguous = count[session.email.lowercased(), default: 0] > 1
             if session.name.isAmbiguous != isAmbiguous { session.name.isAmbiguous = isAmbiguous }
         }
+    }
+
+    // MARK: - Commands
+
+    /// Everything that comes from servers.
+    func refresh() {
+        session?.refresh()
+        calendar?.refresh()
+        contacts?.refresh()
+    }
+
+    /// An event typed as a line of text, from either section.
+    func quickAddEvent() {
+        guard session != nil, let calendar else { return }
+        showMainWindow()
+        section = .calendar
+        // The field would be under the open editor.
+        if calendar.editor.form == nil { calendar.quickAdd.open() }
     }
 
     // MARK: - Switching

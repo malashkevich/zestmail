@@ -3,6 +3,7 @@ import SwiftUI
 struct RootView: View {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         Group {
@@ -37,6 +38,9 @@ struct RootView: View {
         .onAppear {
             let openWindow = self.openWindow
             model.showMainWindow = { openWindow(id: "main") }
+            model.openContacts = { openWindow(id: ContactsView.windowID) }
+            let openSettings = self.openSettings
+            model.openSettings = { openSettings() }
         }
         // Runs again when a closed window is reopened; both calls ignore a repeat.
         .task {
@@ -70,7 +74,7 @@ struct MainView: View {
                 MessageListView(model: model, session: session)
                     .frame(width: clamp(listWidth, Theme.Layout.listWidth))
                 ColumnResizer(width: $listWidth, range: Theme.Layout.listWidth)
-                ReaderView(session: session)
+                ReaderView(model: model, session: session)
                     .frame(minWidth: Theme.Layout.readerMinWidth, maxWidth: .infinity)
             }
         }
@@ -111,6 +115,7 @@ struct MainView: View {
         .animation(.easeOut(duration: 0.18), value: calendarToast)
         .animation(.easeOut(duration: 0.18), value: session.actionToast)
         .overlay { MailDragOverlay(drag: session.drag) }
+        .overlay { if model.palette.isOpen { PaletteView(palette: model.palette) } }
     }
 
     /// In the mail too: an invitation is answered there, and the way back must not disappear with the section.

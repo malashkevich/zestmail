@@ -8,6 +8,7 @@ import SwiftUI
 /// The reader: one flat sheet. A row of flat buttons at the top, the subject with its chips and the message
 /// below, a floating reply dock at the bottom.
 struct ReaderView: View {
+    let model: AppModel
     let session: MailSession
     @Environment(\.colorScheme) private var colorScheme
 
@@ -61,6 +62,7 @@ struct ReaderView: View {
     @ViewBuilder
     private var content: some View {
         switch reader.state {
+        case .empty where session.hasSelection: SelectionSummary(model: model, session: session)
         case .empty:
             StateMessage(systemImage: "envelope", title: "No Message Selected",
                          message: "Choose a message from the list. Use ↑ and ↓ to move between messages.")
@@ -155,13 +157,14 @@ private struct ReaderToolbar: View {
     }
 
     private func bar(hasLabels: Bool, hasHubspot: Bool) -> some View {
-        let hasMessage = header != nil
+        // With several conversations chosen no message is open, and the buttons are about all of them.
+        let hasMessage = header != nil || session.hasSelection
         let actions = header.map { RowActions(session: session, header: $0) } ?? RowActions(session: session)
         let hasLabels = hasLabels && session.capabilities.customLabels
         // The buttons act on the whole conversation.
-        let row = header.map { session.listedRow($0.row) }
-        let isFlagged = row?.isFlagged == true
-        let isUnread = row?.isRead == false
+        let row = header.map { session.listedRow($0.row) }, marks = session.marks
+        let isFlagged = session.hasSelection ? !marks.hasUnflagged : row?.isFlagged == true
+        let isUnread = session.hasSelection ? marks.hasUnread : row?.isRead == false
         return HStack(spacing: Theme.Space.xxs) {
             ToolButton(systemImage: "xmark", help: ActionHint.text("Close", key: "Esc"),
                        isEnabled: hasMessage) { session.closeMessage() }
@@ -170,48 +173,48 @@ private struct ReaderToolbar: View {
             if actions.canRestore {
                 ToolButton(systemImage: "tray.and.arrow.down",
                            help: actions.isJunk ? ActionHint.text("Not Spam", key: "!") : "Move to Inbox", isEnabled: hasMessage) {
-                    act { session.moveToInbox([$0]) }
+                    act { actions.isJunk ? session.toggleJunkSelected() : session.restoreSelected() }
                 }
             } else {
                 ToolButton(systemImage: "archivebox", help: ActionHint.text("Archive", key: "E"),
                            isEnabled: hasMessage && actions.canArchive) {
-                    act { session.archive([$0]) }
+                    act { session.archiveSelected() }
                 }
                 .keyboardShortcut("e", modifiers: [])
             }
             if actions.canTrash || actions.canDeletePermanently {
                 ToolButton(systemImage: "trash", help: ActionHint.text(actions.canTrash ? "Move to Trash" : "Delete Permanently…", key: "#"),
                            isEnabled: hasMessage) {
-                    act { _ in session.trashSelected() }
+                    act { session.trashSelected() }
                 }
                 .keyboardShortcut("#", modifiers: [])
             }
             if actions.canMarkJunk {
                 ToolButton(systemImage: "xmark.bin", help: ActionHint.text("Mark as Spam", key: "!"), isEnabled: hasMessage) {
-                    act { session.markJunk([$0]) }
+                    act { session.toggleJunkSelected() }
                 }
             }
             ToolSplit()
             ToolButton(systemImage: isFlagged ? "flag.fill" : "flag",
                        help: ActionHint.text(isFlagged ? "Unflag" : "Flag", key: "S"),
                        isEnabled: hasMessage, isActive: isFlagged, activeTint: Theme.Palette.flag) {
-                act { session.toggleFlagged($0) }
+                act { session.toggleFlaggedSelected() }
             }
             .keyboardShortcut("s", modifiers: [])
             ToolButton(systemImage: isUnread ? "envelope.open" : "envelope.badge",
                        help: ActionHint.text(isUnread ? "Mark as Read" : "Mark as Unread", key: "U"),
                        isEnabled: hasMessage) {
-                act { session.toggleRead($0) }
+                act { session.toggleReadSelected() }
             }
             .keyboardShortcut("u", modifiers: [])
             unavailable("clock", "Snooze", key: "H")
             ToolButton(systemImage: "folder", help: ActionHint.text("Move to…", key: "V"), isEnabled: hasMessage && actions.canMove) {
-                act { session.pickMailbox(.move, for: [$0], at: .toolbar) }
+                act { session.pickMailboxForSelected(.move) }
             }
             .mailboxPicker(session, at: .toolbar, kinds: hasLabels ? [.move] : [.move, .labels])
             if hasLabels {
                 ToolButton(systemImage: "tag", help: ActionHint.text("Labels…", key: "L"), isEnabled: hasMessage && actions.canLabel) {
-                    act { session.pickMailbox(.labels, for: [$0], at: .toolbar) }
+                    act { session.pickMailboxForSelected(.labels) }
                 }
                 .mailboxPicker(session, at: .toolbar, kinds: [.labels])
             }
@@ -226,12 +229,12 @@ private struct ReaderToolbar: View {
         .padding(.horizontal, 10)
     }
 
-    /// Take the message from the model at the moment of the press, not from `header`: `keyboardShortcut` may
-    /// keep a closure from the previous state of the view, and the E key would archive the previous message.
+    /// The actions take their messages from the model at the moment of the press, not from `header`: `keyboardShortcut`
+    /// may keep a closure from the previous state of the view, and the E key would archive the previous message.
     /// The keys are plain letters: typed in a text field (search), they are not a command.
-    private func act(_ action: (MessageID) -> Void) {
+    private func act(_ action: () -> Void) {
         let isTyping = NSApp.currentEvent?.type == .keyDown && NSApp.keyWindow?.firstResponder is NSText
-        if let id = session.reader.currentRow?.id, !isTyping { action(id) }
+        if session.hasTarget, !isTyping { action() }
     }
 
     private func unavailable(_ icon: String, _ title: String, key: String?) -> some View {
