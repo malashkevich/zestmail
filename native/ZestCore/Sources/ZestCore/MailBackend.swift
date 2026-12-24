@@ -221,8 +221,14 @@ public struct ConnectedAccount: Sendable {
     public var backend: any MailBackend
     /// The calendars of the same account. nil: this kind of account has none.
     public var calendar: (any CalendarBackend)?
-    public init(kind: String, email: String, backend: any MailBackend, calendar: (any CalendarBackend)? = nil) {
+    /// The addresses the server lets the owner write from. nil: the server does not tell, the user adds them by hand.
+    public var identities: (any IdentityBackend)?
+    /// The address book of the same account. nil: this kind of account has none, only contacts kept on this Mac.
+    public var contacts: (any ContactsBackend)?
+    public init(kind: String, email: String, backend: any MailBackend, calendar: (any CalendarBackend)? = nil,
+                identities: (any IdentityBackend)? = nil, contacts: (any ContactsBackend)? = nil) {
         self.kind = kind; self.email = email; self.backend = backend; self.calendar = calendar
+        self.identities = identities; self.contacts = contacts
     }
 }
 
