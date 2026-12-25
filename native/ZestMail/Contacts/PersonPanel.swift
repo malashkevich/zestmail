@@ -223,12 +223,13 @@ struct PersonActions: View {
                     .buttonStyle(SubtleButtonStyle(height: height))
                     .help("Add to Contacts. The contact stays on this Mac.")
             } else if isCompact, let address = person.address {
-                Button("Contact") { model.showPerson(address) }
+                Button { model.showPerson(address) } label: { Image(systemName: "person.crop.circle") }
                     .buttonStyle(SubtleButtonStyle(height: height))
                     .help("Show in Contacts")
+                    .accessibilityLabel("Show in Contacts")
             }
             Button { model.searchMail(with: person.emails) } label: {
-                // Four words do not fit into the narrowest panel.
+                // Five words do not fit into the narrowest panel.
                 if isCompact { Image(systemName: "magnifyingglass") } else { Text("Search Mail") }
             }
                 .buttonStyle(SubtleButtonStyle(height: height))
