@@ -18,6 +18,7 @@ enum Schema {
         migrator.registerMigration("v13-scheduler") { db in try db.execute(sql: v13) }
         migrator.registerMigration("v14-screening") { db in try db.execute(sql: v14) }
         migrator.registerMigration("v15-people") { db in try db.execute(sql: v15) }
+        migrator.registerMigration("v16-splits") { db in try db.execute(sql: v16) }
         return migrator
     }
 
@@ -711,5 +712,23 @@ enum Schema {
     CREATE TRIGGER person_note_last_account AFTER DELETE ON account WHEN NOT EXISTS (SELECT 1 FROM account) BEGIN
         DELETE FROM person_note;
     END;
+    """
+
+    private static let v16 = """
+    -- Tabs over the list of Inbox, each with the mail one search finds.
+    CREATE TABLE inbox_split (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        -- From left to right. A conversation belongs to the first split that matches it.
+        position INTEGER NOT NULL,
+        name TEXT NOT NULL,
+        -- As typed: what "7d" or "in:work" means is worked out anew every time.
+        query TEXT NOT NULL,
+        icon TEXT,
+        color INTEGER,
+        keeps_in_main INTEGER NOT NULL DEFAULT 0,
+        notifies INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE INDEX inbox_split_account ON inbox_split(account_id, position);
     """
 }

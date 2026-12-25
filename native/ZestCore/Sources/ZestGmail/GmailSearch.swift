@@ -42,6 +42,7 @@ enum GmailSearchQuery {
         case .subject(let text): return value(text).map { "\(minus)subject:\($0)" }
         case .text(let text): return value(text).map { minus + $0 }
         case .filename(let text): return value(text).map { "\(minus)filename:\($0)" }
+        case .local: return nil
         case .hasAttachment: return minus + "has:attachment"
         case .isUnread: return condition.isNegated ? "is:read" : "is:unread"
         case .isFlagged: return minus + "is:starred"

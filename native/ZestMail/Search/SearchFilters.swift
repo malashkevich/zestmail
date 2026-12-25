@@ -42,6 +42,9 @@ extension SearchFilter {
         case .text(let text): return (not ? "Without “" : "“") + text + "”"
         case .filename(let name): return (not ? "No file " : "File ") + name
         case .hasAttachment: return not ? "No attachments" : "Has attachment"
+        case .local(.vip): return not ? "Not from VIPs" : "From VIPs"
+        case .local(.mailingList): return not ? "No newsletters" : "Newsletters"
+        case .local(.invitation): return not ? "No invitations" : "Has invitation"
         case .isUnread: return not ? "Read" : "Unread"
         case .isFlagged: return not ? "Not starred" : "Starred"
         case let .date(from, until):
@@ -61,21 +64,23 @@ extension SearchFilter {
 
 /// The recognized operators under the search field. They stay in its text; the cross takes one out of there.
 struct SearchFilterRow: View {
-    let search: SearchModel
+    let filters: [SearchFilter]
+    /// On both sides, inside what scrolls.
+    var margin = Theme.Space.m
+    let remove: (SearchFilter) -> Void
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(spacing: Theme.Space.xs) {
-                ForEach(search.filters) { filter in
-                    SearchFilterChip(filter: filter) { search.remove(filter) }
+                ForEach(filters) { filter in
+                    SearchFilterChip(filter: filter) { remove(filter) }
                 }
             }
-            .padding(.horizontal, Theme.Space.m)
+            .padding(.horizontal, margin)
         }
         .scrollIndicators(.hidden)
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
         .frame(height: 24)
-        .padding(.bottom, Theme.Space.s)
     }
 }
 

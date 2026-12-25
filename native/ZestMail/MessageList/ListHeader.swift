@@ -42,7 +42,10 @@ struct ListHeader: View {
                 .padding(.horizontal, Theme.Space.m)
                 .padding(.bottom, Theme.Space.s)
             }
-            if !session.search.filters.isEmpty { SearchFilterRow(search: session.search) }
+            if !session.search.filters.isEmpty {
+                SearchFilterRow(filters: session.search.filters) { session.search.remove($0) }
+                    .padding(.bottom, Theme.Space.s)
+            }
         }
     }
 }

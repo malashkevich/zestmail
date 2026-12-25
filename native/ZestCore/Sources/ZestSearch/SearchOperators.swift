@@ -133,13 +133,20 @@ struct OperatorReader {
             return condition(.person(people, role))
         case "subject": return SearchText.tokens(whole).isEmpty ? .unfinished : condition(.subject(whole))
         case "filename": return SearchText.tokens(value).isEmpty ? .unfinished : condition(.filename(value))
-        case "has": return ["attachment", "attachments"].contains(word) ? condition(.hasAttachment) : .unfinished
+        case "has":
+            return switch word {
+            case "attachment", "attachments": condition(.hasAttachment)
+            case "invitation", "invitations", "invite": condition(.local(.invitation))
+            default: .unfinished
+            }
         case "is":
             return switch word {
             case "unread": condition(.isUnread)
             case "read": condition(.isUnread, true)
             case "starred", "flagged": condition(.isFlagged)
             case "unstarred", "unflagged": condition(.isFlagged, true)
+            case "vip": condition(.local(.vip))
+            case "newsletter", "newsletters", "list": condition(.local(.mailingList))
             default: .unfinished
             }
         case "in", "label", "folder": return .container(value, isNegated: isNegated)

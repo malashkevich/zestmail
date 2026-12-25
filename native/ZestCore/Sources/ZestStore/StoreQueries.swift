@@ -104,6 +104,19 @@ extension Store {
         }
     }
 
+    /// The same for a part of the container: those of `ids` that are in it.
+    public func messages(_ ids: [MessageID], in mailbox: MailboxID) -> StoreQuery<[MessageRow]> {
+        let list = Self.list(ids.map(\.rawValue))
+        return query { db in
+            let screened = try Self.screened(in: mailbox, db)
+            return try Row.fetchAll(db, sql: """
+                SELECT \(MessageRow.columns) FROM json_each(?2) j CROSS JOIN message m ON m.id = j.value
+                JOIN message_mailbox mm ON mm.message_id = m.id AND mm.mailbox_id = ?1 LEFT JOIN thread t ON t.id = m.thread_id
+                WHERE \(Self.isLoaded("mm.date", in: "?1")) \(screened.condition("m.id")) ORDER BY mm.date DESC, mm.message_id DESC
+                """, arguments: [mailbox, list] + screened.arguments).map(MessageRow.init(row:))
+        }
+    }
+
     /// Only ids, the whole container: cheap even for tens of thousands of messages (one index is read).
     /// Together with `rows(_:)` it suits a table that fetches the visible rows itself.
     public func messageIDs(in mailbox: MailboxID) -> StoreQuery<[MessageID]> {
@@ -144,16 +157,19 @@ extension Store {
 
     /// All conversations of the container that the list can show, newest first, also those it has not been scrolled to.
     /// A message without a thread stands for itself.
+    /// - Parameter messages: only the conversations of these; nil: all.
     /// - Parameter byThread: false gives every message a row of its own.
-    public func conversationKeys(in mailbox: MailboxID, byThread: Bool = true) -> StoreQuery<[ConversationKey]> {
-        query { db in
+    public func conversationKeys(in mailbox: MailboxID, among messages: [MessageID]? = nil, byThread: Bool = true) -> StoreQuery<[ConversationKey]> {
+        let list = messages.map { Self.list($0.map(\.rawValue)) }
+        return query { db in
             var seen = Set<ConversationKey>()
             let screened = try Self.screened(in: mailbox, db)
             return try Row.fetchAll(db, sql: """
                 SELECT m.id, m.thread_id FROM message_mailbox mm JOIN message m ON m.id = mm.message_id
                 WHERE mm.mailbox_id = ?1 AND \(Self.isLoaded("mm.date", in: "?1")) \(screened.condition("mm.message_id"))
+                    \(list == nil ? "" : "AND mm.message_id IN (SELECT value FROM json_each(?))")
                 ORDER BY mm.date DESC, mm.message_id DESC
-                """, arguments: [mailbox] + screened.arguments).compactMap { row in
+                """, arguments: [mailbox] + screened.arguments + StatementArguments([list].compactMap { $0 })).compactMap { row in
                 let key = (byThread ? row["thread_id"] as ThreadID? : nil).map(ConversationKey.thread) ?? .message(row["id"])
                 return seen.insert(key).inserted ? key : nil
             }

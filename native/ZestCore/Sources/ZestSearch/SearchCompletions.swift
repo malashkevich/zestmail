@@ -50,8 +50,9 @@ public func completeSearch(_ input: String, people: [MailPerson] = [], container
         return fitting.prefix(limit).map { completion("\(name):\($0.0)", $0.1) }
     }
     switch name {
-    case "is": return offer([("unread", "Unread messages"), ("read", "Read messages"), ("starred", "Starred messages")])
-    case "has": return offer([("attachment", "Messages with attachments")])
+    case "is": return offer([("unread", "Unread messages"), ("read", "Read messages"), ("starred", "Starred messages"),
+                              ("vip", "From your VIPs"), ("newsletter", "Newsletters and mailing lists")])
+    case "has": return offer([("attachment", "Messages with attachments"), ("invitation", "Messages with an invitation")])
     case "before": return offer([("today", "Before today"), ("yesterday", "Before yesterday"), ("7d", "More than a week ago"), ("1m", "More than a month ago")])
     case "after", "since": return offer([("today", "Today"), ("yesterday", "Since yesterday"), ("7d", "In the last week"), ("1m", "In the last month")])
     case "on": return offer([("today", "Today"), ("yesterday", "Yesterday")])
@@ -77,7 +78,7 @@ public func completeSearch(_ input: String, people: [MailPerson] = [], container
 
 private let operatorHelp: [(name: String, detail: String)] = [
     ("from", "Sender’s name or address"), ("to", "Recipient"), ("cc", "In copy"), ("with", "Sender, recipient or in copy"),
-    ("subject", "Words in the subject"), ("has", "Has an attachment"), ("is", "Unread, read or starred"), ("in", "A folder or label"),
+    ("subject", "Words in the subject"), ("has", "Has an attachment or an invitation"), ("is", "Unread, starred, from a VIP or a newsletter"), ("in", "A folder or label"),
     ("label", "A folder or label"), ("filename", "Name of an attachment"), ("before", "Before a date"), ("after", "From a date on"),
     ("on", "On a day, in a month or year"), ("older_than", "Older than 7d, 3m or 1y"), ("newer_than", "Newer than 7d, 3m or 1y"),
 ]

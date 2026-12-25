@@ -292,6 +292,7 @@ private func isServerError(_ status: Int) -> (any Error) -> Bool {
         #expect(keys(.hasAttachment, not: true) == nil)
         #expect(keys(.filename("pdf"), not: true) == nil)
         #expect(keys(.filename("pdf")) == keys(.hasAttachment))
+        #expect(keys(.local(.vip)) == nil && keys(.local(.invitation), not: true) == nil)
         #expect(SearchTerms.criteria(RemoteQuery(text: "")) == nil)
         #expect(SearchTerms.criteria(RemoteQuery(text: "", mailbox: .init("Work"))) == nil)
         #expect(SearchTerms.criteria(RemoteQuery(text: "", mailboxes: [.init("Work")]))?.exact == .all)

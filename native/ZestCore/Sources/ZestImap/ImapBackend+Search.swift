@@ -119,6 +119,7 @@ enum SearchTerms {
         case .text(let text): return clean(text).isEmpty ? nil : matching(.text(clean(text)))
         case .isUnread: return condition.isNegated ? .seen : .unseen
         case .isFlagged: return condition.isNegated ? .unflagged : .flagged
+        case .local: return nil
         case .hasAttachment, .filename:
             // IMAP has no such key. A message with files is nearly always "mixed" or a file itself; the opposite is not
             // true, so there is nothing to ask for a message without them. The names of files cannot be asked for at all.

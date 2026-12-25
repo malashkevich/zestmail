@@ -167,6 +167,16 @@ import ZestStore
         }
     }
 
+    /// Servers know nothing of VIPs: they look for the rest of the query, and for nothing if there is no rest.
+    @Test(arguments: modes) func conditionsOnlyThisMacKnows(mode: ContainerKind) async throws {
+        let h = try await operatorHarness(mode)
+        try await h.store.setVIP(anna.email, true, account: h.account)
+        #expect(try await search(h, "budget is:vip").all == ["Fresh budget", "Files for the budget"])
+        #expect(try await search(h, "budget -is:vip").all == ["Starred plan", "Budget question"])
+        let alone = try await h.engine.search(ServerSearch(text: " ", conditions: [SearchCondition(.local(.vip))]))
+        #expect(alone == ServerSearchPage(messages: [], downloaded: 0, next: nil))
+    }
+
     /// Only a backend that can compare the names of files finds a message whose body is not here.
     @Test(arguments: modes) func filenames(mode: ContainerKind) async throws {
         let h = try await operatorHarness(mode)

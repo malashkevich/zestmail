@@ -76,40 +76,7 @@ extension Store {
     public func searchCandidates(expression: String?, address: SearchAddress? = nil, weights: SearchWeights = SearchWeights(),
                                  in account: AccountID, mailbox: MailboxID? = nil, limits: SearchLimits = SearchLimits(), including: [MessageID] = [],
                                  ranked: Int = 100, recent: Int = 200) -> StoreQuery<SearchCandidates> {
-        var condition = "m.account_id = ? AND m.detached_at IS NULL"
-        var filter: StatementArguments = [account]
-        let places = [mailbox].compactMap { $0 } + limits.mailboxes
-        for place in places {
-            condition += " AND EXISTS (SELECT 1 FROM message_mailbox WHERE message_id = m.id AND mailbox_id = ?)"
-            filter += [place]
-        }
-        for place in limits.excludedMailboxes {
-            condition += " AND NOT EXISTS (SELECT 1 FROM message_mailbox WHERE message_id = m.id AND mailbox_id = ?)"
-            filter += [place]
-        }
-        if places.isEmpty {
-            // A list, not a subquery per message: there are few messages in Trash and Junk, but tens of
-            // thousands of candidates.
-            condition += """
-                 AND m.id NOT IN (SELECT mm.message_id FROM mailbox b JOIN message_mailbox mm ON mm.mailbox_id = b.id
-                                  WHERE b.account_id = ? AND b.role IN ('trash', 'junk'))
-                """
-            filter += [account]
-        }
-        // lower() in SQLite knows only ASCII; the caller will check an address with other letters.
-        if let address, !address.fields.isEmpty, address.email.utf8.allSatisfy({ $0 < 0x80 }) {
-            let key = address.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            let fields = SearchAddress.Field.allCases.filter(address.fields.contains)
-            condition += " AND (" + fields.map {
-                "EXISTS (SELECT 1 FROM json_each(m.\($0.rawValue)) WHERE lower(trim(json_extract(value, '$.email'))) = ?)"
-            }.joined(separator: " OR ") + ")"
-            for _ in fields { filter += [key] }
-        }
-        for item in limits.conditions {
-            guard let (sql, values) = Self.sql(item, trusting: limits.trustsServerFilenames ? including : [], normalize: normalizeText) else { continue }
-            condition += " AND \(item.isNegated ? "NOT " : "")(\(sql))"
-            filter += values
-        }
+        let (condition, filter) = Self.condition(in: account, mailbox: mailbox, address: address, limits: limits, including: including, normalize: normalizeText)
         var arguments: StatementArguments = expression.map { [weights.subject, weights.participants, weights.preview, weights.body, $0] } ?? []
         arguments += filter
         arguments += [ranked, recent]
@@ -146,13 +113,15 @@ extension Store {
         let watchesFiles = limits.conditions.contains { if case .filename = $0.test { true } else { false } }
         let columns = (watchesFiles ? ["body_state"] : []) + ["account_id", "from_json", "to_json", "cc_json", "subject", "preview", "date", "is_read", "is_flagged",
                        "is_answered", "is_draft", "has_attachments", "has_invitation", "thread_id", "rfc_message_id", "detached_at"]
-        let regions: [any DatabaseRegionConvertible & Sendable] = [
+        var regions: [any DatabaseRegionConvertible & Sendable] = [
             Table("message").select(columns.map { Column($0) }),
             Table("body").select(Column("text"), Column("search_text")),
             Table("thread").select(Column("message_count")),
             Table("message_mailbox").select(Column("message_id"), Column("mailbox_id")),
             Table("mailbox").select(Column("role")),
-        ] + (watchesFiles ? [Table("attachment")] : [])
+        ]
+        if watchesFiles { regions.append(Table("attachment")) }
+        if limits.conditions.contains(where: \.isLocal) { regions += [Table("list_message"), Table("inbox_vip")] as [any DatabaseRegionConvertible & Sendable] }
         return StoreQuery(reader: writer, regions: regions) { [arguments] db in
             let kind = try String.fetchOne(db, sql: "SELECT container_kind FROM account WHERE id = ?", arguments: [account])
             let messages = try Row.fetchAll(db.cachedStatement(sql: sql), arguments: arguments).map { row in
@@ -162,6 +131,47 @@ extension Store {
             }
             return SearchCandidates(messages: messages, containers: kind.flatMap(ContainerKind.init(rawValue:)) ?? .folders)
         }
+    }
+
+    /// Everything a message `m` must satisfy besides the words. One for the search and the splits of Inbox: a query means the
+    /// same in both.
+    static func condition(in account: AccountID, mailbox: MailboxID?, address: SearchAddress?, limits: SearchLimits, including: [MessageID] = [],
+                          normalize: TextNormalizer) -> (String, StatementArguments) {
+        var condition = "m.account_id = ? AND m.detached_at IS NULL"
+        var filter: StatementArguments = [account]
+        let places = [mailbox].compactMap { $0 } + limits.mailboxes
+        for place in places {
+            condition += " AND EXISTS (SELECT 1 FROM message_mailbox WHERE message_id = m.id AND mailbox_id = ?)"
+            filter += [place]
+        }
+        for place in limits.excludedMailboxes {
+            condition += " AND NOT EXISTS (SELECT 1 FROM message_mailbox WHERE message_id = m.id AND mailbox_id = ?)"
+            filter += [place]
+        }
+        if places.isEmpty {
+            // A list, not a subquery per message: there are few messages in Trash and Junk, but tens of
+            // thousands of candidates.
+            condition += """
+                 AND m.id NOT IN (SELECT mm.message_id FROM mailbox b JOIN message_mailbox mm ON mm.mailbox_id = b.id
+                                  WHERE b.account_id = ? AND b.role IN ('trash', 'junk'))
+                """
+            filter += [account]
+        }
+        // lower() in SQLite knows only ASCII; the caller will check an address with other letters.
+        if let address, !address.fields.isEmpty, address.email.utf8.allSatisfy({ $0 < 0x80 }) {
+            let key = address.email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let fields = SearchAddress.Field.allCases.filter(address.fields.contains)
+            condition += " AND (" + fields.map {
+                "EXISTS (SELECT 1 FROM json_each(m.\($0.rawValue)) WHERE lower(trim(json_extract(value, '$.email'))) = ?)"
+            }.joined(separator: " OR ") + ")"
+            for _ in fields { filter += [key] }
+        }
+        for item in limits.conditions {
+            guard let (sql, values) = Self.sql(item, trusting: limits.trustsServerFilenames ? including : [], normalize: normalize) else { continue }
+            condition += " AND \(item.isNegated ? "NOT " : "")(\(sql))"
+            filter += values
+        }
+        return (condition, filter)
     }
 
     /// The condition without its negation; nil if there is nothing to check.
@@ -201,6 +211,9 @@ extension Store {
         case .hasAttachment: return ("m.has_attachments = 1", [])
         case .isUnread: return ("m.is_read = 0", [])
         case .isFlagged: return ("m.is_flagged = 1", [])
+        case .local(.invitation): return ("m.has_invitation = 1", [])
+        case .local(.mailingList): return ("EXISTS (SELECT 1 FROM list_message l WHERE l.message_id = m.id)", [])
+        case .local(.vip): return ("m.sender_key IS NOT NULL AND EXISTS (SELECT 1 FROM inbox_vip v WHERE v.account_id = m.account_id AND v.email = m.sender_key)", [])
         case let .date(from, until):
             let parts = [from.map { _ in "m.date >= ?" }, until.map { _ in "m.date < ?" }].compactMap { $0 }
             return parts.isEmpty ? nil : (parts.joined(separator: " AND "), StatementArguments([from, until].compactMap { $0?.databaseMillis }))

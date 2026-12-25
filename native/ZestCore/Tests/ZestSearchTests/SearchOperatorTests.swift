@@ -43,6 +43,9 @@ private func condition(_ text: String) -> SearchCondition? {
         ("-is:read", SearchCondition(.isUnread)),
         ("is:starred", SearchCondition(.isFlagged)),
         ("is:flagged", SearchCondition(.isFlagged)),
+        ("is:vip", SearchCondition(.local(.vip))),
+        ("-is:newsletter", SearchCondition(.local(.mailingList), isNegated: true)),
+        ("has:invitation", SearchCondition(.local(.invitation))),
         ("filename:pdf", SearchCondition(.filename("pdf"))),
         ("filename:\"Q4 report.pdf\"", SearchCondition(.filename("Q4 report.pdf"))),
         ("-draft", SearchCondition(.text("draft"), isNegated: true)),
@@ -187,7 +190,7 @@ private func condition(_ text: String) -> SearchCondition? {
         }
         #expect(offered("fr") == ["from:"])
         #expect(offered("budget -fr") == ["-from:"])
-        #expect(offered("is:") == ["is:unread", "is:read", "is:starred"])
+        #expect(offered("is:") == ["is:unread", "is:read", "is:starred", "is:vip", "is:newsletter"])
         #expect(offered("is:un") == ["is:unread"])
         #expect(offered("is:unread") == [])
         #expect(offered("in:wo") == ["in:Work", "in:Work/Projects", "in:Workshop"])

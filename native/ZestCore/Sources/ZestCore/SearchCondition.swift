@@ -17,9 +17,23 @@ public struct SearchCondition: Sendable, Hashable, Codable {
         case hasAttachment, isUnread, isFlagged
         /// From the first moment up to the second, without it. nil: no limit on that side; at least one is there.
         case date(from: Date?, until: Date?)
+        /// Something only this Mac knows. Servers are not asked about it.
+        case local(LocalMark)
+    }
+
+    public enum LocalMark: String, Sendable, Hashable, Codable, CaseIterable {
+        /// The sender is one of the user's VIPs.
+        case vip
+        /// Sent to a mailing list, see `ListHeaders.isBulk`.
+        case mailingList
+        /// Carries an event. Known once the body is loaded.
+        case invitation
     }
 
     public var test: Test
     public var isNegated: Bool
     public init(_ test: Test, isNegated: Bool = false) { self.test = test; self.isNegated = isNegated }
+
+    /// No server can check it.
+    public var isLocal: Bool { if case .local = test { true } else { false } }
 }

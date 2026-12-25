@@ -114,7 +114,7 @@ final class SearchModel {
     private let settings: MailboxSettings
 
     /// The query the tasks are working for. nil means search is off.
-    @ObservationIgnored private var current: Request?
+    @ObservationIgnored private var current: SearchRequest?
     @ObservationIgnored private var localTask: Task<Void, Never>?
     @ObservationIgnored private var serverTask: Task<Void, Never>?
     @ObservationIgnored private var suggestionTask: Task<Void, Never>?
@@ -125,20 +125,6 @@ final class SearchModel {
     /// From a key press to ready suggestions.
     @ObservationIgnored private(set) var debugSuggestionTime: Duration?
     #endif
-
-    private struct Request: Equatable {
-        /// Without the operators themselves: their places in the text do not change the results.
-        var query: SearchQuery
-        var mailbox: MailboxID?
-        /// Containers named by `in:`.
-        var mailboxes: [MailboxID] = []
-        var excludedMailboxes: [MailboxID] = []
-        /// `in:` names a container there isn't.
-        var isImpossible = false
-
-        /// Operators alone, without words.
-        var isFilterOnly: Bool { !query.conditions.isEmpty || !mailboxes.isEmpty || !excludedMailboxes.isEmpty }
-    }
 
     private static let recentLimit = 10
     /// Without words there is no ranking, only dates: more of the newest are looked at.
@@ -232,7 +218,8 @@ final class SearchModel {
             return
         }
         let filter = person.map { ParticipantFilter(email: $0.address.email, role: $0.role) }
-        let request = makeRequest(SearchQuery(query, participant: filter, syntax: [.phrases, .operators], me: owner))
+        let (request, filters) = SearchRequest.make(query, participant: filter, mailbox: scope.mailbox, owner: owner, containers: containers(), isBeingTyped: true)
+        self.filters = filters
         // An extra space does not change the query.
         guard request != current else { return }
         let isTyping = current != nil && request.query.participant == current?.query.participant && request.mailbox == current?.mailbox
@@ -244,42 +231,10 @@ final class SearchModel {
         serverState = .idle
         expanded = []
         highlightTerms = request.query.highlightTerms
-        isIncomplete = request.query.isEmpty && !request.isFilterOnly && !request.isImpossible
+        isIncomplete = request.isIncomplete
         isSearching = results.isEmpty
         searchLocally(request, delay: isTyping ? Self.typingDelay : .zero)
         if Self.isWorthAskingServer(request) { searchServer(request, delay: Self.serverDelay) }
-    }
-
-    private func makeRequest(_ parsed: SearchQuery) -> Request {
-        let known = containers()
-        var parsed = parsed, request = Request(query: parsed, mailbox: scope.mailbox)
-        for item in parsed.operators {
-            let isBeingTyped = item.range.upperBound == query.endIndex
-            guard case let .container(name, isNegated) = item.meaning else {
-                if item.meaning != .unfinished || !isBeingTyped { filters.append(SearchFilter(item, container: nil)) }
-                continue
-            }
-            let found = SearchContainer.find(name, in: known)
-            // All mail is where the search looks anyway.
-            if found?.role == .all || found == nil && ["all", "anywhere"].contains(name.lowercased()) {
-                filters.append(SearchFilter(item, container: SidebarModel.title(for: .all)))
-                if isNegated { request.isImpossible = true }
-                continue
-            }
-            guard let found else {
-                if !isBeingTyped {
-                    filters.append(SearchFilter(item, container: nil))
-                    // Nothing is outside a folder that does not exist.
-                    if !isNegated { request.isImpossible = true }
-                }
-                continue
-            }
-            filters.append(SearchFilter(item, container: found.title))
-            if isNegated { request.excludedMailboxes.append(found.id) } else { request.mailboxes.append(found.id) }
-        }
-        parsed.operators = []
-        request.query = parsed
-        return request
     }
 
     /// Takes the operator out of the text.
@@ -289,34 +244,27 @@ final class SearchModel {
     }
 
     /// For one or two letters the server would find just anything.
-    private static func isWorthAskingServer(_ request: Request) -> Bool {
+    private static func isWorthAskingServer(_ request: SearchRequest) -> Bool {
         let query = request.query
         if request.isImpossible { return false }
         if query.participant != nil || !request.mailboxes.isEmpty { return true }
         // "Without this word" alone is nearly the whole mailbox.
-        if query.conditions.contains(where: { if case .text = $0.test { false } else { true } }) { return true }
+        if query.conditions.contains(where: { if case .text = $0.test { false } else { !$0.isLocal } }) { return true }
         guard case .match = FullTextQuery(query) else { return false }
         return query.terms.contains { $0.count >= 3 }
     }
 
     // MARK: - Database
 
-    private func searchLocally(_ request: Request, delay: Duration) {
-        let expression: String?
-        switch FullTextQuery(request.query) {
-        case .match(let text) where !request.isImpossible: expression = text
-        case .unconstrained where request.isFilterOnly && !request.isImpossible: expression = nil
-        default:
+    private func searchLocally(_ request: SearchRequest, delay: Duration) {
+        guard let match = request.match(trustsServerFilenames: engine.capabilities.searchesFilenames) else {
             // Only a quote or "!!!" was typed, or nothing can be found.
             results = []
             isSearching = false
             return
         }
-        let limits = SearchLimits(mailboxes: request.mailboxes, excludedMailboxes: request.excludedMailboxes, conditions: request.query.conditions,
-                                  trustsServerFilenames: engine.capabilities.searchesFilenames)
-        let found = store.searchCandidates(expression: expression, address: request.query.participant.map(SearchAddress.init),
-                                           weights: .search, in: account, mailbox: request.mailbox, limits: limits, including: serverIDs,
-                                           recent: expression == nil ? Self.unrankedCount : 200)
+        let found = store.searchCandidates(expression: match.expression, address: match.address, weights: .search, in: account, mailbox: request.mailbox,
+                                           limits: match.limits, including: serverIDs, recent: match.expression == nil ? Self.unrankedCount : 200)
         let people = directory.people
         localTask?.cancel()
         localTask = Task { [weak self] in
@@ -371,7 +319,7 @@ final class SearchModel {
         if case .failed = serverState { searchOlderMail() }
     }
 
-    private func searchServer(_ request: Request, delay: Duration) {
+    private func searchServer(_ request: SearchRequest, delay: Duration) {
         serverState = .searching
         serverTask?.cancel()
         let engine = self.engine
@@ -402,7 +350,7 @@ final class SearchModel {
 
     /// The server may have found a message by text that is not in the database yet, so its finds take part in
     /// the results explicitly.
-    private func add(_ ids: [MessageID], _ request: Request) {
+    private func add(_ ids: [MessageID], _ request: SearchRequest) {
         let known = Set(serverIDs)
         let new = ids.filter { !known.contains($0) }
         guard !new.isEmpty else { return }
@@ -463,11 +411,15 @@ final class SearchModel {
         dismissSuggestions()
     }
 
+    /// The chosen person is written as an operator, so that the text alone is enough to repeat the search.
+    var wholeQuery: String {
+        ([person.map { "\($0.role.rawValue):\($0.address.email)" }].compactMap { $0 } + query.split(whereSeparator: \.isWhitespace).map(String.init))
+            .joined(separator: " ")
+    }
+
     /// The user has found something, or at least went to look at the results.
     func remember() {
-        // The chosen person is written as an operator, so that the text alone is enough to repeat the search.
-        let text = ([person.map { "\($0.role.rawValue):\($0.address.email)" }].compactMap { $0 } + query.split(whereSeparator: \.isWhitespace).map(String.init))
-            .joined(separator: " ")
+        let text = wholeQuery
         guard text.count > 1, !isIncomplete else { return }
         setRecents([text] + recents.filter { $0.lowercased() != text.lowercased() })
     }
@@ -517,18 +469,6 @@ final class SearchModel {
     @concurrent
     private nonisolated static func suggest(_ people: [MailPerson], query: String) async -> [PersonSuggestion] {
         suggestSearchPeople(people, query: query)
-    }
-}
-
-private extension SearchAddress {
-    init(_ filter: ParticipantFilter) {
-        let fields: Set<Field> = switch filter.role {
-        case .with: Set(Field.allCases)
-        case .from: [.from]
-        case .to: [.to]
-        case .cc: [.cc]
-        }
-        self.init(email: filter.email, fields: fields)
     }
 }
 

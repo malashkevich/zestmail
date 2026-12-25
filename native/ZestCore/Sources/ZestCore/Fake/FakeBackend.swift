@@ -267,6 +267,8 @@ public actor FakeBackend: MailBackend {
             guard capabilities.searchesFilenames else { return true }
             holds = message.attachments.contains { contains($0.filename, text) }
         case .hasAttachment: holds = !message.attachments.isEmpty
+        // The engine keeps these to itself.
+        case .local: return true
         case .isUnread: holds = !message.isRead
         case .isFlagged: holds = message.isFlagged
         case let .date(from, until):

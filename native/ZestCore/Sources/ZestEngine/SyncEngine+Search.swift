@@ -18,6 +18,11 @@ public struct ServerSearch: Sendable, Hashable {
         self.text = text; self.participant = participant; self.mailbox = mailbox; self.conditions = conditions
         self.mailboxes = mailboxes; self.excludedMailboxes = excludedMailboxes
     }
+
+    /// There is something the server can look for.
+    public var isWorthAsking: Bool {
+        !text.allSatisfy(\.isWhitespace) || participant != nil || !mailboxes.isEmpty || conditions.contains { !$0.isLocal }
+    }
 }
 
 public struct ServerSearchPage: Sendable, Equatable {
@@ -43,12 +48,17 @@ extension SyncEngine {
     ///
     /// There are no automatic retries: the user's query may have changed already. Cancelling the task stops the
     /// search.
+    ///
+    /// Conditions only this Mac can check are left out: the caller checks everything the server finds. If nothing else is
+    /// asked for, neither is the server.
     public func search(_ query: ServerSearch, from position: ServerSearchPage.Position? = nil) async throws -> ServerSearchPage {
+        let conditions = query.conditions.filter { !$0.isLocal }
+        guard conditions.count == query.conditions.count || query.isWorthAsking else { return ServerSearchPage(messages: [], downloaded: 0, next: nil) }
         func remoteID(_ mailbox: MailboxID) async throws -> RemoteMailboxID {
             guard let remote = try await store.remoteID(of: mailbox, account: account) else { throw StoreError.mailboxNotFound }
             return remote
         }
-        var remote = RemoteQuery(text: query.text, participant: query.participant, conditions: query.conditions)
+        var remote = RemoteQuery(text: query.text, participant: query.participant, conditions: conditions)
         if let mailbox = query.mailbox { remote.mailbox = try await remoteID(mailbox) }
         for mailbox in query.mailboxes { remote.mailboxes.append(try await remoteID(mailbox)) }
         for mailbox in query.excludedMailboxes { remote.excludedMailboxes.append(try await remoteID(mailbox)) }
