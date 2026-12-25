@@ -146,9 +146,9 @@ extension MailSession {
         selection.select(order)
         selectionWasMade()
         guard !search.isActive, let mailbox = selectedMailboxID else { return }
-        let query = store.conversationKeys(in: mailbox, byThread: messageList.groupsByThread)
+        let query = store.conversationKeys(in: mailbox, among: shownTab?.messages, byThread: messageList.groupsByThread), place = messageList.place
         Task {
-            guard let all = try? await query.fetch(), hasSelection, !search.isActive, selectedMailboxID == mailbox else { return }
+            guard let all = try? await query.fetch(), hasSelection, !search.isActive, messageList.place == place else { return }
             // A conversation that is in Inbox only because nobody has replied has no messages there.
             let known = Set(all)
             everything = order.filter { !known.contains($0) } + all
@@ -293,10 +293,11 @@ extension MailSession {
 
     var canMarkAllRead: Bool {
         if search.isActive { return search.results.contains { !$0.row.isRead || $0.others.contains { !$0.isRead } } }
+        if let shownTab { return !shownTab.unread.isEmpty || messageList.rows.contains { !$0.isRead } }
         return (selectedMailboxID.flatMap(sidebar.node(for:))?.unreadCount ?? 0) > 0 || messageList.rows.contains { !$0.isRead }
     }
 
-    /// Everything the search has found, or the whole mailbox as far as it is on this Mac.
+    /// Everything the search has found, the tab of Inbox, or the whole mailbox as far as it is on this Mac.
     func markAllRead() {
         let ids: [MessageID]
         var left = 0
@@ -304,6 +305,7 @@ extension MailSession {
             ids = search.results.flatMap { [$0.row] + $0.others }.filter { !$0.isRead }.map(\.id)
         } else {
             guard let mailbox = selectedMailboxID else { return }
+            guard shownTab == nil else { return markTabRead(in: mailbox) }
             ids = (try? store.unreadMessageIDs(in: mailbox).fetchNow()) ?? []
             left = max(0, (sidebar.node(for: mailbox)?.unreadCount ?? 0) - ids.count)
         }
@@ -311,5 +313,17 @@ extension MailSession {
         guard !ids.isEmpty else { return showNotice(left > 0 ? "Nothing to mark: \(rest)." : "There are no unread messages here.") }
         perform(.setRead(ids, true), undoTitle: "Mark All as Read",
                 done: "\(ids.count) \(ids.count == 1 ? "message" : "messages") marked as read" + (left > 0 ? ". \(rest)" : ""))
+    }
+
+    /// Only the tab: what the others have stays unread.
+    private func markTabRead(in mailbox: MailboxID) {
+        let split = splits.selected
+        Task {
+            // The newest message may not have been given to a tab yet.
+            await splits.update()
+            guard let ids = splits.tab(split)?.unread, !ids.isEmpty else { return showNotice("There are no unread messages here.") }
+            perform(.setRead(ids, true), undoTitle: "Mark All as Read",
+                    done: "\(ids.count) \(ids.count == 1 ? "message" : "messages") in \(splits.title(of: split)) marked as read")
+        }
     }
 }

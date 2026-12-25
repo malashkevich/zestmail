@@ -48,6 +48,9 @@ struct CommandContext {
         return node
     }
 
+    /// The tab of Inbox on the screen, if it is not the main one.
+    var openSplit: InboxSplit? { session.isShowingSplits ? session.splits.split(session.splits.selected) : nil }
+
     /// The open mailbox, if it is the user's own and can be renamed or deleted.
     var mailboxToManage: MailboxNode? {
         guard !session.search.isActive, let id = session.selectedMailboxID, let node = session.sidebar.node(for: id), session.canManage(node) else { return nil }
@@ -214,6 +217,20 @@ enum CommandRegistry {
         .init("list.clearSearch", "Clear Search", .list, for: .mail, key: "Esc", icon: "xmark.circle", keywords: "close",
               when: { $0.session.search.isActive }) { $0.session.search.clear() },
 
+        .init("split.new", "New Split…", .list, for: .mail, icon: "rectangle.stack.badge.plus", keywords: "add create inbox tab divide") { $0.session.newSplit() },
+        .init("split.saveSearch", "Save Search as Split…", .list, for: .mail, icon: "rectangle.stack.badge.plus", keywords: "inbox tab query",
+              when: { $0.session.search.isActive }, isEnabled: { $0.session.canSaveSearchAsSplit }) { $0.session.saveSearchAsSplit() },
+        .init("split.edit", "Edit Split…", .list, for: .mail, icon: "pencil", keywords: "inbox tab change rename query",
+              name: { "Edit Split “\($0.session.splits.title(of: $0.session.splits.selected))”…" }, when: { $0.openSplit != nil }) { $0.session.editSelectedSplit() },
+        .init("split.delete", "Delete Split…", .list, for: .mail, icon: "rectangle.stack.badge.minus", keywords: "remove inbox tab",
+              name: { "Delete Split “\($0.session.splits.title(of: $0.session.splits.selected))”…" }, when: { $0.openSplit != nil }) {
+                  $0.session.askToDeleteSelectedSplit()
+              },
+        .init("split.next", "Next Split", .list, for: .mail, keys: { _ in ["Tab", "⌃Tab"] }, icon: "arrow.right", keywords: "inbox tab switch",
+              when: { $0.session.isShowingSplits }) { $0.session.selectAdjacentSplit(1) },
+        .init("split.previous", "Previous Split", .list, for: .mail, keys: { _ in ["⇧Tab", "⌃⇧Tab"] }, icon: "arrow.left", keywords: "inbox tab switch",
+              when: { $0.session.isShowingSplits }) { $0.session.selectAdjacentSplit(-1) },
+
         // Go to
         .init("go.mail", "Mail", .go, for: .app, shortcut: .init("1", modifiers: [.command, .option]), icon: "envelope", keywords: "go to open inbox messages",
               isEnabled: { !$0.isMail }) { $0.model.section = .mail },
@@ -265,11 +282,24 @@ enum CommandRegistry {
     }
 
     /// Commands made from data. In the order they are shown when nothing is typed.
-    static let providers: [@MainActor (CommandContext) -> [AppCommand]] = [mailboxes, accounts, settings]
+    static let providers: [@MainActor (CommandContext) -> [AppCommand]] = [splits, mailboxes, accounts, settings]
 
     static func command(_ id: String) -> AppCommand {
         guard let command = all.first(where: { $0.id == id }) else { preconditionFailure("no command \(id)") }
         return command
+    }
+
+    private static func splits(_ context: CommandContext) -> [AppCommand] {
+        let session = context.session
+        guard session.splits.isDivided else { return [] }
+        return session.splits.order.map { id in
+            .init("split.\(session.key).\(id.map { String($0.rawValue) } ?? "main")", "Go to Split “\(session.splits.title(of: id))”", .go, for: .app,
+                  icon: session.splits.split(id)?.symbol ?? "tray", keywords: "open show inbox tab",
+                  isEnabled: { !$0.isMail || !$0.session.isShowingSplits || $0.session.splits.selected != id }) {
+                $0.model.section = .mail
+                $0.session.openSplit(id)
+            }
+        }
     }
 
     private static func mailboxes(_ context: CommandContext) -> [AppCommand] {
@@ -322,7 +352,7 @@ private extension SettingsPane {
         case .accounts: "mailbox sign out remove add"
         case .reading: "images density mark read reply"
         case .composing: "signature send undo delay alias from snooze later schedule reminder morning"
-        case .smartInbox: "vip important priority screener block senders notifications"
+        case .smartInbox: "vip important priority split tabs screener block senders notifications"
         case .calendar: "week reminders events"
         case .shortcuts: "keys keyboard hotkeys"
         }

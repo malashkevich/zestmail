@@ -14,6 +14,9 @@ struct ListHeader: View {
                 SearchField(session: session, focus: focus)
                     .padding(.trailing, Theme.Space.xs)
                 if session.search.isActive {
+                    if session.canSaveSearchAsSplit {
+                        ToolButton(systemImage: "rectangle.stack.badge.plus", help: "Save as Split…") { session.saveSearchAsSplit() }
+                    }
                     ScopeMenu(session: session)
                 } else if session.messageList.isInbox {
                     InboxModeMenu(session: session)
@@ -283,6 +286,8 @@ private struct InboxModeMenu: View {
             }
             .pickerStyle(.inline)
             .labelsHidden()
+            Divider()
+            Button("New Split…") { session.newSplit() }
         }
     }
 }

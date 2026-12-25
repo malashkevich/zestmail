@@ -7,7 +7,7 @@ import Network
 final class SystemEvents {
     /// The Mac woke up or the network came back.
     var onConnection: () -> Void = {}
-    /// The clock or the time zone was changed.
+    /// The clock or the time zone was changed, or another day has begun.
     var onClockChange: () -> Void = {}
     /// The user returned to the app.
     var onActivation: () -> Void = {}
@@ -34,7 +34,7 @@ final class SystemEvents {
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.onActivation() }
         }
-        let clock = [Notification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange].map {
+        let clock = [Notification.Name.NSSystemClockDidChange, .NSSystemTimeZoneDidChange, .NSCalendarDayChanged].map {
             NotificationCenter.default.addObserver(forName: $0, object: nil, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.onClockChange() }
             }

@@ -24,6 +24,8 @@ struct SmartInboxSettingsView: View {
                         }
                     }
                 }
+                SplitSettings(session: session)
+                    .id(session.id)
                 SettingsSection("VIPs", detail: "Their mail is always important.") {
                     AddVIPField(session: session)
                         .id(session.id)

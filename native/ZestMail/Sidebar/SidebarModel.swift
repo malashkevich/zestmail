@@ -55,6 +55,7 @@ final class SidebarModel {
     /// Expanded nodes of the custom container tree.
     var expanded: Set<MailboxID> = []
     private var index: [MailboxID: MailboxNode] = [:]
+    @ObservationIgnored var onChange: () -> Void = {}
 
     private let store: Store
     private let account: AccountID
@@ -146,6 +147,7 @@ final class SidebarModel {
         register(userNodes)
         self.index = index
         state = mailboxes.isEmpty ? .loading : .loaded
+        onChange()
     }
 
     private static func node(_ mailbox: MailboxItem, title: String, children: [MailboxNode]?) -> MailboxNode {

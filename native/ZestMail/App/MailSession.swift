@@ -58,6 +58,8 @@ final class MailSession: Identifiable {
     let senders: SendersModel
     /// Blocked senders, muted conversations and the Screener. The actions are in `MailSession+Screening`.
     let screening: ScreeningModel
+    /// The tabs of Inbox. The actions are in `MailSession+Splits`.
+    let splits: SplitsModel
     /// Snoozed conversations, reminders and scheduled messages.
     let schedule: ScheduleModel
     private let calendar: CalendarLink?
@@ -167,6 +169,7 @@ final class MailSession: Identifiable {
         senders = SendersModel(store: store, account: accountID)
         screening = ScreeningModel(store: store, engine: engine, account: accountID)
         schedule = ScheduleModel(store: store, account: accountID)
+        splits = SplitsModel(store: store, account: accountID, owner: email)
         let remoteImages = RemoteImages(settings: settings, preferences: preferences)
         self.remoteImages = remoteImages
         self.calendar = calendar
@@ -199,7 +202,12 @@ final class MailSession: Identifiable {
         composers.archivesThread = { [weak self] in self?.leavingThread($0) ?? {} }
         senders.onProblem = { [weak self] in self?.showNotice($0) }
         conversation.onOpenFollowsEarlier = { [weak self] in self?.reader.followsEarlier = $0 }
-        schedule.onReturned = { [weak self] in self?.messageList.setReturned($0) }
+        schedule.onReturned = { [weak self] _ in self?.splitsChanged() }
+        splits.containers = { [weak self] in self?.sidebar.searchContainers ?? [] }
+        splits.onChange = { [weak self] in self?.splitsChanged() }
+        splits.onProblem = { [weak self] in self?.showNotice($0) }
+        sidebar.onChange = { [weak self] in self?.splits.refresh() }
+        messageList.updateTabs = { [weak self] in await self?.splits.update() }
         schedule.onLate = { [weak self] items in
             guard let self else { return }
             Task { await self.notifier.announceUnsent(self.preferences.value.mailNotifications ? items.map(\.subject) : []) }
@@ -218,6 +226,7 @@ final class MailSession: Identifiable {
         guard tasks.isEmpty, !isClosed else { return }
         sidebar.start()
         messageList.start()
+        splits.start()
         directory.start()
         screening.start()
         senders.start(earlier: settings.string(.signature)) { [settings] in settings.remove(.signature) }
@@ -308,6 +317,7 @@ final class MailSession: Identifiable {
     /// - Parameter drafts: the messages that were being written.
     func resume(from previous: MailSession, drafts: [DraftID]) async {
         sidebar.expanded = previous.sidebar.expanded
+        splits.resume(from: previous.splits)
         if let mailbox = previous.selectedMailboxID {
             selectedMailboxID = mailbox
         } else if previous.isShowingScreener {
@@ -456,6 +466,11 @@ final class MailSession: Identifiable {
                 return showNotice("This message is no longer in the mailbox.")
             }
             guard !isClosed else { return }
+            if splits.isDivided {
+                // The message may have come a moment ago.
+                await splits.update()
+                selectSplit(splits.place(of: [id]))
+            }
             // Selecting marks the message read only if the list knows it.
             let isOpen = selectedMessageID == id, selectionMarksRead = !isOpen && self.row(for: id) != nil
             selectedMessageID = id
@@ -1126,7 +1141,11 @@ final class MailSession: Identifiable {
         let choice = NotificationChoice(isOn: preferences.value.mailNotifications, onlyImportant: preferences.value.importantNotificationsOnly,
                                         senders: policy?.notifications ?? .init())
         let verdicts = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, choice.verdict(on: $0.from.first)) })
-        let rows = rows.filter { verdicts[$0.id] != .no }
+        let silenced = await splits.silenced(rows.map(\.id))
+        // A decision about the sender is more particular than one about the split.
+        let rows = rows.filter { row in
+            verdicts[row.id] != .no && (!silenced.contains(row.id) || row.from.first.flatMap { choice.senders($0.email) }?.value == .always)
+        }
         guard verdicts.values.contains(.ifImportant) else { return rows }
         // From the database: the list may show another mailbox, or not know the new messages yet.
         guard let state = try? await store.inboxState(of: accountID).fetch() else { return rows }
@@ -1153,8 +1172,9 @@ final class MailSession: Identifiable {
         Task { await engine.networkBecameAvailable() }
     }
 
-    /// The clock or the time zone has changed.
+    /// The clock or the time zone has changed, or it is another day.
     func clockChanged() {
+        splits.refresh()
         let engine = self.engine
         Task { await engine.clockChanged() }
     }
@@ -1205,6 +1225,11 @@ final class MailSession: Identifiable {
         case (9, []) where !event.isARepeat: pickMailboxForSelected(.move)           // V
         case (4, []) where !event.isARepeat: pickLaterForSelected()                  // H
         case (37, []) where !event.isARepeat: pickMailboxForSelected(.labels)        // L
+        // In the text of a message Tab goes from link to link.
+        case (48, []) where !isInText: return selectAdjacentSplit(1)     // Tab
+        case (48, .shift) where !isInText: return selectAdjacentSplit(-1)
+        case (48, .control): return selectAdjacentSplit(1)
+        case (48, [.control, .shift]): return selectAdjacentSplit(-1)
         case (6, .command) where !event.isARepeat && !undoable.isEmpty: undoLastAction()   // ⌘Z
         case (4, .shift) where !event.isARepeat && hubspot?.isOffered == true: hubspot?.toggle()  // ⇧H
         case (35, .shift) where !event.isARepeat: person.toggle()      // ⇧P
@@ -1251,6 +1276,7 @@ final class MailSession: Identifiable {
         directory.cancel()
         senders.cancel()
         screening.cancel()
+        splits.cancel()
         schedule.cancel()
         hubspot?.cancel()
     }

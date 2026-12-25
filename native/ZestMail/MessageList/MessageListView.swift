@@ -26,6 +26,7 @@ struct MessageListView: View {
                 // The status line in the sidebar already tells about the missing network.
                 ProblemBar(text: error, button: "Try Again") { list.retry() }
             }
+            if session.isShowingSplits { SplitStrip(session: session) }
             LocalDraftsStrip(session: session)
             LateSendsStrip(session: session)
             EmptyMailboxBar(session: session)
@@ -139,7 +140,7 @@ private struct MailboxRows: View {
             }
         }
         // Another container is a new list, from the start.
-        .id(list.mailboxID)
+        .id(list.place)
         .overlay { overlay(list) }
     }
 
@@ -243,7 +244,11 @@ private struct MailboxRows: View {
         case .loaded:
             // If the server has more messages, an empty list will load them itself (see ListFooter).
             if list.sections.isEmpty, !list.hasMore {
-                StateMessage(systemImage: "tray", title: "No Messages", message: "This mailbox is empty.")
+                if session.isShowingSplits {
+                    StateMessage(systemImage: "tray", title: "No Messages", message: "Nothing in Inbox belongs to “\(session.splits.title(of: session.splits.selected))”.")
+                } else {
+                    StateMessage(systemImage: "tray", title: "No Messages", message: "This mailbox is empty.")
+                }
             }
         }
     }

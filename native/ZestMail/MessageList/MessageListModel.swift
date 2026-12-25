@@ -31,12 +31,27 @@ final class MessageListModel {
         case failed(String)
     }
 
+    /// A part of Inbox, see `SplitsModel`.
+    struct Tab: Equatable {
+        /// nil: the main one.
+        var split: SplitID?
+        /// Newest first. nil: not known yet.
+        var messages: [MessageID]?
+    }
+
     /// By how many rows the list grows at a time. Larger than the engine's page, so a page always fits.
     private static let step = 100
     /// How long a message that lost the selection stays in its previous section.
     private static let releaseDelay: Duration = .milliseconds(300)
 
     private(set) var mailboxID: MailboxID?
+    /// nil: Inbox is not divided. Other containers never are.
+    private var tab: Tab?
+    /// The open conversation stays in the tab until it is left, even if the split no longer finds it: it was unread, for
+    /// example. The other messages here are on their way out.
+    private var pinned: [MessageID] = []
+    /// The last page from the server brought nothing for this tab.
+    private var isPageElsewhere = false
     /// All loaded messages, newest first. On the screen those of one thread are a single row, see `sections`.
     private(set) var rows: [MessageRow] = []
     /// `rows` and, in the inbox, what has come back there and is not among them.
@@ -65,6 +80,8 @@ final class MessageListModel {
     private var positions: [MessageID: Int] = [:]
     private(set) var conversations: [ListConversation] = []
     private var conversationAt: [ConversationKey: Int] = [:]
+    /// Finds out which tab the messages that have just come belong to. Set by the session.
+    @ObservationIgnored var updateTabs: () async -> Void = {}
     /// The rows have changed; the conversations before it, and which of them stood there regardless of their date.
     @ObservationIgnored var onConversationsChanged: ([ListConversation], _ returned: Set<ConversationKey>) -> Void = { _, _ in }
     private var conversationOf: [MessageID: Int] = [:]
@@ -125,6 +142,7 @@ final class MessageListModel {
     var state: State {
         if mailboxID == nil { return .idle }
         if !rows.isEmpty { return .loaded }
+        if isWaitingForTab { return .loading }
         if let openError { return .failed(openError) }
         return paging.firstPageLoaded ? .loaded : .loading
     }
@@ -137,12 +155,13 @@ final class MessageListModel {
 
     /// Whether to load older messages on scrolling. When a section is collapsed, new pages could go into it
     /// entirely, and the list would download mail without showing anything: then only by a button.
-    var loadsMoreByItself: Bool { !sections.contains { $0.isCollapsed == true } }
+    /// The same goes for pages with nothing for the tab on the screen.
+    var loadsMoreByItself: Bool { !sections.contains { $0.isCollapsed == true } && (!isPageElsewhere || isCutOff) }
 
     /// Everything the server has is in the database.
     var isComplete: Bool { paging.reachedEnd }
 
-    var hasMore: Bool { mailboxID != nil && (rows.count >= window || !paging.reachedEnd) }
+    var hasMore: Bool { mailboxID != nil && !isWaitingForTab && (isCutOff || !paging.reachedEnd) }
 
     func row(for id: MessageID) -> MessageRow? {
         positions[id].map { listed[$0] }
@@ -156,7 +175,17 @@ final class MessageListModel {
     func conversation(for key: ConversationKey) -> ListConversation? { conversationAt[key].map { conversations[$0] } }
 
     /// There are older messages in the database than the last row.
-    var isCutOff: Bool { rows.count >= window }
+    var isCutOff: Bool { shownTab?.messages.map { $0.count > window } ?? (rows.count >= window) }
+
+    private var shownTab: Tab? { isInbox ? tab : nil }
+    private var isWaitingForTab: Bool { shownTab.map { $0.messages == nil } ?? false }
+
+    /// What stays the same while the list is the same one, for the scroll position.
+    struct Place: Hashable {
+        var mailbox: MailboxID?
+        var split: SplitID?
+    }
+    var place: Place { Place(mailbox: mailboxID, split: shownTab?.split) }
 
     /// The row on the screen that stands for this message.
     func rowID(for id: MessageID) -> MessageID? { conversation(of: id)?.messages[0].id }
@@ -172,10 +201,48 @@ final class MessageListModel {
         groupsByThread = role != .drafts
         // The first read is synchronous: the list changes in the same frame, without an empty screen.
         paging = (try? store.paging(of: mailbox).fetchNow()) ?? MailboxPaging()
-        apply((try? store.messages(in: mailbox, limit: window).fetchNow()) ?? [])
+        apply((try? rowsQuery(mailbox).fetchNow()) ?? [])
         observeRows(of: mailbox)
         observePaging(of: mailbox)
         open(mailbox)
+    }
+
+    /// The rows of the container, or of the tab on the screen.
+    private func rowsQuery(_ mailbox: MailboxID) -> StoreQuery<[MessageRow]> {
+        guard let tab = shownTab else { return store.messages(in: mailbox, limit: window) }
+        let part = (tab.messages ?? []).prefix(window), known = Set(part)
+        return store.messages(part + pinned.filter { !known.contains($0) }, in: mailbox)
+    }
+
+    /// Another tab of Inbox, or a change in the one on the screen.
+    /// - Parameter returned: the conversations of the tab that have come back to Inbox: from snooze, or because nobody has replied.
+    func setTab(_ new: Tab?, returned: [ReturnedConversation]) {
+        let old = tab, hasReturned = returned != self.returned
+        tab = new
+        self.returned = returned
+        guard isInbox, let mailboxID, new != old else {
+            if isInbox, hasReturned { arrange() }
+            return
+        }
+        guard new?.split != old?.split || (new == nil) != (old == nil) || old?.messages == nil else {
+            // What has come or gone in the same tab. Read off the main thread: this happens with every new message.
+            observeRows(of: mailboxID)
+            if hasReturned { arrange() }
+            return
+        }
+        if new?.split != old?.split {
+            generation += 1
+            moreTask?.cancel()
+            isLoadingMore = false
+            loadMoreError = nil
+            isPageElsewhere = false
+            limit = Self.step
+            held = [:]
+            pinned = []
+        }
+        rows = (try? rowsQuery(mailboxID).fetchNow()) ?? []
+        arrange()
+        observeRows(of: mailboxID)
     }
 
     func clear() { reset() }
@@ -215,6 +282,8 @@ final class MessageListModel {
         loadMoreError = nil
         held = [:]
         selectedConversation = nil
+        pinned = []
+        isPageElsewhere = false
         apply([])
     }
 
@@ -238,7 +307,7 @@ final class MessageListModel {
 
     private func observeRows(of mailbox: MailboxID) {
         rowsTask?.cancel()
-        let query = store.messages(in: mailbox, limit: window)
+        let query = rowsQuery(mailbox)
         rowsTask = Task { [weak self] in
             do {
                 for try await rows in query.values {
@@ -261,7 +330,7 @@ final class MessageListModel {
                     // A page and its rows arrive through two observations. Without this "No Messages" would
                     // flash between them.
                     if paging.firstPageLoaded, self.rows.isEmpty,
-                       let rows = try? self.store.messages(in: mailbox, limit: self.window).fetchNow() {
+                       let rows = try? self.rowsQuery(mailbox).fetchNow() {
                         self.apply(rows)
                     }
                     self.paging = paging
@@ -299,9 +368,9 @@ final class MessageListModel {
         // The task does not start immediately: the container may have been changed by then.
         guard current == generation else { return }
         let shown = rows.count
-        if shown >= window {
+        if isCutOff {
             limit = window + Self.step
-            let more = try await store.messages(in: mailbox, limit: window).fetch()
+            let more = try await rowsQuery(mailbox).fetch()
             guard current == generation else { return }
             apply(more)
             observeRows(of: mailbox)
@@ -316,10 +385,14 @@ final class MessageListModel {
         try await engine.loadMore(mailbox)
         // Read the rest ourselves so that the rows and the end of loading appear together: otherwise the list
         // footer, still on the screen, would request one more page.
-        let more = try await store.messages(in: mailbox, limit: window).fetch()
+        // What of it belongs to the tab has to be found out first.
+        if shownTab != nil { await updateTabs() }
+        guard current == generation else { return }
+        let more = try await rowsQuery(mailbox).fetch()
         let paging = try await store.paging(of: mailbox).fetch()
         guard current == generation else { return }
         apply(more)
+        isPageElsewhere = shownTab != nil && more.count <= shown
         self.paging = paging
     }
 
@@ -331,6 +404,10 @@ final class MessageListModel {
         let conversation = id.flatMap(conversation(of:))
         selectedConversation = conversation?.id
         if let conversation, held[conversation.id] == nil { held[conversation.id] = isNew(conversation) }
+        if shownTab != nil, let conversation {
+            let known = Set(pinned)
+            pinned += conversation.messages.map(\.id).filter { !known.contains($0) }
+        }
         releaseTask?.cancel()
         guard held.keys.contains(where: { $0 != conversation?.id }) else { return }
         // Release the previous message with a delay. If it is being archived, the selection leaves before the
@@ -340,20 +417,23 @@ final class MessageListModel {
             guard let self, !Task.isCancelled else { return }
             self.held = self.held.filter { $0.key == self.selectedConversation }
             self.regroup()
+            self.unpin()
         }
+    }
+
+    /// The conversations that were open go where the splits say.
+    private func unpin() {
+        let kept = Set(selectedConversation.flatMap(conversation(for:))?.messages.map(\.id) ?? [])
+        let old = pinned
+        pinned = pinned.filter(kept.contains)
+        guard pinned != old, let mailboxID, let messages = shownTab?.messages.map(Set.init), old.contains(where: { !messages.contains($0) && !kept.contains($0) }) else { return }
+        observeRows(of: mailboxID)
     }
 
     private func apply(_ rows: [MessageRow]) {
         guard rows != self.rows else { return }
         self.rows = rows
         arrange()
-    }
-
-    /// The conversations that have come back to the inbox: from snooze, or because nobody has replied.
-    func setReturned(_ returned: [ReturnedConversation]) {
-        guard returned != self.returned else { return }
-        self.returned = returned
-        if isInbox { arrange() }
     }
 
     private func arrange() {
