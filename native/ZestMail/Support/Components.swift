@@ -80,22 +80,15 @@ struct PlainIconButton: View {
     var tint: Color = Theme.Palette.textSecondary
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(Theme.Font.icon)
-                .foregroundStyle(tint)
                 .frame(width: 24, height: 24)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.small)
-                    .fill(isHovered && isEnabled ? Theme.Palette.hover : .clear))
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlatButtonStyle(text: tint))
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.45)
-        .onHover { isHovered = $0 }
         .help(help)
         .accessibilityLabel(help)
     }
@@ -112,11 +105,33 @@ struct SubtleButtonStyle: ButtonStyle {
             .foregroundStyle(tint)
             .padding(.horizontal, 10)
             .frame(height: height)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .fill(configuration.isPressed ? Theme.Palette.hover : Theme.Palette.control))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 1))
+            .modifier(RaisedSurface(isPressed: configuration.isPressed))
+    }
+}
+
+/// The surface of a button with a border: darker under the pointer, darker still while it is down, pale when it is disabled.
+struct RaisedSurface: ViewModifier {
+    let isPressed: Bool
+    /// The colours of the chosen one of several. nil: the button is not chosen.
+    var chosen: (fill: Color, edge: Color)?
+    @Environment(\.isEnabled) private var isEnabled
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.medium)
+        content
+            .background {
+                ZStack {
+                    shape.fill(chosen?.fill ?? (isEnabled && isHovered ? Theme.Palette.controlHover : Theme.Palette.control))
+                    shape.fill(Theme.Palette.pressed).opacity(isPressed ? 1 : 0)
+                }
+                .motion(Motion.quick, value: isPressed)
+            }
+            .overlay(shape.strokeBorder(chosen?.edge ?? Theme.Palette.hairlineStrong, lineWidth: 1))
             .contentShape(Rectangle())
+            .opacity(isEnabled ? 1 : 0.5)
+            .motion(Motion.quick, value: isEnabled)
+            .trackingHover($isHovered)
     }
 }
 
@@ -140,7 +155,7 @@ extension View {
                         .padding(-3)
                 }
             }
-            .animation(.easeOut(duration: 0.12), value: isFocused)
+            .motion(Motion.quick, value: isFocused)
     }
 }
 
@@ -152,9 +167,7 @@ struct AccentButtonStyle: ButtonStyle {
             .foregroundStyle(Theme.Palette.onZest)
             .padding(.horizontal, Theme.Space.l)
             .frame(height: 34)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .fill(Theme.Palette.zest.opacity(configuration.isPressed ? 0.82 : 1)))
-            .contentShape(Rectangle())
+            .modifier(LimeSurface(isPressed: configuration.isPressed))
     }
 }
 
@@ -271,6 +284,19 @@ struct NoticeBanner: View {
             .strokeBorder(Theme.Palette.sidebarHairline, lineWidth: 1))
         .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// The place of a notice at an edge of the window. The next notice takes the place of the one that is there.
+struct NoticeOverlay: View {
+    let text: String?
+    var edge = VerticalEdge.top
+
+    var body: some View {
+        ZStack {
+            if let text { NoticeBanner(text: text).id(text).transition(.banner(from: edge)) }
+        }
+        .motion(Motion.standard, value: text)
     }
 }
 
