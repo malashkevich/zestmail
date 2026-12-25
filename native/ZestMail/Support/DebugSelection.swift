@@ -32,6 +32,7 @@ extension DebugSupport {
         await scene.updates(fake)
         await scene.marks()
         await scene.moves(fake)
+        await scene.later(fake)
         await scene.offline(fake)
         await scene.pickers()
         await scene.dragging()
@@ -236,6 +237,74 @@ private struct SelectionScene {
         session.undoLastAction()
         await sent()
         session.clearSelection()
+    }
+
+    /// Snoozing, muting and blocking take the whole selection, by key and by command; each is one step to undo.
+    func later(_ fake: FakeBackend) async {
+        await open(.inbox)
+        let before = list.rows.map(\.id)
+        func run(_ id: String) {
+            guard let context = CommandContext(model), CommandRegistry.command(id).isEnabled(context) else { return Debug.log("command \(id) is off") }
+            CommandRegistry.command(id).perform(in: model)
+        }
+        choose(2)
+        let messages = Set(session.selectedTargets?.messages ?? [])
+        press(4, "h")
+        let request = session.laterRequest
+        await Debug.pause()
+        Debug.snapshotWindows(named: "selection-snooze")
+        session.laterRequest = nil
+        Debug.check("selection: H asks once for all", request?.kind == .snooze && request?.conversations == 2 && Set(request?.messages ?? []) == messages
+                    && messages.count >= 2, "\(request?.conversations ?? -1), \(request?.messages.count ?? -1) of \(messages.count)")
+        guard let request else { return }
+        session.snooze(request.messages, until: Date().addingTimeInterval(86_400), conversations: request.conversations)
+        let isAway = await Debug.wait(seconds: 5) { messages.isDisjoint(with: list.rows.map(\.id)) }
+        _ = await Debug.wait(seconds: 3) { session.actionToast?.text.contains("snoozed") == true }
+        let toast = session.actionToast?.text
+        await sent()
+        run("go.snoozed")
+        _ = await Debug.wait(seconds: 5) { list.mailboxID == session.sidebar.snoozedID && messages.isSubset(of: list.rows.map(\.id)) }
+        await Debug.pause()
+        choose(2)
+        let canWake = session.canUnsnoozeSelected && count == 2
+        run("message.unsnooze")
+        await open(.inbox)
+        let isBack = await Debug.wait(seconds: 10) { list.rows.map(\.id) == before }
+        Debug.check("selection: snoozed together, and back from Snoozed", isAway && canWake && isBack, "\(isAway) \(canWake) \(isBack) \(toast ?? "-")")
+        await sent()
+
+        choose(2)
+        press(46, "m")
+        let isMuted = await Debug.wait(seconds: 5) { messages.isDisjoint(with: list.rows.map(\.id)) && session.screening.mutedThreads.count == 2 }
+        press(6, "z", .command)
+        let isUnmuted = await Debug.wait(seconds: 5) { list.rows.map(\.id) == before && session.screening.mutedThreads.isEmpty }
+        Debug.check("selection: M mutes all, ⌘Z brings them back", isMuted && isUnmuted, "\(isMuted) \(isUnmuted)")
+        session.clearSelection()
+
+        let rows = session.displayOrder.compactMap { list.conversation(of: $0)?.row }.filter { session.senderKey($0.from.first) != nil }
+        if let first = rows.first, let second = rows.first(where: { session.senderKey($0.from.first) != session.senderKey(first.from.first) }) {
+            session.toggleSelection(first.id)
+            session.toggleSelection(second.id)
+            run("message.block")
+            _ = await Debug.wait(seconds: 3) { session.screening.question != nil }
+            var keys = 0
+            if case let .cleanUp(senders, _) = session.screening.question { keys = senders.count }
+            session.screening.question = nil
+            Debug.check("selection: every sender is asked about", keys == 2, "\(keys)")
+        } else { Debug.check("selection: every sender is asked about", false) }
+        session.clearSelection()
+
+        // Where rows cannot be chosen, nothing is.
+        session.show(.reminders)
+        let place = session.place
+        session.selectAllRows()
+        let isPlace = place == .reminders && !session.hasSelection
+        session.openScreener()
+        session.selectAllRows()
+        Debug.check("selection: none in Reminders and in the Screener, one list at a time", isPlace && session.isShowingScreener && session.place == nil && !session.hasSelection
+                    && CommandContext(model).map { !CommandRegistry.command("list.search").isShown($0) } == true)
+        await sent()
+        await open(.inbox)
     }
 
     func offline(_ fake: FakeBackend) async {
