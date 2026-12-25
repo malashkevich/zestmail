@@ -39,6 +39,7 @@ enum DebugSupport {
         if arguments.contains("-debug-identities") { Task { await identitiesScenario(model: model) } }
         if arguments.contains("-debug-screening") { Task { await screeningScenario(model: model) } }
         if arguments.contains("-debug-scheduler") { Task { await schedulerScenario(model: model) } }
+        if arguments.contains("-debug-smart-inbox") { Task { await smartInboxScenario(model: model) } }
         if arguments.contains("-debug-splits") { Task { await splitsScenario(model: model) } }
         if arguments.contains("-debug-people") { Task { await peopleScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
@@ -1011,7 +1012,7 @@ enum DebugSupport {
         func section() -> ListSection.Kind? {
             list.sections.first { $0.rows.contains { $0.subject == "Debug stranger" } }?.kind
         }
-        check("smart: stranger is new", await wait(seconds: 20) { section() == .new },
+        check("smart: stranger is new", await wait(seconds: 20) { section() == .people },
               "sections=\(list.sections.map { "\($0.kind):\($0.rows.count)" })")
         guard let row = list.rows.first(where: { $0.subject == "Debug stranger" }) else { return }
 
@@ -1024,7 +1025,7 @@ enum DebugSupport {
         check("smart: mark opens its section", marked && session.displayOrder.contains(row.id)
               && list.classifications[row.id]?.reason == .markedImportant)
         session.setImportant(row.id, nil)
-        let automatic = await wait(seconds: 3) { section() == .new }
+        let automatic = await wait(seconds: 3) { section() == .people }
         session.setVIP(stranger, true)
         let vip = await wait(seconds: 3) { section() == .important && list.classifications[row.id]?.reason == .vipSender }
         check("smart: automatic priority and VIP", automatic && vip, "automatic=\(automatic) vip=\(vip)")

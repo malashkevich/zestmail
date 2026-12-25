@@ -185,6 +185,7 @@ private struct SampleBuilder {
         }
         for location in locations { addRegular(in: location) }
         addInvitation()
+        addNotifications()
 
         return FakeDataset(owner: me,
                            userMailboxes: ["Work", "Work/Projects", "Personal", "Receipts"],
@@ -200,13 +201,31 @@ private struct SampleBuilder {
             attachments: [.invitation(to: event)], date: now.addingTimeInterval(-26 * 3600)))
     }
 
+    /// From programs. Outside the sequence of dates too.
+    mutating func addNotifications() {
+        let tracker = EmailAddress(name: "Tracker", email: "notifications@tracker.example")
+        let letters: [(from: EmailAddress, subject: String, text: String, hours: Double, isRead: Bool)] = [
+            (tracker, "[Zest] Build 482 passed", "All 316 checks passed on the branch “calmer-inbox”.", 1.4, false),
+            (EmailAddress(name: "Lumen Travel", email: "receipts@lumen.example"), "Your receipt for booking LT-20417",
+             "Thank you for your booking.\n\nTwo nights, breakfast included: $178.00", 5.2, false),
+            (EmailAddress(name: "Contoso ID", email: "account-security@contoso.example"), "New sign-in on a Mac",
+             "Somebody signed in to your account on a new device. If it was you, there is nothing to do.", 20.5, false),
+            (tracker, "[Zest] Build 479 failed", "2 of 316 checks failed on the branch “calmer-inbox”.", 31, true),
+        ]
+        for letter in letters {
+            messages.append(FakeMessage(key: messages.count + 1, from: letter.from, to: [me], subject: letter.subject, text: letter.text,
+                                        date: now.addingTimeInterval(-letter.hours * 3600), isRead: letter.isRead))
+        }
+    }
+
     mutating func addRegular(in location: FakeLocation) {
         let me = self.me
-        let person = rng.pick(people)
+        let picked = rng.pick(people), outgoing = location == .role(.sent) || location == .role(.drafts)
+        // Nobody writes to a robot.
+        let person = outgoing && picked.name == nil ? people[0] : picked
         let topic = rng.pick(topics)
         let opener = rng.pick(openers)
         let body = rng.pick(bodies)
-        let outgoing = location == .role(.sent) || location == .role(.drafts)
         let isReply = rng.chance(35)
         let unread = !outgoing && location != .role(.trash) && rng.chance(location == .role(.inbox) ? 35 : 10)
         let flagged = rng.chance(10)

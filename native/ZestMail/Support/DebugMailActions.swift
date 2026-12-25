@@ -312,7 +312,7 @@ private struct ActionScene {
             try? await Task.sleep(for: .milliseconds(40))
         }
         func drag(to end: CGPoint, midway: () async -> Void) async {
-            let start = CGPoint(x: goal.x + 330, y: 52 + 30 + 30)
+            let start = CGPoint(x: goal.x + 330, y: Debug.firstRowY)
             await send(.leftMouseDown, start)
             for step in 1...8 {
                 let share = CGFloat(step) / 8
@@ -335,13 +335,14 @@ private struct ActionScene {
             Debug.check("actions: a row can be picked up; its own mailbox does not take it", load != nil && !isAimed && list.rows.count == count
                         && session.drag.load == nil, load?.title ?? "-")
         }
-        let row = CGPoint(x: goal.x + 330, y: 112)
+        let row = CGPoint(x: goal.x + 330, y: Debug.firstRowY)
         await send(.leftMouseDown, row)
         await send(.leftMouseUp, row)
         let isOpened = await Debug.wait(seconds: 3) { session.selectedMessageID != nil }
         Debug.check("actions: a click on a row still opens it", isOpened && session.drag.load == nil)
         session.selectedMessageID = nil
-        await Debug.pause()
+        // It goes to Seen first; another row is in its place then.
+        try? await Task.sleep(for: Motion.settleDelay + .milliseconds(600))
         await drag(to: goal) {
             load = session.drag.load; isAimed = session.drag.target == target
             await Debug.pause()

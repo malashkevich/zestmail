@@ -313,8 +313,8 @@ extension DebugSupport {
         check("contacts: suggested in To", suggested && session.directory.suggest("asker").count == 2, "\(session.directory.suggest("asker").map(\.email))")
         _ = try? await mailbox.backend.deliver(from: EmailAddress(email: "asker@home.example"), subject: "Debug known sender")
         func section() -> ListSection.Kind? { session.messageList.sections.first { $0.rows.contains { $0.subject == "Debug known sender" } }?.kind }
-        let isImportant = await wait(seconds: 20) { section() == .important }
-        check("contacts: mail from a contact is important", isImportant, "\(String(describing: section()))")
+        let isAmongPeople = await wait(seconds: 20) { section() == .people }
+        check("contacts: mail from a contact is among people", isAmongPeople, "\(String(describing: section()))")
 
         if let selected = contacts.people.first(where: { $0.name == "Debug Asker" }) {
             contacts.selection = selected.id

@@ -115,19 +115,19 @@ private struct SelectionScene {
         await open(.inbox)
         guard let x = listX else { return Debug.check("selection: the list", false) }
         await click(CGPoint(x: window.contentView!.bounds.width / 2 + 60, y: window.contentView!.bounds.height - 60))
-        await click(CGPoint(x: x, y: 112))
+        await click(CGPoint(x: x, y: Debug.firstRowY))
         let isOpen = session.selectedMessageID != nil && !session.hasSelection
-        await click(CGPoint(x: x, y: 240), .command)
+        await click(CGPoint(x: x, y: Debug.firstRowY + 140), .command)
         Debug.check("selection: ⌘-click adds to the open conversation, and none is open", isOpen && count == 2 && session.selectedMessageID == nil, "open=\(isOpen) \(count)")
-        await click(CGPoint(x: x, y: 420), .shift)
+        await click(CGPoint(x: x, y: Debug.firstRowY + 310), .shift)
         let range = count
         _ = await Debug.wait(seconds: 3) { session.reader.header == nil }
         await Debug.pause()
         Debug.snapshotWindows(named: "selection-mouse")
         await Debug.snapshotDark(named: "selection-mouse-dark")
-        await click(CGPoint(x: x, y: 240), .command)
+        await click(CGPoint(x: x, y: Debug.firstRowY + 140), .command)
         Debug.check("selection: ⇧-click takes a range, ⌘-click removes one", range >= 3 && count == range - 1, "\(range) → \(count)")
-        await click(CGPoint(x: x, y: 112))
+        await click(CGPoint(x: x, y: Debug.firstRowY))
         Debug.check("selection: a plain click ends it and opens", !session.hasSelection && session.selectedMessageID != nil)
     }
 
@@ -359,7 +359,7 @@ private struct SelectionScene {
             window.sendEvent(event)
             try? await Task.sleep(for: .milliseconds(40))
         }
-        let start = CGPoint(x: x, y: 112)
+        let start = CGPoint(x: x, y: Debug.firstRowY)
         await send(.leftMouseDown, start)
         for step in 1...8 {
             let share = CGFloat(step) / 8

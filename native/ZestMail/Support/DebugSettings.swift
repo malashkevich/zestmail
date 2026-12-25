@@ -338,7 +338,7 @@ extension DebugSupport {
         _ = try? await fake.deliver(from: sender, subject: "Debug newcomer")
         _ = await wait(seconds: 20) { list.rows.contains { $0.subject == "Debug newcomer" } }
         func section() -> ListSection.Kind? { list.sections.first { $0.rows.contains { $0.subject == "Debug newcomer" } }?.kind }
-        let wasNew = section() == .new
+        let wasNew = section() == .people
         _ = await openSettings(.smartInbox, in: settings)
         await pause()
         settings.makeKeyAndOrderFront(nil)
