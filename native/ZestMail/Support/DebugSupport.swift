@@ -39,6 +39,7 @@ enum DebugSupport {
         if arguments.contains("-debug-identities") { Task { await identitiesScenario(model: model) } }
         if arguments.contains("-debug-screening") { Task { await screeningScenario(model: model) } }
         if arguments.contains("-debug-scheduler") { Task { await schedulerScenario(model: model) } }
+        if arguments.contains("-debug-splits") { Task { await splitsScenario(model: model) } }
         if arguments.contains("-debug-people") { Task { await peopleScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
@@ -2438,14 +2439,14 @@ enum DebugSupport {
     }
 
     /// Makes a window say it is key and its app active while neither is.
+    @MainActor
     private struct KeyStatus {
         private var replaced: [(method: Method, old: IMP)] = []
 
         init(of window: NSWindow) {
-            for (type, selector) in [(Swift.type(of: window) as AnyClass, #selector(getter: NSWindow.isKeyWindow)),
-                                     (Swift.type(of: window) as AnyClass, #selector(getter: NSWindow.isMainWindow)),
-                                     (Swift.type(of: NSApp!) as AnyClass, #selector(getter: NSApplication.isActive))] {
-                guard let method = class_getInstanceMethod(type, selector) else { continue }
+            for (object, selector) in [(window as NSObject, #selector(getter: NSWindow.isKeyWindow)), (window, #selector(getter: NSWindow.isMainWindow)),
+                                       (NSApp!, #selector(getter: NSApplication.isActive))] {
+                guard let method = class_getInstanceMethod(Swift.type(of: object), selector) else { continue }
                 let original = method_getImplementation(method), target = selector == #selector(getter: NSApplication.isActive) ? nil : window
                 let block: @convention(block) (AnyObject) -> Bool = { object in
                     if target == nil || object === target { return true }

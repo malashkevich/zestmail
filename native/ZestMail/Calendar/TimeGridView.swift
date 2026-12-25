@@ -20,7 +20,7 @@ struct TimeGridView: View {
 
     /// Places of the mouse while dragging: a block knows neither where the other days are nor how far the hours are
     /// scrolled.
-    private static let space = "calendar.time"
+    private nonisolated static let space = "calendar.time"
 
     var body: some View {
         let days = calendar.days
