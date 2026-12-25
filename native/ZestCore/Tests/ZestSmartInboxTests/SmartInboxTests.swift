@@ -68,6 +68,10 @@ private func classifier(_ people: [InboxCorrespondent] = [], _ preferences: Inbo
             == InboxClassification(reason: .vipSender, isVIP: true, isManual: false, isInteresting: true))
         preferences.mark(message.id, .interesting(false))
         #expect(preferences.marks.isEmpty)
+        preferences.mark(message.id, .category(.newsletters))
+        #expect(preferences.mark(for: message.id) == InboxMark(messageID: message.id, category: .newsletters))
+        preferences.mark(message.id, .category(nil))
+        #expect(preferences.marks.isEmpty)
     }
 
     @Test("does not reapply a decision to a reused UID or another folder")
@@ -80,25 +84,12 @@ private func classifier(_ people: [InboxCorrespondent] = [], _ preferences: Inbo
         #expect(rules.classify(mail("1", folder: "Other")).reason == nil)
     }
 
-    @Test("preserves order in each section and excludes collapsed rows from navigation")
-    func grouping() {
-        let messages = [mail("4"), mail("3", isFlagged: true), mail("2"), mail("1", isFlagged: true)]
-        func ids(_ rows: [RemoteHeader]) -> [String] { rows.map { String($0.id.rawValue.last!) } }
-        let all = groupInbox(messages, classifier: classifier())
-        #expect(ids(all.rows) == ["3", "1", "4", "2"])
-        #expect(all.items.count == 6)
-        let folded = groupInbox(messages, classifier: classifier(), collapsed: [.important])
-        #expect(ids(folded.rows) == ["4", "2"])
-        #expect(folded.items.first == .heading(InboxHeading(group: .important, count: 2, isCollapsed: true)))
-        #expect(groupInbox(messages, classifier: classifier(), collapsed: [.important, .other]).items.count == 2)
-        #expect(groupInbox([RemoteHeader](), classifier: classifier()) == GroupedInbox(items: [], rows: []))
-    }
-
     // Storing per account is ZestStore's business; here is what gets stored.
     @Test("isolates preferences per mailbox without storing message content")
     func codable() throws {
-        var preferences = InboxPreferences(mode: .newest, vip: [alice], sentTo: ["bob@example.org"])
-        preferences.mark(mail("1", subject: "Secret subject").id, .important(true))
+        var preferences = InboxPreferences(mode: .newest, vip: [alice], sentTo: ["bob@example.org"], senderCategories: ["Shop@example.org": .newsletters])
+        #expect(preferences.senderCategories == ["shop@example.org": .newsletters])
+        preferences.mark(mail("1", subject: "Secret subject").id, .important(true), .category(.people))
         let data = try JSONEncoder().encode(preferences)
         #expect(try JSONDecoder().decode(InboxPreferences.self, from: data) == preferences)
         #expect(!String(decoding: data, as: UTF8.self).contains("Secret subject"))

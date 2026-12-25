@@ -1,5 +1,6 @@
 import ZestCore
 import ZestSearch
+import ZestSmartInbox
 import ZestStore
 import SwiftUI
 
@@ -26,6 +27,7 @@ struct MessageListView: View {
                 // The status line in the sidebar already tells about the missing network.
                 ProblemBar(text: error, button: "Try Again") { list.retry() }
             }
+            if session.isShowingInboxMode { InboxModeBar(session: session) }
             if session.isShowingSplits { SplitStrip(session: session) }
             LocalDraftsStrip(session: session)
             LateSendsStrip(session: session)
@@ -111,9 +113,20 @@ struct MessageListView: View {
 /// Headers and messages are in one flat sequence rather than in nested sections: otherwise, when a message
 /// moves from one section to another, `LazyVStack` shows it with the row from the previous section, with the
 /// old note and highlighting.
+///
+/// The id of a row is the same in every section, so a row that changes section travels there instead of vanishing in one place
+/// and appearing in another. In a mailbox it is the conversation: a new message in it moves the row it already has.
 private enum ListItemID: Hashable {
     case header(AnyHashable)
+    case conversation(ConversationKey)
     case row(MessageID)
+}
+
+private extension View {
+    /// Goes to its new place in one piece, and what it passes does not show through.
+    func travels() -> some View {
+        background(Theme.Palette.listBackground).geometryGroup()
+    }
 }
 
 private struct MailboxRows: View {
@@ -129,14 +142,16 @@ private struct MailboxRows: View {
             .scrollContentBackground(.hidden)
             .onChange(of: session.selectedMessageID) { _, id in
                 // Minimal scrolling: the row simply becomes visible.
-                if let id = id.flatMap(list.rowID(for:)) { proxy.scrollTo(ListItemID.row(id)) }
+                if let key = id.flatMap(list.conversation(of:))?.id { proxy.scrollTo(ListItemID.conversation(key)) }
             }
             .onChange(of: session.cursorID) { _, id in
-                if let id, session.hasSelection, !session.search.isActive { proxy.scrollTo(ListItemID.row(id)) }
+                if session.hasSelection, !session.search.isActive, let key = id.flatMap(list.conversation(of:))?.id {
+                    proxy.scrollTo(ListItemID.conversation(key))
+                }
             }
             // Back from another mailbox: the open message is in sight again.
             .onAppear {
-                if let id = session.selectedMessageID.flatMap(list.rowID(for:)) { proxy.scrollTo(ListItemID.row(id), anchor: .center) }
+                if let key = session.selectedMessageID.flatMap(list.conversation(of:))?.id { proxy.scrollTo(ListItemID.conversation(key), anchor: .center) }
             }
         }
         // Another container is a new list, from the start.
@@ -152,9 +167,12 @@ private struct MailboxRows: View {
         return LazyVStack(spacing: 0) {
             ForEach(items(list)) { item in
                 switch item {
-                case let .header(section): header(section, list: list)
-                case let .row(message, previous):
-                    row(message, previous: previous, showRecipients: showRecipients, lastID: lastID, selectedID: selectedID)
+                case let .header(section):
+                    InboxSectionHeader(section: section, session: session).travels()
+                case let .row(message, key, category, previous):
+                    row(message, category: category, previous: previous, showRecipients: showRecipients, lastID: lastID, selectedID: selectedID)
+                        .travels()
+                        .zIndex(list.travellers.contains(key) ? 1 : 0)
                 }
             }
             if list.state == .loaded && (list.hasMore || list.loadMoreError != nil) {
@@ -167,11 +185,11 @@ private struct MailboxRows: View {
     private enum Item: Identifiable {
         case header(ListSection)
         /// `previous` is the row right above in the same section; nil for the first one.
-        case row(MessageRow, previous: MessageID?)
+        case row(MessageRow, ConversationKey, InboxCategory?, previous: MessageID?)
         var id: ListItemID {
             switch self {
             case let .header(section): .header(section.kind)
-            case let .row(row, _): .row(row.id)
+            case let .row(_, key, _, _): .conversation(key)
             }
         }
     }
@@ -182,27 +200,12 @@ private struct MailboxRows: View {
             guard section.isCollapsed != true else { return items }
             var previous: MessageID?
             for row in section.rows {
-                items.append(.row(row, previous: previous))
+                // Everywhere else the section says it.
+                let category = section.kind == .seen ? list.classifications[row.id]?.category : nil
+                items.append(.row(row, list.key(of: row), category, previous: previous))
                 previous = row.id
             }
             return items
-        }
-    }
-
-    @ViewBuilder
-    private func header(_ section: ListSection, list: MessageListModel) -> some View {
-        let title = switch section.kind {
-        case .important: "Important"
-        case .new: "New"
-        case .seen: "Seen"
-        }
-        let bar = SectionBar(title: title, count: section.rows.count, isCollapsed: section.isCollapsed)
-        if let isCollapsed = section.isCollapsed {
-            Button { list.toggleCollapsed(section.kind) } label: { bar }
-                .buttonStyle(.plain)
-                .help(isCollapsed ? "Show Messages" : "Hide Messages")
-        } else {
-            bar
         }
     }
 
@@ -213,10 +216,10 @@ private struct MailboxRows: View {
         return list.isInImportant(row.id) ? list.classifications[row.id]?.reason?.label : nil
     }
 
-    private func row(_ row: MessageRow, previous: MessageID?, showRecipients: Bool, lastID: MessageID?,
+    private func row(_ row: MessageRow, category: InboxCategory?, previous: MessageID?, showRecipients: Bool, lastID: MessageID?,
                      selectedID: MessageID?) -> some View {
         MessageRowView(row: row, showRecipients: showRecipients, isSelected: selectedID == row.id || session.isPicked(row.id),
-                       session: session, note: note(row),
+                       session: session, note: note(row), category: category,
                        showsDivider: previous.map { $0 != selectedID && !session.isPicked($0) } ?? false)
             .onTapGesture {
                 focus.wrappedValue = .list
@@ -485,11 +488,9 @@ private struct ServerFooter: View {
 // MARK: - List parts
 
 /// The title of a section: plain text on the list background, aligned with the text of the rows.
-private struct SectionBar: View {
+struct SectionBar: View {
     let title: String
     var count: Int?
-    /// nil means the section does not collapse.
-    var isCollapsed: Bool?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -500,14 +501,9 @@ private struct SectionBar: View {
                 Text("\(count)")
                     .font(Theme.Font.meta)
                     .foregroundStyle(Theme.Palette.textTertiary)
+                    .contentTransition(.numericText(value: Double(count)))
             }
             Spacer(minLength: 0)
-            if let isCollapsed {
-                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Theme.Palette.textTertiary)
-                    .accessibilityLabel(isCollapsed ? "Collapsed" : "Expanded")
-            }
         }
         .padding(.leading, MessageRowView.inset + MessageRowView.gutter)
         .padding(.trailing, MessageRowView.inset + Theme.Space.m)

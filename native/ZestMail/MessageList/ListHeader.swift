@@ -18,8 +18,6 @@ struct ListHeader: View {
                         ToolButton(systemImage: "rectangle.stack.badge.plus", help: "Save as Split…") { session.saveSearchAsSplit() }
                     }
                     ScopeMenu(session: session)
-                } else if session.messageList.isInbox {
-                    InboxModeMenu(session: session)
                 }
                 ListMenu(session: session)
                 if session.status.isSyncing {
@@ -268,26 +266,6 @@ private struct ListMenu: View {
             Button("Mark All as Read") { session.markAllRead() }.disabled(!session.canMarkAllRead)
             Button("Select All") { session.selectAllRows() }.disabled(!session.canSelectRows)
             if session.hasSelection { Button("Clear Selection") { session.clearSelection() } }
-        }
-    }
-}
-
-/// How Inbox is arranged.
-private struct InboxModeMenu: View {
-    let session: MailSession
-
-    var body: some View {
-        let mode = session.messageList.inbox.mode
-        HeaderMenu(systemImage: "sparkles", title: mode == .smart ? "Smart" : "New & Seen", help: "Inbox Sections",
-                   isActive: mode == .smart) {
-            Picker("Inbox Sections", selection: Binding(get: { mode }, set: { session.setInboxMode($0) })) {
-                Text("Smart — Important, New & Seen").tag(InboxState.Mode.smart)
-                Text("New & Seen").tag(InboxState.Mode.newest)
-            }
-            .pickerStyle(.inline)
-            .labelsHidden()
-            Divider()
-            Button("New Split…") { session.newSplit() }
         }
     }
 }

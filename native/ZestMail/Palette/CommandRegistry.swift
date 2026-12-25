@@ -162,6 +162,12 @@ enum CommandRegistry {
               isEnabled: { $0.actions?.canMove == true }) { $0.session.pickMailboxForSelected(.move) },
         .init("message.labels", "Labels…", .message, for: .conversations, key: "L", icon: "tag", menu: 3, isBulk: true, keywords: "tag categorize",
               when: { $0.session.capabilities.customLabels }, isEnabled: { $0.actions?.canLabel == true }) { $0.session.pickMailboxForSelected(.labels) },
+        .init("message.toPeople", "Move to People", .message, for: .conversations, icon: "person", keywords: "smart inbox section category",
+              when: { $0.session.canCategorizeSelected }) { $0.session.setCategoryOfSelected(.people) },
+        .init("message.toNotifications", "Move to Notifications", .message, for: .conversations, icon: "bell", keywords: "smart inbox section category",
+              when: { $0.session.canCategorizeSelected }) { $0.session.setCategoryOfSelected(.notifications) },
+        .init("message.toNewsletters", "Move to Newsletters", .message, for: .conversations, icon: "newspaper", keywords: "smart inbox section category",
+              when: { $0.session.canCategorizeSelected }) { $0.session.setCategoryOfSelected(.newsletters) },
         // On an invitation M answers "maybe".
         .init("message.mute", "Mute or Unmute", .message, for: .conversations, key: "M", icon: "bell.slash", menu: 4, isBulk: true,
               keywords: "conversation thread silence ignore", name: { $0.session.isSelectedMuted ? "Unmute" : "Mute" },
@@ -195,6 +201,14 @@ enum CommandRegistry {
               when: { $0.session.hasSelection }) { $0.session.clearSelection() },
         .init("list.markAllRead", "Mark All as Read", .list, for: .mail, icon: "envelope.open.fill", menu: 5, keywords: "seen everything clear unread",
               isEnabled: { $0.session.canMarkAllRead }) { $0.session.markAllRead() },
+        markSectionRead(.important),
+        markSectionRead(.people),
+        markSectionRead(.notifications),
+        markSectionRead(.newsletters),
+        .init("list.smart", "Smart Inbox", .list, for: .mail, icon: "sparkles", keywords: "sections people notifications newsletters categories mode",
+              when: { $0.session.isShowingInboxMode && $0.session.messageList.inbox.mode != .smart }) { $0.session.setInboxMode(.smart) },
+        .init("list.classic", "Classic Inbox", .list, for: .mail, icon: "tray", keywords: "sections new seen mode",
+              when: { $0.session.isShowingInboxMode && $0.session.messageList.inbox.mode != .newest }) { $0.session.setInboxMode(.newest) },
         .init("list.undo", "Undo", .list, for: .mail, key: "⌘Z", icon: "arrow.uturn.backward", menu: 5, keywords: "revert take back",
               name: { $0.session.lastUndoTitle.map { "Undo \($0)" } ?? "Undo" }, isEnabled: { $0.session.lastUndoTitle != nil }) { $0.session.undoLastAction() },
         .init("list.empty", "Empty Mailbox…", .list, for: .mail, icon: "trash.slash", menu: 5, keywords: "delete everything trash junk spam",
@@ -271,6 +285,12 @@ enum CommandRegistry {
         },
         .init("app.addAccount", "Add Account…", .app, for: .app, icon: "plus.circle", keywords: "mailbox sign in login gmail imap", isEnabled: { !$0.model.isAddingAccount }) { $0.model.addAccount() },
     ]
+
+    /// The round button of a section in a Smart inbox.
+    private static func markSectionRead(_ kind: ListSection.Kind) -> AppCommand {
+        .init("list.markRead.\(kind.rawValue)", "Mark \(kind.title) as Read", .list, for: .mail, icon: kind.symbol, keywords: "all seen clear unread section",
+              when: { $0.session.canMarkRead(kind) }) { $0.session.markRead(kind) }
+    }
 
     /// As in the sidebar, only while there is something in the list.
     private static func place(_ place: SchedulePlace, keywords: String) -> AppCommand {

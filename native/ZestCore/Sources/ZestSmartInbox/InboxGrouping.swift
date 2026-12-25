@@ -1,50 +1,42 @@
-import Foundation
 import ZestCore
 
+/// A section of Inbox, in the order they stand in the list.
 public enum InboxGroup: String, Sendable, Hashable, Codable, CaseIterable {
-    case important, other
-}
+    /// What the user has marked, asked to be reminded of, or whose sender they have chosen.
+    case important
+    /// Smart: what has not been looked at yet, by its category.
+    case people, notifications, newsletters
+    /// Classic: everything that has not been looked at yet.
+    case new
+    case seen
 
-public struct InboxHeading: Sendable, Hashable {
-    public var group: InboxGroup
-    public var count: Int
-    public var isCollapsed: Bool
-    public init(group: InboxGroup, count: Int, isCollapsed: Bool) {
-        self.group = group; self.count = count; self.isCollapsed = isCollapsed
-    }
-}
-
-public struct GroupedInbox<Message> {
-    public enum Item {
-        case heading(InboxHeading)
-        case message(Message)
-    }
-
-    /// Everything the list draws: headers of non-empty sections and messages of the expanded ones.
-    public var items: [Item]
-    /// Only the visible messages: the keyboard moves through them and the next one after a deletion is chosen
-    /// from them.
-    public var rows: [Message]
-}
-
-extension GroupedInbox: Sendable where Message: Sendable {}
-extension GroupedInbox: Equatable where Message: Equatable {}
-extension GroupedInbox.Item: Sendable where Message: Sendable {}
-extension GroupedInbox.Item: Equatable where Message: Equatable {}
-
-/// Splits the list into "Important" and "Other", keeping the order of messages within a section.
-public func groupInbox<Message: InboxClassifiable>(_ messages: [Message], classifier: InboxClassifier,
-                                                   collapsed: Set<InboxGroup> = []) -> GroupedInbox<Message> {
-    let groups = Dictionary(grouping: messages) { classifier.classify($0).group }
-    var result = GroupedInbox<Message>(items: [], rows: [])
-    for group in InboxGroup.allCases {
-        guard let list = groups[group] else { continue }
-        let isCollapsed = collapsed.contains(group)
-        result.items.append(.heading(InboxHeading(group: group, count: list.count, isCollapsed: isCollapsed)))
-        if !isCollapsed {
-            result.items += list.map { .message($0) }
-            result.rows += list
+    public init(_ category: InboxCategory) {
+        self = switch category {
+        case .people: .people
+        case .notifications: .notifications
+        case .newsletters: .newsletters
         }
     }
-    return result
+
+    /// nil: the section has mail of every category.
+    public var category: InboxCategory? { InboxCategory(rawValue: rawValue) }
+}
+
+extension InboxClassification {
+    /// The section of the Smart list.
+    /// - Parameters:
+    ///   - isNew: the conversation has not been looked at yet.
+    ///   - hasReturned: it is back from a snooze, or because nobody has replied.
+    public func group(isNew: Bool, hasReturned: Bool = false) -> InboxGroup {
+        // Mail marked by hand stays until the mark is removed.
+        if reason == .markedImportant { return .important }
+        guard isNew else { return .seen }
+        return hasReturned || reason?.isExplicit == true ? .important : InboxGroup(category)
+    }
+}
+
+/// The non-empty sections from top to bottom. The order inside a section stays.
+public func groupInbox<Row>(_ rows: [Row], by group: (Row) -> InboxGroup) -> [(group: InboxGroup, rows: [Row])] {
+    let groups = Dictionary(grouping: rows, by: group)
+    return InboxGroup.allCases.compactMap { group in groups[group].map { (group, $0) } }
 }

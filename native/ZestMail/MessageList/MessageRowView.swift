@@ -13,6 +13,8 @@ struct MessageRowView: View {
     var highlighter: SearchHighlighter?
     /// A note at the end of the row: why the message is important or how it matched the query.
     var note: String?
+    /// What kind of mail it is, where the section does not say it.
+    var category: InboxCategory?
     /// The other found messages of the conversation: how many there are and whether they are shown.
     var matches: Matches?
     /// A hairline above the row. The list turns it off for the first row of a section and for the row under
@@ -47,13 +49,7 @@ struct MessageRowView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            Circle()
-                .fill(isUnread ? Theme.Palette.accent : Color.clear)
-                .frame(width: 7, height: 7)
-                .padding(.leading, 8)
-                .padding(.top, 5)
-                .frame(width: Self.gutter, alignment: .leading)
-                .accessibilityHidden(true)
+            mark
             VStack(alignment: .leading, spacing: 2) {
                 titleLine
                 subjectLine
@@ -75,6 +71,8 @@ struct MessageRowView: View {
         .background {
             RoundedRectangle(cornerRadius: Self.cornerRadius)
                 .fill(isSelected ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : .clear))
+                // Only the pointer is eased: the selection follows the keys at once.
+                .motion(Motion.quick, value: isHovered)
         }
         .overlay {
             // Where the keyboard is while several rows are being chosen.
@@ -95,19 +93,48 @@ struct MessageRowView: View {
         .accessibilityValue(isUnread ? "Unread" : "")
         .accessibilityActions { menu }
         .overlay(alignment: .topTrailing) {
-            if isHovered {
-                quickActions
-                    .padding(.top, 5)
-                    .padding(.trailing, Self.inset + 6)
-                    // For VoiceOver the row itself has the same actions.
-                    .accessibilityHidden(true)
+            ZStack {
+                if isHovered {
+                    quickActions
+                        .padding(.top, 5)
+                        .padding(.trailing, Self.inset + 6)
+                        // For VoiceOver the row itself has the same actions.
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
             }
+            .motion(Motion.quick, value: isHovered)
         }
         .onHover { isHovered = $0 }
         .contextMenu { menu }
         .mailboxPicker(session, at: .row(row.id), edge: .trailing)
         .laterPicker(session, at: .row(row.id), edge: .trailing)
         .draggableToSidebar(row, session: session)
+    }
+
+    /// The unread dot; once it is out, what kind of mail it was, in Seen.
+    private var mark: some View {
+        ZStack(alignment: .top) {
+            Circle()
+                .fill(Theme.Palette.accent)
+                .frame(width: 7, height: 7)
+                .padding(.leading, 8)
+                .padding(.top, 5)
+                .frame(width: Self.gutter, alignment: .leading)
+                .scaleEffect(isUnread ? 1 : 0.4)
+                .opacity(isUnread ? 1 : 0)
+            if let category {
+                Image(systemName: category.symbol)
+                    .font(.system(size: 9.5, weight: .semibold))
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .frame(width: Self.gutter, height: 16)
+                    .transition(.opacity)
+                    .help(category.title)
+            }
+        }
+        .frame(width: Self.gutter)
+        .motion(Motion.quick, value: isUnread)
+        .accessibilityHidden(true)
     }
 
     private var titleLine: some View {
@@ -329,7 +356,7 @@ struct MessageRowView: View {
     private var readTitle: String { (isPicked ? session.marks.hasUnread : isUnread) ? "Mark as Read" : "Mark as Unread" }
 }
 
-/// Smart Inbox items: the message's importance and a VIP sender. Shared by the list row and the reader.
+/// Smart Inbox items: the message's importance, its section and a VIP sender. Shared by the list row and the reader.
 struct PriorityMenu: View {
     let session: MailSession
     let row: MessageRow
@@ -348,6 +375,7 @@ struct PriorityMenu: View {
             if classification.isManual {
                 Button("Use Automatic Priority") { session.setImportant(row.id, nil) }
             }
+            CategoryMenu(session: session, row: row, classification: classification, sender: sender)
         }
         if let sender {
             let isVIP = session.isVIP(sender)

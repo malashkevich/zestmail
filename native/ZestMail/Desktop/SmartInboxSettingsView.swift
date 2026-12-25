@@ -16,11 +16,11 @@ struct SmartInboxSettingsView: View {
             SettingsPage(.smartInbox) {
                 SettingsSection {
                     SettingsMailboxRow(sessions: sessions, selection: Binding { session.accountID } set: { mailbox = $0 })
-                    SettingsRow(title: "Inbox sections", detail: "Important gathers unread mail that is flagged or from VIPs and people "
-                                + "you’ve written to, and what you mark important yourself.") {
+                    SettingsRow(title: "Inbox sections", detail: "Smart keeps new mail from people, notifications and newsletters apart. What is "
+                                + "flagged, from VIPs or marked important by you stands above them.") {
                         SettingsMenu("Inbox sections", selection: Binding { session.messageList.inbox.mode } set: { session.setInboxMode($0) },
                                      choices: [.smart, .newest]) {
-                            $0 == .smart ? "Smart — Important, New & Seen" : "New & Seen"
+                            $0 == .smart ? "Smart" : "Classic — New & Seen"
                         }
                     }
                 }

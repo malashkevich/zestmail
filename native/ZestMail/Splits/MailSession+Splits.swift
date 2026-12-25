@@ -6,6 +6,9 @@ extension MailSession {
     /// The tabs are over the list: Inbox is open, and nothing is searched for.
     var isShowingSplits: Bool { messageList.isInbox && splits.isDivided && !search.isActive }
 
+    /// The switch between Smart and Classic is over the list.
+    var isShowingInboxMode: Bool { messageList.isInbox && !search.isActive && place == nil && !isShowingScreener }
+
     /// The tab whose messages the list has; nil: all of the mailbox.
     var shownTab: InboxTab? { messageList.isInbox && splits.isDivided ? splits.tab(splits.selected) ?? InboxTab() : nil }
 

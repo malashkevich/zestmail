@@ -5,10 +5,10 @@ import ZestStore
 import Foundation
 import Observation
 
-/// A list section. Important and New hold mail not looked at yet, Seen holds the rest.
-/// Important exists only in the inbox in Smart mode.
+/// A list section. Seen holds what has been looked at; the rest is in New, and in the inbox in Smart mode in Important,
+/// People, Notifications and Newsletters.
 struct ListSection: Identifiable, Equatable {
-    enum Kind: String { case important, new, seen }
+    typealias Kind = InboxGroup
     var kind: Kind
     /// One per conversation: its newest message with the marks of all of them.
     var rows: [MessageRow]
@@ -41,8 +41,8 @@ final class MessageListModel {
 
     /// By how many rows the list grows at a time. Larger than the engine's page, so a page always fits.
     private static let step = 100
-    /// How long a message that lost the selection stays in its previous section.
-    private static let releaseDelay: Duration = .milliseconds(300)
+    /// A change of more rows than this is a new list rather than something that happened to the old one: it does not move.
+    private static let motionLimit = 300
 
     private(set) var mailboxID: MailboxID?
     /// nil: Inbox is not divided. Other containers never are.
@@ -59,12 +59,15 @@ final class MessageListModel {
     /// Conversations that stand above the others because of a time, not of their date.
     private var returned: [ReturnedConversation] = []
     private var returnedOf: [ListConversation.ID: ScheduledItem] = [:]
-    /// Non-empty sections from top to bottom. "New" has unread messages and messages opened from this section.
+    /// Non-empty sections from top to bottom. Those above "Seen" have unread messages and messages opened from there.
     private(set) var sections: [ListSection] = []
     /// The user's decisions for Smart Inbox: mode, VIPs, marks.
     private(set) var inbox = InboxState()
-    /// Why messages are considered important. Empty if the list is not divided by importance.
+    /// What kind of mail a row is and why it is important, by the newest message. Empty if the list is not in Smart mode.
     private(set) var classifications: [MessageID: InboxClassification] = [:]
+    /// The conversations that went to another section the last time any did. They pass above the rows on their way.
+    private(set) var travellers: Set<ConversationKey> = []
+    private var groupOf: [ConversationKey: ListSection.Kind] = [:]
     /// The order of rows on the screen, without collapsed sections.
     private(set) var displayOrder: [MessageID] = []
     /// The first load or a catch-up synchronization of the open container is running.
@@ -95,11 +98,23 @@ final class MessageListModel {
     private var window: Int { isSmart ? max(limit, Self.smartWindow) : limit }
     private var openError: String?
 
-    /// The section a conversation is held in although its read flag is already different (true means "New").
-    private var held: [ListConversation.ID: Bool] = [:]
+    /// What a conversation was when it was opened. It stays in its section until it is left, although it has been read since,
+    /// and opening it may have told more about it.
+    private struct Hold {
+        var isNew: Bool
+        var category: InboxCategory?
+    }
+    private var held: [ListConversation.ID: Hold] = [:]
     private var selectedConversation: ListConversation.ID?
     private(set) var isInbox = false
     private var classifier: InboxClassifier
+    /// The place for a ranker that knows more than the rules. It gets the ids of `MessageRow` as text.
+    @ObservationIgnored var ranker: InboxRanker? {
+        didSet {
+            classifier = InboxClassifier(owner: owner, state: inbox, ranker: ranker)
+            change(animated: true) { regroup() }
+        }
+    }
     private var collapsed: Set<ListSection.Kind> {
         didSet { settings.set(collapsed.map(\.rawValue), for: .collapsedSections) }
     }
@@ -150,7 +165,7 @@ final class MessageListModel {
     /// The container could not be refreshed, but messages from the database are on the screen.
     var refreshError: String? { rows.isEmpty ? nil : openError }
 
-    /// Whether there is something more to show: in the database or on the server.
+    /// The inbox is divided by what kind of mail it is.
     var isSmart: Bool { isInbox && inbox.mode == .smart }
 
     /// Whether to load older messages on scrolling. When a section is collapsed, new pages could go into it
@@ -161,6 +176,7 @@ final class MessageListModel {
     /// Everything the server has is in the database.
     var isComplete: Bool { paging.reachedEnd }
 
+    /// Whether there is something more to show: in the database or on the server.
     var hasMore: Bool { mailboxID != nil && !isWaitingForTab && (isCutOff || !paging.reachedEnd) }
 
     func row(for id: MessageID) -> MessageRow? {
@@ -189,6 +205,11 @@ final class MessageListModel {
 
     /// The row on the screen that stands for this message.
     func rowID(for id: MessageID) -> MessageID? { conversation(of: id)?.messages[0].id }
+
+    /// The conversation of a row. Unlike the id of the row, it stays the same when a new message comes.
+    func key(of row: MessageRow) -> ConversationKey {
+        groupsByThread ? row.threadID.map { .thread($0) } ?? .message(row.id) : .message(row.id)
+    }
 
     // MARK: - Container
 
@@ -221,13 +242,13 @@ final class MessageListModel {
         tab = new
         self.returned = returned
         guard isInbox, let mailboxID, new != old else {
-            if isInbox, hasReturned { arrange() }
+            if isInbox, hasReturned { change(animated: true) { arrange() } }
             return
         }
         guard new?.split != old?.split || (new == nil) != (old == nil) || old?.messages == nil else {
             // What has come or gone in the same tab. Read off the main thread: this happens with every new message.
             observeRows(of: mailboxID)
-            if hasReturned { arrange() }
+            if hasReturned { change(animated: true) { arrange() } }
             return
         }
         if new?.split != old?.split {
@@ -312,7 +333,7 @@ final class MessageListModel {
             do {
                 for try await rows in query.values {
                     guard let self, !Task.isCancelled else { return }
-                    self.apply(rows)
+                    self.apply(rows, animated: self.isMovement(to: rows))
                 }
             } catch {
                 guard let self, !Task.isCancelled else { return }
@@ -403,20 +424,25 @@ final class MessageListModel {
     func selectionChanged(to id: MessageID?) {
         let conversation = id.flatMap(conversation(of:))
         selectedConversation = conversation?.id
-        if let conversation, held[conversation.id] == nil { held[conversation.id] = isNew(conversation) }
+        if let conversation, held[conversation.id] == nil {
+            held[conversation.id] = Hold(isNew: isNew(conversation), category: classifications[conversation.messages[0].id]?.category)
+        }
         if shownTab != nil, let conversation {
             let known = Set(pinned)
             pinned += conversation.messages.map(\.id).filter { !known.contains($0) }
         }
         releaseTask?.cancel()
         guard held.keys.contains(where: { $0 != conversation?.id }) else { return }
-        // Release the previous message with a delay. If it is being archived, the selection leaves before the
-        // row disappears from the database, and without the delay it would flash in "Seen".
+        // Release the previous message with a delay: the eye has time to see where it goes, and a walk through the list with
+        // the keys moves nothing under the user until it stops. If it is being archived, the selection leaves before the row
+        // disappears from the database, and without the delay it would flash in "Seen".
         releaseTask = Task { [weak self] in
-            try? await Task.sleep(for: Self.releaseDelay)
+            try? await Task.sleep(for: Motion.settleDelay)
             guard let self, !Task.isCancelled else { return }
-            self.held = self.held.filter { $0.key == self.selectedConversation }
-            self.regroup()
+            self.change(animated: true) {
+                self.held = self.held.filter { $0.key == self.selectedConversation }
+                self.regroup()
+            }
             self.unpin()
         }
     }
@@ -430,10 +456,35 @@ final class MessageListModel {
         observeRows(of: mailboxID)
     }
 
-    private func apply(_ rows: [MessageRow]) {
+    // MARK: - Motion
+
+    /// Everything that the rows on the screen are drawn from changes in one animation, or none of it does: a part changed
+    /// outside would draw the list anew at once, and nothing would be left to move.
+    private func change(animated: Bool, _ body: () -> Void) {
+        guard animated else { return body() }
+        #if DEBUG
+        movements += 1
+        #endif
+        withMotion(Motion.layout, body)
+    }
+    #if DEBUG
+    /// How many times the list has moved its rows instead of showing them anew.
+    @ObservationIgnored private(set) var movements = 0
+    #endif
+
+    /// Something has happened to the list on the screen: a message came, left or was read. Not so when the list has just
+    /// been opened, when older mail is being added to its end, or when it is another list altogether.
+    private func isMovement(to new: [MessageRow]) -> Bool {
+        guard !rows.isEmpty, !isLoadingMore, !isOpening else { return false }
+        return Set(rows.map(\.id)).symmetricDifference(new.map(\.id)).count <= Self.motionLimit
+    }
+
+    private func apply(_ rows: [MessageRow], animated: Bool = false) {
         guard rows != self.rows else { return }
-        self.rows = rows
-        arrange()
+        change(animated: animated) {
+            self.rows = rows
+            arrange()
+        }
     }
 
     private func arrange() {
@@ -472,23 +523,29 @@ final class MessageListModel {
     private func apply(_ state: InboxState) {
         guard state != inbox else { return }
         let before = window
-        inbox = state
+        // The other mode is another list.
+        change(animated: state.mode == inbox.mode && !rows.isEmpty) {
+            inbox = state
+            classifier = InboxClassifier(owner: owner, state: state, ranker: ranker)
+            regroup()
+        }
         if window != before, let mailboxID { observeRows(of: mailboxID) }
-        classifier = InboxClassifier(owner: owner, state: state)
-        regroup()
     }
 
     func toggleCollapsed(_ kind: ListSection.Kind) {
-        if collapsed.remove(kind) == nil { collapsed.insert(kind) }
-        regroup()
+        change(animated: true) {
+            if collapsed.remove(kind) == nil { collapsed.insert(kind) }
+            regroup()
+        }
     }
 
     /// The message is about to change section: the new one must be open, or the message would seem to vanish.
-    func reveal(important: Bool) {
-        guard isSmart else { return }
-        let before = collapsed
-        collapsed.subtract(important ? [.important] : [.new, .seen])
-        if collapsed != before { regroup() }
+    func reveal(_ kinds: Set<ListSection.Kind>) {
+        guard isSmart, !collapsed.isDisjoint(with: kinds) else { return }
+        change(animated: true) {
+            collapsed.subtract(kinds)
+            regroup()
+        }
     }
 
     /// Not looked at: unread, or back and not opened since.
@@ -496,29 +553,32 @@ final class MessageListModel {
         !conversation.row.isRead || returnedOf[conversation.id].map { !$0.isSeen } ?? false
     }
 
+    func section(_ kind: ListSection.Kind) -> ListSection? { sections.first { $0.kind == kind } }
+
     func isInImportant(_ id: MessageID) -> Bool {
-        sections.first { $0.kind == .important }?.rows.contains { $0.id == id } ?? false
+        section(.important)?.rows.contains { $0.id == id } ?? false
     }
 
     private func regroup() {
-        var groups: [ListSection.Kind: [MessageRow]] = [:]
         var classifications: [MessageID: InboxClassification] = [:]
-        for conversation in conversations {
-            let row = conversation.row
-            var kind: ListSection.Kind = held[conversation.id] ?? isNew(conversation) ? .new : .seen
-            if isSmart {
-                let result = classifier.classify(conversation)
-                classifications[row.id] = result
-                // Mail that was looked at moves to Seen. Mail marked by hand stays until the mark is removed.
-                if result.group == .important, kind == .new || result.isManual { kind = .important }
-                // What has come back belongs at the very top, not under the important mail.
-                if kind == .new, returnedOf[conversation.id] != nil { kind = .important }
+        var groups: [ConversationKey: ListSection.Kind] = [:]
+        let isSmart = isSmart
+        let sections = groupInbox(conversations.map { (conversation: $0, row: $0.row) }) { conversation, row in
+            let hold = held[conversation.id], isNew = hold?.isNew ?? isNew(conversation)
+            guard isSmart else {
+                groups[conversation.id] = isNew ? .new : .seen
+                return isNew ? .new : .seen
             }
-            groups[kind, default: []].append(row)
-        }
-        let sections = [ListSection.Kind.important, .new, .seen].compactMap { kind in
-            groups[kind].map { ListSection(kind: kind, rows: $0, isCollapsed: isSmart ? collapsed.contains(kind) : nil) }
-        }
+            var result = classifier.classify(conversation)
+            if let category = hold?.category, result.basis == .rules { result.category = category }
+            classifications[row.id] = result
+            let group = result.group(isNew: isNew, hasReturned: returnedOf[conversation.id] != nil)
+            groups[conversation.id] = group
+            return group
+        }.map { ListSection(kind: $0.group, rows: $0.rows.map(\.row), isCollapsed: isSmart ? collapsed.contains($0.group) : nil) }
+        let moved = groups.filter { key, group in groupOf[key].map { $0 != group } ?? false }
+        if !moved.isEmpty { travellers = Set(moved.keys) }
+        groupOf = groups
         if self.sections != sections { self.sections = sections }
         if self.classifications != classifications { self.classifications = classifications }
         displayOrder = sections.filter { $0.isCollapsed != true }.flatMap { $0.rows.map(\.id) }
@@ -530,29 +590,31 @@ private struct ClassifiedRow: InboxClassifiable {
     let id: RemoteMessageID
     let from: [EmailAddress]
     let to: [EmailAddress]
+    let isRead: Bool
     let isFlagged: Bool
+    let isBulk: Bool
+    let hasInvitation: Bool
 
     init(_ row: MessageRow) {
         id = RemoteMessageID(String(row.id.rawValue))
-        from = row.from; to = row.to; isFlagged = row.isFlagged
+        from = row.from; to = row.to; isRead = row.isRead; isFlagged = row.isFlagged
+        isBulk = row.isBulk; hasInvitation = row.hasInvitation
     }
 }
 
 extension InboxClassifier {
-    /// The latest decision made by hand counts for the whole conversation. Without one, an unread message that is
-    /// important makes it important.
     func classify(_ conversation: ListConversation) -> InboxClassification {
-        let newest = classify(ClassifiedRow(conversation.messages[0]))
-        guard conversation.messages.count > 1, !newest.isManual else { return newest }
-        let older = conversation.messages.dropFirst().map { (isRead: $0.isRead, result: classify(ClassifiedRow($0))) }
-        return older.first { $0.result.isManual }?.result
-            ?? (newest.group == .important ? newest : older.first { !$0.isRead && $0.result.group == .important }?.result ?? newest)
+        classify(conversation: conversation.messages.map(ClassifiedRow.init))
     }
 
-    init(owner: String, state: InboxState) {
+    init(owner: String, state: InboxState, ranker: InboxRanker? = nil) {
+        // A message may have a decision of either kind, or both.
+        let marks = Set(state.marks.keys).union(state.categories.keys).map { id in
+            InboxMark(messageID: RemoteMessageID(String(id.rawValue)), isImportant: state.marks[id], category: state.categories[id])
+        }
         self.init(owner: owner, aliases: state.aliases,
-                  correspondents: state.savedContacts.map { InboxCorrespondent(email: $0, isSaved: true) }, preferences: InboxPreferences(
-            vip: state.vips, sentTo: Array(state.writtenTo),
-            marks: state.marks.map { InboxMark(messageID: RemoteMessageID(String($0.key.rawValue)), isImportant: $0.value) }))
+                  correspondents: state.savedContacts.map { InboxCorrespondent(email: $0, isSaved: true) },
+                  preferences: InboxPreferences(vip: state.vips, sentTo: Array(state.writtenTo), marks: marks, senderCategories: state.senderCategories),
+                  ranker: ranker)
     }
 }

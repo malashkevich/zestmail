@@ -714,14 +714,14 @@ final class MailSession: Identifiable {
 
     /// nil gives the decision back to the rules.
     func setImportant(_ id: MessageID, _ isImportant: Bool?) {
-        messageList.reveal(important: isImportant == true)
+        messageList.reveal(isImportant == true ? [.important] : [.people, .notifications, .newsletters, .seen])
         // Giving the decision back means every decision in the conversation.
         let ids = isImportant == nil ? messageList.conversation(of: id)?.messages.map(\.id) ?? [id] : [id]
         savePreference { store in for id in ids { try await store.setImportance(isImportant, of: id) } }
     }
 
     func setVIP(_ address: EmailAddress, _ isVIP: Bool) {
-        if isVIP { messageList.reveal(important: true) }
+        if isVIP { messageList.reveal([.important]) }
         let account = accountID
         savePreference { try await $0.setVIP(address.email, isVIP, account: account) }
     }
@@ -1159,7 +1159,8 @@ final class MailSession: Identifiable {
             if let inbox, let thread = row.threadID,
                let all = try? await store.messages(inThread: thread, mailbox: inbox.id).fetch(), !all.isEmpty { messages = all }
             guard let conversation = ListConversation.group(messages).first else { continue }
-            if classifier.classify(conversation).group == .important { important.append(row) }
+            // Mail from people the user knows counts too, though in the list it is among the others from people.
+            if classifier.classify(conversation).reason != nil { important.append(row) }
         }
         return important
     }

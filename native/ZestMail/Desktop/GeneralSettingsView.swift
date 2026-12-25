@@ -26,7 +26,7 @@ struct GeneralSettingsView: View {
                 SettingsToggle(title: "Notify about new mail", detail: "Event reminders are turned on and off in Calendar.",
                                isOn: $preferences.value.mailNotifications)
                 SettingsToggle(title: "Only for important mail",
-                               detail: "What Smart Inbox puts in Important, such as mail from VIPs.",
+                               detail: "From VIPs and people you’ve written to, flagged, or marked important by you.",
                                isOn: $preferences.value.importantNotificationsOnly)
                     .disabled(!preferences.value.mailNotifications)
                 SettingsToggle(title: "Show the unread count on the Dock icon", isOn: $preferences.value.dockBadge)
