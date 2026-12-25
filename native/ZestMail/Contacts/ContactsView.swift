@@ -180,8 +180,6 @@ private struct ContactRow: View {
     let isVIP: Bool
     let choose: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: choose) {
             HStack(spacing: Theme.Space.s + Theme.Space.xxs) {
@@ -208,12 +206,8 @@ private struct ContactRow: View {
             }
             .padding(.horizontal, Theme.Space.s)
             .frame(height: 44)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .fill(isSelected ? Theme.Palette.accentSoft : isHovered ? Theme.Palette.hover : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle(radius: Theme.Radius.medium, chosen: isSelected ? Theme.Palette.accentSoft : nil))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

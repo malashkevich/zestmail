@@ -73,7 +73,7 @@ struct LaterPickerView: View {
                 }
             }
             .padding(5)
-            if isPicking, !isTyping { calendar }
+            if isPicking, !isTyping { calendar.transition(.asymmetric(insertion: .opacity, removal: .identity)) }
             Hairline()
             Text(note)
                 .font(Theme.Font.caption)
@@ -108,7 +108,7 @@ struct LaterPickerView: View {
 
     private func showCalendar() {
         if !isPicking { picked = choices.last?.date ?? Date().addingTimeInterval(86400) }
-        isPicking.toggle()
+        withMotion(Motion.standard) { isPicking.toggle() }
     }
 
     private func choosePicked() { if picked > Date() { choose(picked) } }
@@ -154,7 +154,8 @@ struct LaterPickerView: View {
             }
             .padding(.horizontal, Theme.Space.s)
             .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(highlighted == index ? Theme.Palette.accentSoft : .clear))
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(highlighted == index ? Theme.Palette.accentSoft : .clear)
+                .pointerMotion(Motion.quick, value: highlighted == index))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

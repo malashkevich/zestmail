@@ -8,16 +8,27 @@ struct ConversationCards: View {
     let messages: ArraySlice<ConversationMessage>
 
     var body: some View {
-        ForEach(messages) { message in
-            Group {
-                if session.conversation.expanded.contains(message.id), let reader = session.conversation.reader(for: message.id),
-                   let header = reader.header {
-                    ExpandedCard(session: session, reader: reader, header: header)
-                } else {
-                    CollapsedCard(session: session, message: message)
-                }
+        ForEach(messages) { ConversationCard(session: session, message: $0) }
+    }
+}
+
+/// One message of the thread. The sheet is the same one, folded or not: it grows and shrinks, and what is on it changes under the clip.
+private struct ConversationCard: View {
+    let session: MailSession
+    let message: ConversationMessage
+    @State private var isHovered = false
+
+    var body: some View {
+        let reader = session.conversation.expanded.contains(message.id) ? session.conversation.reader(for: message.id) : nil
+        ZStack(alignment: .top) {
+            if let reader, let header = reader.header {
+                ExpandedCard(session: session, reader: reader, header: header).transition(.opacity)
+            } else {
+                CollapsedCard(session: session, message: message).transition(.opacity)
             }
         }
+        .modifier(CardChrome(isRaised: reader?.header != nil || isHovered))
+        .trackingHover($isHovered)
     }
 }
 
@@ -43,7 +54,6 @@ struct CardChrome: ViewModifier {
 private struct CollapsedCard: View {
     let session: MailSession
     let message: ConversationMessage
-    @State private var isHovered = false
 
     var body: some View {
         let row = message.row, sender = row.from.first
@@ -92,14 +102,11 @@ private struct CollapsedCard: View {
         }
         .padding(.horizontal, Theme.Space.m)
         .frame(height: 44)
-        .modifier(CardChrome(isRaised: isHovered))
-        .animation(.easeOut(duration: 0.12), value: isHovered)
-        .onHover { isHovered = $0 }
     }
 
     private func open() {
         if message.row.isDraft { return session.editDraft(message.id) }
-        session.conversation.expand(message.id)
+        withMotion(Motion.layout) { session.conversation.expand(message.id) }
         if !message.row.isRead { session.setRead([message.id], true) }
     }
 }
@@ -111,8 +118,8 @@ private struct ExpandedCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            MessageHeaderView(header: header, onCollapse: { session.conversation.collapse(header.id) })
-                .accessibilityAction(named: "Collapse") { session.conversation.collapse(header.id) }
+            MessageHeaderView(header: header, onCollapse: collapse)
+                .accessibilityAction(named: "Collapse", collapse)
             if case let .failed(_, problem) = reader.state {
                 MessageProblem(problem: problem) { reader.retry() }.frame(height: 220)
             } else {
@@ -121,8 +128,9 @@ private struct ExpandedCard: View {
         }
         .padding(.horizontal, Theme.Space.m)
         .padding(.bottom, Theme.Space.m)
-        .modifier(CardChrome())
     }
+
+    private func collapse() { withMotion(Motion.layout) { session.conversation.collapse(header.id) } }
 }
 
 /// Whether this message of the conversation is in HubSpot. A click shows it in the panel, where it can be logged.
@@ -155,7 +163,7 @@ struct HubspotBadge: View {
             }
             .buttonStyle(.plain)
             .fixedSize()
-            .onHover { isHovered = $0 }
+            .trackingHover($isHovered)
             .help(title(state) + (isFocused ? "" : ". Click to show it in the HubSpot panel."))
             .accessibilityLabel(title(state))
         }

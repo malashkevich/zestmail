@@ -67,7 +67,7 @@ struct SidebarView: View {
                                  add: session.capabilities.managesMailboxes ? { session.askForNewMailbox() } : nil)
                         .padding(.top, Theme.Space.s)
                     ForEach(visibleUserRows, id: \.node.id) { item in
-                        row(item.node, depth: item.depth)
+                        row(item.node, depth: item.depth).transition(.reveal)
                     }
                 }
             }
@@ -114,9 +114,12 @@ struct SidebarView: View {
                        session.selectedMailboxID = node.id
                    },
                    toggle: {
-                       if sidebar.expanded.remove(node.id) == nil { sidebar.expanded.insert(node.id) }
+                       withMotion(Motion.layout) {
+                           if sidebar.expanded.remove(node.id) == nil { sidebar.expanded.insert(node.id) }
+                       }
                    })
             .dropTarget(node.id, session: session)
+            .modifier(DropTargetMotion(drag: session.drag, mailbox: node.id))
             .contextMenu {
                 if session.canEmpty(node) {
                     Button("Empty \(node.title)…") { session.askToEmpty(node) }.disabled(session.emptying.contains(node.id))
@@ -171,6 +174,17 @@ struct SidebarView: View {
     }
 }
 
+/// The border around the row that would take the dragged messages fades from row to row. A modifier of its own, so that the pointer
+/// on its way redraws the borders and not the whole sidebar.
+private struct DropTargetMotion: ViewModifier {
+    let drag: MailDrag
+    let mailbox: MailboxID?
+
+    func body(content: Content) -> some View {
+        content.motion(Motion.quick, value: mailbox != nil && drag.target == mailbox)
+    }
+}
+
 /// Sizes of the design that have no token in Theme.
 private enum Metrics {
     static let rowHeight: CGFloat = 30
@@ -189,8 +203,6 @@ private struct SectionLabel: View {
     /// nil: nothing can be added here.
     var add: (() -> Void)?
 
-    @State private var isHovered = false
-
     var body: some View {
         HStack(spacing: 0) {
             Text(title)
@@ -202,13 +214,10 @@ private struct SectionLabel: View {
                 Button(action: add) {
                     Image(systemName: "plus")
                         .font(.system(size: 10.5, weight: .semibold))
-                        .foregroundStyle(isHovered ? Theme.Palette.sidebarTextStrong : Theme.Palette.sidebarSecondary)
                         .frame(width: 20, height: 20)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(isHovered ? Theme.Palette.sidebarHover : .clear))
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .onHover { isHovered = $0 }
+                .buttonStyle(FlatButtonStyle(radius: 5, text: Theme.Palette.sidebarSecondary, litText: Theme.Palette.sidebarTextStrong,
+                                             hover: Theme.Palette.sidebarHover, pressed: Theme.Palette.sidebarSelected))
                 .help(addTitle)
                 .accessibilityLabel(addTitle)
                 // The title stays as tall as without the button.
@@ -228,8 +237,6 @@ private struct InboxSection: View {
     /// The Inbox of the mailbox on the screen: messages can be dragged there.
     let inbox: MailboxID?
 
-    @State private var isHovered = false
-
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             header
@@ -240,6 +247,8 @@ private struct InboxSection: View {
                              isActive: session === model.session) { model.showInbox(of: session) }
                         .contextMenu { AccountActions(model: model, session: session) }
                         .dropTarget(session === model.session ? inbox : nil, session: session)
+                        .modifier(DropTargetMotion(drag: session.drag, mailbox: session === model.session ? inbox : nil))
+                        .transition(.reveal)
                 }
             }
         }
@@ -247,7 +256,7 @@ private struct InboxSection: View {
 
     private var header: some View {
         let isCollapsed = model.isInboxSectionCollapsed
-        return Button { model.isInboxSectionCollapsed.toggle() } label: {
+        return Button { withMotion(Motion.layout) { model.isInboxSectionCollapsed.toggle() } } label: {
             HStack(spacing: 0) {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 8.5, weight: .bold))
@@ -270,12 +279,8 @@ private struct InboxSection: View {
             }
             .padding(.trailing, Theme.Space.s)
             .frame(height: Metrics.rowHeight)
-            .background(RoundedRectangle(cornerRadius: Metrics.rowRadius)
-                .fill(isHovered ? Theme.Palette.sidebarHover : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle.sidebar(radius: Metrics.rowRadius))
         .accessibilityLabel("Inbox")
         .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
         .accessibilityAddTraits(.isHeader)
@@ -291,8 +296,6 @@ private struct InboxRow: View {
     /// The mailbox is on the screen, maybe with another container open.
     let isActive: Bool
     let select: () -> Void
-
-    @State private var isHovered = false
 
     var body: some View {
         // A button, unlike a tap gesture, also works with the first click into an inactive window.
@@ -320,12 +323,8 @@ private struct InboxRow: View {
             .padding(.leading, Metrics.disclosureWidth + Metrics.iconWidth + Metrics.iconGap)
             .padding(.trailing, Theme.Space.s)
             .frame(height: Metrics.rowHeight)
-            .background(RoundedRectangle(cornerRadius: Metrics.rowRadius)
-                .fill(isSelected ? Theme.Palette.sidebarSelected : isHovered ? Theme.Palette.sidebarHover : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle.sidebar(radius: Metrics.rowRadius, isChosen: isSelected))
         .help(needsSignIn ? "\(name.text) — sign in again" : name.text)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -351,7 +350,16 @@ private struct UnreadCount: View {
     var label = "unread"
 
     var body: some View {
-        if count > 0 {
+        // The stack stays when the number goes, so that it can fade out.
+        ZStack {
+            if count > 0 { number.transition(.opacity.combined(with: .scale(scale: 0.7))) }
+        }
+        .motion(Motion.standard, value: count)
+    }
+
+    /// The digits that change roll over.
+    private var number: some View {
+        Group {
             if isInbox {
                 Text("\(count)")
                     .font(.system(size: 11, weight: .bold).monospacedDigit())
@@ -367,6 +375,7 @@ private struct UnreadCount: View {
                     .accessibilityLabel("\(count) \(label)")
             }
         }
+        .contentTransition(.numericText(value: Double(count)))
     }
 }
 
@@ -376,7 +385,6 @@ private struct AccountBlock: View {
     let model: AppModel
     let session: MailSession
 
-    @State private var isHovered = false
     @State private var isOpen = false
 
     var body: some View {
@@ -403,6 +411,8 @@ private struct AccountBlock: View {
                     Text(session.needsSignIn ? "Sign in again" : unread == 0 ? "All caught up" : "\(unread) unread")
                         .font(.system(size: 11, weight: .regular))
                         .monospacedDigit()
+                        .contentTransition(.numericText(value: Double(unread)))
+                        .motion(Motion.standard, value: unread)
                         .lineLimit(1)
                         .foregroundStyle(session.needsSignIn ? Theme.Palette.flag : Theme.Palette.sidebarSecondary)
                 }
@@ -414,12 +424,8 @@ private struct AccountBlock: View {
             }
             .padding(.horizontal, Theme.Space.s)
             .padding(.vertical, 6)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .fill(isHovered || isOpen ? Theme.Palette.sidebarHover : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle.sidebar(radius: Theme.Radius.medium, isLit: isOpen))
         .help("Account")
         .popover(isPresented: $isOpen, arrowEdge: .bottom) { AccountPopover(model: model, isOpen: $isOpen) }
     }
@@ -471,10 +477,10 @@ private struct SidebarRow: View {
         }
         .padding(.trailing, Theme.Space.s)
         .frame(height: Metrics.rowHeight)
-        .background(RoundedRectangle(cornerRadius: Metrics.rowRadius).fill(background))
+        .background(RoundedRectangle(cornerRadius: Metrics.rowRadius).fill(background).pointerMotion(Motion.quick, value: isSelected))
         .contentShape(Rectangle())
         .onTapGesture(perform: select)
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(named: "Select", select)
@@ -491,6 +497,7 @@ private struct SidebarRow: View {
             Image(systemName: node.systemImage)
                 .font(Theme.Font.icon)
                 .foregroundStyle(isSelected ? Theme.Palette.zest : Theme.Palette.sidebarSecondary)
+                .pointerMotion(Motion.quick, value: isSelected)
         }
     }
 

@@ -149,8 +149,9 @@ private struct AddSenderField: View {
                     .settingsButton()
                     .disabled(text.allSatisfy(\.isWhitespace))
             }
-            if let problem { Text(problem).font(Theme.Font.small).foregroundStyle(Theme.Palette.danger) }
+            if let problem { Text(problem).font(Theme.Font.small).foregroundStyle(Theme.Palette.danger).transition(.reveal) }
         }
+        .motion(Motion.standard, value: problem)
         .settingsRow()
     }
 

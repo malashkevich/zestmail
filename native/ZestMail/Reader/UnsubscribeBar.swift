@@ -25,6 +25,7 @@ struct UnsubscribeBar: View {
         .padding(.vertical, Theme.Space.s)
         .frame(minHeight: 40)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sectionBar))
+        .motion(Motion.standard, value: model.step)
     }
 
     private var label: some View {

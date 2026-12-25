@@ -50,6 +50,8 @@ enum Theme {
         static let inspector = Color.dynamic(light: 0xFBFCFA, dark: 0x111311)
         /// Raised things: a button, the reply dock, a popover.
         static let control = Color.dynamic(light: 0xFFFFFF, dark: 0x2A2F2A)
+        /// The same button under the pointer. In the light theme it is `field`; the dark `field` is no lighter than the button.
+        static let controlHover = Color.dynamic(light: 0xE6E9E3, dark: 0x393E39)
         static let field = Color.dynamic(light: 0xE6E9E3, dark: 0x2A2F2A)
         /// The chosen part of a segmented control, on `field`.
         static let segment = Color.dynamic(light: 0xFFFFFF, dark: 0x474E47)

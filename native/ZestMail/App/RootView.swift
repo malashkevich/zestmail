@@ -82,13 +82,9 @@ struct MainView: View {
         }
         .overlay(alignment: .top) {
             // The calendar shows its own notices; an answer given from a message has nowhere else to complain.
-            if let notice = session.notice ?? (model.section == .mail ? model.calendar?.editor.notice : nil) {
-                NoticeBanner(text: notice)
-                    .padding(.top, Theme.Layout.headerHeight + Theme.Space.s)
-                    .transition(.opacity.combined(with: .move(edge: .top)))
-            }
+            NoticeOverlay(text: session.notice ?? (model.section == .mail ? model.calendar?.editor.notice : nil))
+                .padding(.top, Theme.Layout.headerHeight + Theme.Space.s)
         }
-        .animation(.easeOut(duration: 0.18), value: session.notice)
         .modifier(DeletionAlert(session: session))
         .modifier(BlockAlert(session: session))
         .modifier(MailboxQuestionAlert(session: session))
@@ -98,29 +94,30 @@ struct MainView: View {
             VStack(alignment: .leading, spacing: Theme.Space.s) {
                 if let toast = calendarToast {
                     CalendarToast(toast: toast) { Task { await model.calendar?.editor.undo() } }
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .transition(.banner(from: .bottom))
                 }
                 if model.section == .mail, let toast = session.actionToast {
                     ActionToast(state: toast) { session.undoLastAction() }
                         .id(toast.id)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        .transition(.banner(from: .bottom))
                 }
                 ForEach(outgoing) { sender in
                     if let toast = sender.toast {
                         OutgoingToast(state: toast, mailbox: sender === session ? nil : sender.name.text) { sender.undoSend($0) }
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                            .transition(.banner(from: .bottom))
                     }
                 }
             }
             .padding(.leading, Theme.Space.l)
             // Above the status line.
             .padding(.bottom, 40)
+            // On the banners alone: the list and the reader change by the same action, and that is not theirs to animate.
+            .motion(Motion.standard, value: outgoing.map(\.toast))
+            .motion(Motion.standard, value: calendarToast)
+            .motion(Motion.standard, value: session.actionToast)
         }
-        .animation(.easeOut(duration: 0.18), value: outgoing.map(\.toast))
-        .animation(.easeOut(duration: 0.18), value: calendarToast)
-        .animation(.easeOut(duration: 0.18), value: session.actionToast)
         .overlay { MailDragOverlay(drag: session.drag) }
-        .overlay { if model.palette.isOpen { PaletteView(palette: model.palette) } }
+        .overlay { PaletteOverlay(palette: model.palette) }
     }
 
     /// In the mail too: an invitation is answered there, and the way back must not disappear with the section.

@@ -89,9 +89,8 @@ struct ActionToast: View {
             if state.canUndo {
                 Text(state.text).lineLimit(1)
                 Button("Undo", action: undo)
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextButtonStyle.banner)
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.Palette.zest)
                     .help(ActionHint.text("Undo", key: "⌘Z"))
             } else {
                 Label(state.text, systemImage: "checkmark").lineLimit(1)

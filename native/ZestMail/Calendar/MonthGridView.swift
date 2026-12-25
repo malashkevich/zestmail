@@ -73,9 +73,8 @@ struct MonthGridView: View {
                     .foregroundStyle(isToday ? Theme.Palette.onZest : isInMonth ? Theme.Palette.textPrimary : Theme.Palette.textTertiary)
                     .frame(minWidth: 22, minHeight: 22)
                     .background(Circle().fill(isToday ? Theme.Palette.zest : .clear))
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FlatButtonStyle(radius: 11))
             .padding(.leading, 4)
             .frame(height: Metrics.numberHeight)
             .accessibilityLabel(day.formatted(.dateTime.weekday(.wide).day().month(.wide)))
@@ -96,9 +95,8 @@ struct MonthGridView: View {
                         .foregroundStyle(Theme.Palette.textSecondary)
                         .padding(.leading, 8)
                         .frame(maxWidth: .infinity, minHeight: Metrics.lineHeight - 1, alignment: .leading)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FlatButtonStyle(radius: 5))
             }
         }
         .padding(.horizontal, 2)
@@ -154,7 +152,7 @@ private struct MonthLine: View {
         }
         .buttonStyle(.plain)
         .opacity(calendar.editor.draggedID == occurrence.id ? 0.4 : 1)
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .popover(isPresented: isOpen, arrowEdge: .trailing) { EventCard(calendar: calendar, occurrence: occurrence) }
         .accessibilityLabel("\(EventText.title(occurrence)), \(occurrence.isAllDay ? "all day" : EventText.time(occurrence.start))")
         .contextMenu { EventActions(calendar: calendar, occurrence: occurrence) }

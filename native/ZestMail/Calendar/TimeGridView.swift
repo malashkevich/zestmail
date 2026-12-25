@@ -92,9 +92,8 @@ struct TimeGridView: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, Theme.Space.s)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(FlatButtonStyle())
                 .allowsHitTesting(calendar.mode != .day)
                 .accessibilityLabel(day.formatted(.dateTime.weekday(.wide).day().month(.wide)))
             }

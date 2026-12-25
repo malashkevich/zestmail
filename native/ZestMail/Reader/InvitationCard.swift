@@ -212,12 +212,13 @@ struct AnswerButtons: View {
             button(.declined, titles.declined, key: "N")
         }
         .fixedSize()
+        .motion(Motion.confirm, value: current)
     }
 
     private func button(_ response: AttendeeResponse, _ title: String, key: String) -> some View {
         Button { answer(response) } label: {
             HStack(spacing: 5) {
-                if current == response { Image(systemName: EventCard.mark(response)).font(Theme.Font.smallIcon) }
+                if current == response { Image(systemName: EventCard.mark(response)).font(Theme.Font.smallIcon).transition(.mark) }
                 Text(title)
             }
         }
@@ -235,11 +236,7 @@ struct AnswerButtons: View {
                 .foregroundStyle(isCurrent ? Theme.Palette.accentText : Theme.Palette.textPrimary)
                 .padding(.horizontal, 10)
                 .frame(minWidth: 52, minHeight: 24, maxHeight: 24)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                    .fill(isCurrent ? Theme.Palette.accentSoft : configuration.isPressed ? Theme.Palette.hover : Theme.Palette.control))
-                .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                    .strokeBorder(isCurrent ? Theme.Palette.accentEdge : Theme.Palette.hairlineStrong, lineWidth: 1))
-                .contentShape(Rectangle())
+                .modifier(RaisedSurface(isPressed: configuration.isPressed, chosen: isCurrent ? (Theme.Palette.accentSoft, Theme.Palette.accentEdge) : nil))
         }
     }
 }

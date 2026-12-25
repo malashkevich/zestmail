@@ -13,8 +13,12 @@ struct CalendarView: View {
             CalendarHeader(calendar: calendar, search: calendar.search)
             Hairline()
             if calendar.quickAdd.isOpen {
-                QuickAddBar(calendar: calendar, quickAdd: calendar.quickAdd)
-                Hairline()
+                // The grid makes room at once; its hours and events are too many to be laid out again in every frame.
+                VStack(spacing: 0) {
+                    QuickAddBar(calendar: calendar, quickAdd: calendar.quickAdd)
+                    Hairline()
+                }
+                .transition(.asymmetric(insertion: .reveal, removal: .identity))
             }
             ForEach(notices) { notice in
                 AccessNotice(text: notice.text, action: notice.action)
@@ -43,14 +47,10 @@ struct CalendarView: View {
         .background(Theme.Palette.card)
         // At the bottom: the top may be taken by the bars of `notices`.
         .overlay(alignment: .bottom) {
-            if let notice = calendar.editor.notice {
-                NoticeBanner(text: notice)
-                    .frame(maxWidth: 460)
-                    .padding(.bottom, Theme.Space.l)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
+            NoticeOverlay(text: calendar.editor.notice, edge: .bottom)
+                .frame(maxWidth: 460)
+                .padding(.bottom, Theme.Space.l)
         }
-        .animation(.easeOut(duration: 0.18), value: calendar.editor.notice)
         .sheet(item: Bindable(calendar.editor).form) { EventEditorView(calendar: calendar, form: $0) }
     }
 
@@ -191,6 +191,7 @@ private struct CalendarHeader: View {
 
 private struct ModePicker: View {
     @Binding var mode: CalendarModel.Mode
+    @Namespace private var namespace
 
     var body: some View {
         HStack(spacing: 2) {
@@ -201,16 +202,15 @@ private struct ModePicker: View {
                         .foregroundStyle(mode == item ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
                         .padding(.horizontal, 10)
                         .frame(height: 22)
-                        .background(RoundedRectangle(cornerRadius: Theme.Radius.small)
-                            .fill(mode == item ? Theme.Palette.control : .clear)
-                            .shadow(color: mode == item ? Theme.Palette.shadow : .clear, radius: 1, y: 0.5))
                         .contentShape(Rectangle())
+                        .segment(item, in: namespace)
                 }
                 .buttonStyle(.plain)
                 .help(ActionHint.text(item.title, key: String(item.title.prefix(1))))
                 .accessibilityAddTraits(mode == item ? .isSelected : [])
             }
         }
+        .segmentHighlight(mode, in: namespace, fill: Theme.Palette.control)
         .padding(2)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.field))
     }
@@ -350,7 +350,7 @@ struct EventBlock: View {
         }
         .buttonStyle(.plain)
         .opacity(calendar.editor.draggedID == occurrence.id && !isBar ? 0.4 : 1)
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .popover(isPresented: isOpen, arrowEdge: .trailing) { EventCard(calendar: calendar, occurrence: occurrence) }
         .accessibilityLabel("\(EventText.title(occurrence)), \(occurrence.isAllDay ? "all day" : EventText.span(occurrence))")
         .contextMenu { EventActions(calendar: calendar, occurrence: occurrence) }

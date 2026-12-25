@@ -33,16 +33,15 @@ struct ComposeView: View {
             row("To") {
                 RecipientField(addresses: $model.to, label: "To", suggest: model.suggest)
                 if !model.showsCopies {
-                    Button("Cc Bcc") { model.showsCopies = true }
-                        .buttonStyle(.plain)
+                    Button("Cc Bcc") { withMotion(Motion.standard) { model.showsCopies = true } }
+                        .buttonStyle(TextButtonStyle())
                         .font(Theme.Font.smallMedium)
-                        .foregroundStyle(Theme.Palette.textTertiary)
                         .help("Show Cc and Bcc")
                 }
             }
             if model.showsCopies {
-                row("Cc") { RecipientField(addresses: $model.cc, label: "Cc", suggest: model.suggest) }
-                row("Bcc") { RecipientField(addresses: $model.bcc, label: "Bcc", suggest: model.suggest) }
+                row("Cc") { RecipientField(addresses: $model.cc, label: "Cc", suggest: model.suggest) }.transition(.reveal)
+                row("Bcc") { RecipientField(addresses: $model.bcc, label: "Bcc", suggest: model.suggest) }.transition(.reveal)
             }
             row("Subject") {
                 TextField("Subject", text: $model.subject, prompt: Text(""))
@@ -55,16 +54,21 @@ struct ComposeView: View {
                         return .handled
                     }
             }
-            if !model.attachments.isEmpty { attachments }
+            // The room for a bar is made at once, so that the text is not laid out for every frame; the bar fades in there.
+            ZStack { if !model.attachments.isEmpty { attachments.transition(.reveal) } }
+                .motion(Motion.standard, value: model.attachments.map(\.id))
             EditorView(controller: model.editor)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if let problem = model.problem { problemBar(problem) }
+            ZStack { if let problem = model.problem { problemBar(problem).transition(.opacity) } }
+                .motion(Motion.standard, value: model.problem)
             Hairline()
             toolbar
         }
         .background(Theme.Palette.card)
         .overlay {
-            if isTargeted { Rectangle().strokeBorder(Theme.Palette.accent, lineWidth: 2).allowsHitTesting(false) }
+            Rectangle().strokeBorder(Theme.Palette.accent, lineWidth: 2).allowsHitTesting(false)
+                .opacity(isTargeted ? 1 : 0)
+                .motion(Motion.quick, value: isTargeted)
         }
         .dropDestination(for: URL.self) { urls, _ in
             let files = urls.filter(\.isFileURL)
@@ -102,9 +106,8 @@ struct ComposeView: View {
                         Text(MailFormat.byteCount(file.size)).foregroundStyle(Theme.Palette.textTertiary)
                         Button { model.removeAttachment(file) } label: {
                             Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(Theme.Palette.textSecondary).contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TextButtonStyle(text: Theme.Palette.textSecondary))
                         .help("Remove \(file.filename)")
                         .accessibilityLabel("Remove \(file.filename)")
                     }
@@ -112,6 +115,7 @@ struct ComposeView: View {
                     .padding(.horizontal, 10)
                     .frame(height: 26)
                     .background(Capsule().fill(Theme.Palette.field))
+                    .transition(.opacity.combined(with: .scale(scale: 0.9)))
                 }
             }
             .padding(.horizontal, Theme.Space.xl)
@@ -155,6 +159,7 @@ struct ComposeView: View {
                 if !model.mayHaveBeenSent { SendLaterButton(model: model, send: actions.sendLater) }
             }
             .fixedSize()
+            .motion(Motion.standard, value: model.isSending)
             if model.canArchive, isNarrow {
                 ComposeToolButton(systemImage: model.archivesByDefault ? "paperplane" : "archivebox",
                                   help: ActionHint.text(sendTitle(archiving: !model.archivesByDefault), key: "⇧⌘⏎"), action: actions.sendOtherwise)
@@ -255,7 +260,7 @@ private struct SignatureMenu: View {
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
         .fixedSize()
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .help("Signature")
         .accessibilityLabel("Signature")
     }
@@ -268,27 +273,19 @@ struct ComposeToolButton: View {
     var isOn = false
     let action: () -> Void
 
-    @Environment(\.isEnabled) private var isEnabled
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(Theme.Font.icon)
-                .foregroundStyle(isOn ? Theme.Palette.accent : Theme.Palette.textSecondary)
+                // The bell of a reminder fills when there is one.
+                .contentTransition(.symbolEffect(.replace, options: .speed(1.8)))
+                .motion(Motion.confirm, value: systemImage)
                 .frame(width: 28, height: 28)
-                .background(RoundedRectangle(cornerRadius: 7).fill(background))
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle(radius: 7, text: isOn ? Theme.Palette.accent : Theme.Palette.textSecondary,
+                                     rest: isOn ? Theme.Palette.hover : .clear, hover: isOn ? Theme.Palette.pressed : Theme.Palette.hover))
         .help(help)
         .accessibilityLabel(help)
-    }
-
-    private var background: Color {
-        if isHovered && isEnabled { return isOn ? Theme.Palette.pressed : Theme.Palette.hover }
-        return isOn ? Theme.Palette.hover : .clear
     }
 }
 
@@ -297,27 +294,12 @@ struct ZestButtonStyle: ButtonStyle {
     var inset: CGFloat = 14
 
     func makeBody(configuration: Configuration) -> some View {
-        Face(configuration: configuration, inset: inset)
-    }
-
-    private struct Face: View {
-        let configuration: ButtonStyleConfiguration
-        let inset: CGFloat
-        @Environment(\.isEnabled) private var isEnabled
-        @State private var isHovered = false
-
-        var body: some View {
-            configuration.label
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.Palette.onZest)
-                .padding(.horizontal, inset)
-                .frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                    .fill(isHovered && isEnabled ? Theme.Palette.zestHover : Theme.Palette.zest)
-                    .opacity(configuration.isPressed ? 0.82 : 1))
-                .contentShape(Rectangle())
-                .onHover { isHovered = $0 }
-        }
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Theme.Palette.onZest)
+            .padding(.horizontal, inset)
+            .frame(height: 30)
+            .modifier(LimeSurface(isPressed: configuration.isPressed))
     }
 }
 
@@ -344,7 +326,8 @@ struct LinkButton: View {
                     .frame(width: 240, height: 30)
                     .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.field))
                     .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                        .strokeBorder(isFocused ? Theme.Palette.accent : .clear, lineWidth: 1.5))
+                        .strokeBorder(isFocused ? Theme.Palette.accent : .clear, lineWidth: 1.5)
+                        .motion(Motion.quick, value: isFocused))
                     .onSubmit(done)
                 Button(url.isEmpty && !current.isEmpty ? "Remove" : "Apply", action: done)
                     .buttonStyle(ZestButtonStyle())

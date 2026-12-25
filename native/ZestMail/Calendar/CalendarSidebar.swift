@@ -5,12 +5,14 @@ import ZestStore
 /// Mail or Calendar: the switch at the top of the sidebar.
 struct SectionSwitch: View {
     let model: AppModel
+    @Namespace private var namespace
 
     var body: some View {
         HStack(spacing: 2) {
             item(.mail, "Mail", "envelope", key: "⌥⌘1")
             item(.calendar, "Calendar", "calendar", key: "⌥⌘2", waiting: model.calendar?.unansweredCount ?? 0)
         }
+        .segmentHighlight(model.section, in: namespace, fill: Theme.Palette.sidebarSelected, hasShadow: false)
         .padding(2)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sidebarControl))
     }
@@ -22,6 +24,7 @@ struct SectionSwitch: View {
                 Image(systemName: systemImage)
                     .font(Theme.Font.smallIcon)
                     .foregroundStyle(isSelected ? Theme.Palette.zest : Theme.Palette.sidebarSecondary)
+                    .pointerMotion(Motion.quick, value: isSelected)
                 Text(title)
                     .font(Theme.Font.smallMedium)
                     .foregroundStyle(isSelected ? Theme.Palette.sidebarTextStrong : Theme.Palette.sidebarText)
@@ -30,17 +33,19 @@ struct SectionSwitch: View {
                     Text("\(waiting)")
                         .font(Theme.Font.count)
                         .foregroundStyle(Theme.Palette.sidebarTextStrong)
+                        .contentTransition(.numericText(value: Double(waiting)))
                         .padding(.horizontal, 5)
                         .frame(minWidth: 16, minHeight: 16, maxHeight: 16)
                         .background(Capsule().fill(Theme.Palette.sidebarControl))
+                        .motion(Motion.standard, value: waiting)
                 }
             }
             .frame(maxWidth: .infinity)
             .frame(height: 24)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(isSelected ? Theme.Palette.sidebarSelected : .clear))
             .contentShape(Rectangle())
+            .segment(section, in: namespace)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlatButtonStyle(hover: isSelected ? .clear : Theme.Palette.sidebarHover, pressed: isSelected ? .clear : Theme.Palette.sidebarHover))
         .help(ActionHint.text(title, key: key) + (waiting > 0 ? " — \(waitingText(waiting))" : ""))
         .accessibilityLabel(title)
         .accessibilityValue(waiting > 0 ? waitingText(waiting) : "")
@@ -90,8 +95,6 @@ private struct CalendarRow: View {
     let calendar: CalendarModel
     let item: CalendarInfo
 
-    @State private var isHovered = false
-
     var body: some View {
         let color = CalendarModel.color(of: item)
         Button { calendar.setVisible(item, !item.isVisible) } label: {
@@ -102,9 +105,11 @@ private struct CalendarRow: View {
                     .overlay {
                         if item.isVisible {
                             Image(systemName: "checkmark").font(.system(size: 8, weight: .heavy)).foregroundStyle(.black.opacity(0.75))
+                                .transition(.mark)
                         }
                     }
                     .frame(width: 14, height: 14)
+                    .motion(Motion.quick, value: item.isVisible)
                 // The account's own calendar is named after its address, which is the section title already.
                 Text(item.isPrimary && item.name == item.accountEmail ? "My calendar" : item.name)
                     .font(Theme.Font.sidebarRow)
@@ -115,11 +120,8 @@ private struct CalendarRow: View {
             }
             .padding(.horizontal, Theme.Space.s + Theme.Space.xxs)
             .frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 7).fill(isHovered ? Theme.Palette.sidebarHover : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle.sidebar())
         .help(item.isVisible ? "Hide \(item.name)" : "Show \(item.name)")
         .accessibilityLabel(item.name)
         .accessibilityValue(item.isVisible ? "Shown" : "Hidden")
@@ -169,10 +171,9 @@ private struct MiniMonth: View {
                                 .frame(width: 22, height: 22)
                                 .background(Circle().fill(isToday ? Theme.Palette.zest : .clear))
                                 .frame(maxWidth: .infinity)
-                                .background(isShown && calendar.mode != .month ? Theme.Palette.sidebarControl : .clear)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(FlatButtonStyle.sidebar(radius: 6))
+                        .background(isShown && calendar.mode != .month ? Theme.Palette.sidebarControl : .clear)
                         .accessibilityLabel(day.formatted(.dateTime.weekday(.wide).day().month(.wide)))
                     }
                 }
@@ -187,11 +188,10 @@ private struct MiniMonth: View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(Theme.Palette.sidebarSecondary)
                 .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlatButtonStyle(text: Theme.Palette.sidebarSecondary, litText: Theme.Palette.sidebarTextStrong,
+                                     hover: Theme.Palette.sidebarHover, pressed: Theme.Palette.sidebarSelected))
         .help(help)
         .accessibilityLabel(help)
     }

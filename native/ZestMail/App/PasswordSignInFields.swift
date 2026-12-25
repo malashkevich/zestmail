@@ -45,9 +45,8 @@ struct PasswordSignInFields: View {
         if form.acceptsPasswords { button }
         if signIn.isWorking {
             Button("Stop") { signIn.stop() }
-                .buttonStyle(.plain)
+                .buttonStyle(TextButtonStyle(text: Theme.Palette.textSecondary))
                 .font(Theme.Font.smallMedium)
-                .foregroundStyle(Theme.Palette.textSecondary)
         } else if signIn.providers.count > 1, !form.isAgain {
             OtherAccountsButton(signIn: signIn)
         }
@@ -112,13 +111,13 @@ struct PasswordSignInFields: View {
                     }
                     disclosure
                 }
-                if form.showsServers { serverFields }
+                if form.showsServers { serverFields.transition(.reveal) }
             }
         }
     }
 
     private var disclosure: some View {
-        Button { form.showsServers.toggle() } label: {
+        Button { withMotion(Motion.standard) { form.showsServers.toggle() } } label: {
             HStack(spacing: Theme.Space.xs) {
                 Image(systemName: "chevron.right")
                     .font(Theme.Font.smallIcon)
@@ -126,10 +125,8 @@ struct PasswordSignInFields: View {
                 Text(form.showsServers ? "Server settings" : "Edit server settings")
             }
             .font(Theme.Font.smallMedium)
-            .foregroundStyle(Theme.Palette.textSecondary)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TextButtonStyle(text: Theme.Palette.textSecondary))
     }
 
     private var serverFields: some View {
@@ -222,6 +219,7 @@ struct PasswordSignInFields: View {
         .frame(height: 30)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.field))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-            .strokeBorder(focus == field ? Theme.Palette.accent : .clear, lineWidth: 1.5))
+            .strokeBorder(focus == field ? Theme.Palette.accent : .clear, lineWidth: 1.5)
+            .motion(Motion.quick, value: focus == field))
     }
 }

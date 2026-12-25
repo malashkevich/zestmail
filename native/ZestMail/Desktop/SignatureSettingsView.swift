@@ -18,23 +18,26 @@ struct SenderSettingsRows: View {
         let identities = senders.settings.identities
         ForEach(identities) { identity in
             if let form, form.identity?.id == identity.id {
-                IdentityEditor(session: session, form: form) { self.form = nil }
+                IdentityEditor(session: session, form: form) { edit(nil) }
             } else {
                 row(identity, isOnly: identities.count == 1)
             }
         }
         if isOnServer == false {
             if let form, form.identity == nil {
-                IdentityEditor(session: session, form: form) { self.form = nil }
+                IdentityEditor(session: session, form: form) { edit(nil) }
             } else {
                 HStack {
-                    Button("Add Address…") { form = IdentityForm() }.settingsButton()
+                    Button("Add Address…") { edit(IdentityForm()) }.settingsButton()
                     Spacer()
                 }
                 .settingsRow()
             }
         }
     }
+
+    /// nil: done.
+    private func edit(_ form: IdentityForm?) { withMotion(Motion.standard) { self.form = form } }
 
     private func row(_ identity: SenderIdentity, isOnly: Bool) -> some View {
         HStack(spacing: Theme.Space.m) {
@@ -66,7 +69,7 @@ struct SenderSettingsRows: View {
             }
             if isOnServer == false {
                 Menu {
-                    Button("Change Name…") { form = IdentityForm(identity) }
+                    Button("Change Name…") { edit(IdentityForm(identity)) }
                     if !identity.isDefault { Button("Make Default") { senders.makeDefault(identity) } }
                     if identity.origin == .local { Button("Remove", role: .destructive) { senders.remove(identity) } }
                 } label: {

@@ -90,9 +90,8 @@ struct PersonSection<Content: View>: View {
                 Spacer(minLength: 0)
                 if let action {
                     Button(action.title, action: action.run)
-                        .buttonStyle(.plain)
+                        .buttonStyle(TextButtonStyle(text: Theme.Palette.accentText))
                         .font(Theme.Font.smallMedium)
-                        .foregroundStyle(Theme.Palette.accentText)
                 }
             }
             .padding(.horizontal, isCompact ? Theme.Space.l : 0)
@@ -131,8 +130,6 @@ private struct PersonRow: View {
     let isCompact: Bool
     let open: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: open) {
             HStack(alignment: .firstTextBaseline, spacing: Theme.Space.m) {
@@ -147,12 +144,8 @@ private struct PersonRow: View {
                 if let trailing { Text(trailing).font(Theme.Font.meta).foregroundStyle(Theme.Palette.textTertiary).fixedSize() }
             }
             .padding(.vertical, isCompact ? 6 : Theme.Space.s + Theme.Space.xxs)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(isHovered ? Theme.Palette.hover : .clear)
-                .padding(.horizontal, -Theme.Space.s))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle(overhang: Theme.Space.s))
     }
 }
 
@@ -264,7 +257,7 @@ private struct PersonFileList: View {
     var body: some View {
         if let files = person.files, files.count > 0 || files.messagesNotDownloaded > 0 {
             PersonSection(title: "Files", count: files.count,
-                          action: files.files.count > limit ? (showsAll ? "Show Fewer" : "Show All", { showsAll.toggle() }) : nil, isCompact: isCompact) {
+                          action: files.files.count > limit ? (showsAll ? "Show Fewer" : "Show All", { withMotion(Motion.standard) { showsAll.toggle() } }) : nil, isCompact: isCompact) {
                 ForEach(showsAll ? files.files[...] : files.files.prefix(limit)) { file in
                     PersonFileRow(file: file, isCompact: isCompact, preview: { attempt { previewURL = try AttachmentFiles.temporaryCopy(of: file.attachment, readOnly: true) } },
                                   save: { Task { do { try await AttachmentFiles.saveAs(file.attachment) } catch { problem = error.localizedDescription } } },
@@ -318,12 +311,15 @@ private struct PersonFileRow: View {
             .help("Quick Look")
             // Seen only under the pointer; the context menu has the same commands.
             if isHovered {
-                PlainIconButton(systemImage: "envelope", help: "Open Message", tint: Theme.Palette.textTertiary, action: open)
-                PlainIconButton(systemImage: "arrow.down.to.line", help: "Save As…", tint: Theme.Palette.textTertiary, action: save)
+                Group {
+                    PlainIconButton(systemImage: "envelope", help: "Open Message", tint: Theme.Palette.textTertiary, action: open)
+                    PlainIconButton(systemImage: "arrow.down.to.line", help: "Save As…", tint: Theme.Palette.textTertiary, action: save)
+                }
+                .transition(.opacity)
             }
         }
         .padding(.vertical, isCompact ? Theme.Space.xs : Theme.Space.s)
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .contextMenu {
             Button("Quick Look", action: preview)
             Button("Save As…", action: save)
