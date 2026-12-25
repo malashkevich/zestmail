@@ -89,9 +89,8 @@ struct AccountSignInSteps: View {
                 .foregroundStyle(Theme.Palette.textSecondary)
             if let cancel {
                 Button("Cancel", action: cancel)
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextButtonStyle(text: Theme.Palette.textSecondary))
                     .font(Theme.Font.smallMedium)
-                    .foregroundStyle(Theme.Palette.textSecondary)
                     .keyboardShortcut(.cancelAction)
             }
         } else {
@@ -114,9 +113,8 @@ struct OtherAccountsButton: View {
 
     var body: some View {
         Button("Other Accounts") { signIn.reset() }
-            .buttonStyle(.plain)
+            .buttonStyle(TextButtonStyle(text: Theme.Palette.accentText))
             .font(Theme.Font.smallMedium)
-            .foregroundStyle(Theme.Palette.accentText)
     }
 }
 
@@ -159,8 +157,6 @@ private struct ProviderButton: View {
     let provider: AccountProvider
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: action) {
             HStack(spacing: Theme.Space.m) {
@@ -185,16 +181,10 @@ private struct ProviderButton: View {
             }
             .padding(.horizontal, Theme.Space.m)
             .frame(height: 46)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.large)
-                .fill(isHovered ? Theme.Palette.hover : .clear))
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.large)
-                .fill(Theme.Palette.control))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.large)
-                .strokeBorder(isHovered ? Theme.Palette.hairlineStrong : Theme.Palette.hairline, lineWidth: 1))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle(radius: Theme.Radius.large))
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.large).fill(Theme.Palette.control))
+        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.large).strokeBorder(Theme.Palette.hairline, lineWidth: 1))
     }
 }
 

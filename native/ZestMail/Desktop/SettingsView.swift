@@ -98,8 +98,6 @@ private struct NavigationRow: View {
     let isSelected: Bool
     let choose: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: choose) {
             HStack(spacing: Theme.Space.s + Theme.Space.xxs) {
@@ -115,12 +113,8 @@ private struct NavigationRow: View {
             }
             .padding(.horizontal, Theme.Space.s + Theme.Space.xxs)
             .frame(height: SettingsLayout.navigationRowHeight)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .fill(isSelected ? Theme.Palette.field : isHovered ? Theme.Palette.hover : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle(radius: Theme.Radius.medium, chosen: isSelected ? Theme.Palette.field : nil))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }

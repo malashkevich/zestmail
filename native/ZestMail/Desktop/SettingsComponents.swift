@@ -111,6 +111,7 @@ struct SettingsRow<Control: View>: View {
         HStack(spacing: Theme.Space.xl) {
             SettingsRowLabel(title: title, detail: detail, detailColor: detailColor)
                 .opacity(isEnabled ? 1 : 0.5)
+                .motion(Motion.quick, value: isEnabled)
             Spacer(minLength: 0)
             control
                 .layoutPriority(1)
@@ -192,7 +193,7 @@ private struct SettingsSwitchStyle: ToggleStyle {
                         .padding(3)
                 }
                 .contentShape(Capsule())
-                .animation(.easeOut(duration: 0.15), value: configuration.isOn)
+                .motion(Motion.standard, value: configuration.isOn)
         }
         // It fades by itself when it is disabled.
         .buttonStyle(.plain)
@@ -248,6 +249,7 @@ struct SettingsSegments<Value: Hashable>: View {
     @Binding var selection: Value
     let choices: [Value]
     let name: (Value) -> String
+    @Namespace private var namespace
 
     var body: some View {
         HStack(spacing: 0) {
@@ -259,18 +261,13 @@ struct SettingsSegments<Value: Hashable>: View {
                         .foregroundStyle(isSelected ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
                         .padding(.horizontal, Theme.Space.m)
                         .frame(height: SettingsLayout.controlHeight - 4)
-                        .background {
-                            if isSelected {
-                                RoundedRectangle(cornerRadius: Theme.Radius.small)
-                                    .fill(Theme.Palette.segment)
-                                    .shadow(color: Theme.Palette.shadow, radius: 1, y: 1)
-                            }
-                        }
                         .contentShape(Rectangle())
+                        .segment(choice, in: namespace)
                 }
                 .buttonStyle(.plain)
             }
         }
+        .segmentHighlight(selection, in: namespace)
         .padding(2)
         .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.field))
         .fixedSize()
@@ -283,7 +280,7 @@ struct SettingsSegments<Value: Hashable>: View {
 extension View {
     /// The look of a button in the settings.
     func settingsButton(tint: Color = Theme.Palette.textPrimary) -> some View {
-        buttonStyle(SubtleButtonStyle(tint: tint, height: SettingsLayout.controlHeight)).modifier(DimmedWhenDisabled())
+        buttonStyle(SubtleButtonStyle(tint: tint, height: SettingsLayout.controlHeight))
     }
 }
 
@@ -291,15 +288,12 @@ extension View {
     /// The look of a text field and of the signature.
     func settingsField(isFocused: Bool) -> some View {
         self
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(isFocused ? Theme.Palette.canvas : Theme.Palette.listBackground))
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(isFocused ? Theme.Palette.canvas : Theme.Palette.listBackground)
+                .motion(Motion.quick, value: isFocused))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .strokeBorder(isFocused ? Theme.Palette.accent : Theme.Palette.hairlineStrong, lineWidth: 1))
+                .strokeBorder(isFocused ? Theme.Palette.accent : Theme.Palette.hairlineStrong, lineWidth: 1)
+                .motion(Motion.quick, value: isFocused))
     }
-}
-
-private struct DimmedWhenDisabled: ViewModifier {
-    @Environment(\.isEnabled) private var isEnabled
-    func body(content: Content) -> some View { content.opacity(isEnabled ? 1 : 0.5) }
 }
 
 // MARK: - Mailboxes and addresses

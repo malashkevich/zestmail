@@ -37,6 +37,10 @@ struct SmartInboxSettingsView: View {
                 }
                 ScreeningSettings(session: session) { grantAccess(session) }
             }
+            // The rows the user adds and removes. Another mailbox is another page.
+            .motion(Motion.layout, value: session.messageList.inbox.vips)
+            .motion(Motion.layout, value: session.screening.policy.rules)
+            .id(session.id)
         } else {
             SettingsPage(.smartInbox) { SettingsNote("Sign in to a mailbox to arrange its Inbox.") }
         }
@@ -69,9 +73,10 @@ private struct AddVIPField: View {
                     .disabled(text.allSatisfy(\.isWhitespace))
             }
             if let problem {
-                Text(problem).font(Theme.Font.small).foregroundStyle(Theme.Palette.danger)
+                Text(problem).font(Theme.Font.small).foregroundStyle(Theme.Palette.danger).transition(.reveal)
             }
         }
+        .motion(Motion.standard, value: problem)
         .settingsRow()
     }
 

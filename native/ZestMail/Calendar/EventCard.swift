@@ -43,9 +43,8 @@ struct EventCard: View {
                 }
                 if let url = link(details.webURL) {
                     Button("Open in Google Calendar") { NSWorkspace.shared.open(url) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(TextButtonStyle(text: Theme.Palette.accentText))
                         .font(Theme.Font.smallMedium)
-                        .foregroundStyle(Theme.Palette.accentText)
                 }
             }
         }

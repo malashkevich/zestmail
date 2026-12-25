@@ -22,7 +22,6 @@ struct QuickAddBar: View {
                     .buttonStyle(SubtleButtonStyle())
                     .help(ActionHint.text("Open in the Editor", key: "⌥⏎"))
                     .disabled(!quickAdd.canCreate)
-                    .opacity(quickAdd.canCreate ? 1 : 0.5)
                 Button("Add") { Task { await quickAdd.submit() } }
                     .buttonStyle(ZestButtonStyle())
                     .help(ActionHint.text("Add Event", key: "⏎"))

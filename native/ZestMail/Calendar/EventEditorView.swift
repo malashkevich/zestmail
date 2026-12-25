@@ -243,9 +243,8 @@ struct CalendarToast: View {
             if toast.canUndo {
                 Text(toast.text)
                 Button("Undo", action: undo)
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextButtonStyle.banner)
                     .fontWeight(.semibold)
-                    .foregroundStyle(Theme.Palette.zest)
                     .help(ActionHint.text("Undo", key: "⌘Z"))
             } else {
                 Label(toast.text, systemImage: "checkmark")

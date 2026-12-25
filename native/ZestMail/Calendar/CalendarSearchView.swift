@@ -34,10 +34,8 @@ struct CalendarSearchField: View {
                 } label: {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 12))
-                        .foregroundStyle(Theme.Palette.textTertiary)
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(TextButtonStyle(litText: Theme.Palette.textSecondary))
                 .help(ActionHint.text("Clear Search", key: "Esc"))
                 .accessibilityLabel("Clear Search")
             } else if !isFocused {
@@ -139,8 +137,6 @@ private struct CalendarSearchRow: View {
     let isSelected: Bool
     let open: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         let look = calendar.look(of: occurrence)
         Button(action: open) {
@@ -175,14 +171,10 @@ private struct CalendarSearchRow: View {
             .lineLimit(1)
             .padding(.horizontal, Theme.Space.s)
             .frame(height: 46)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-                .fill(isSelected ? Theme.Palette.accentSoft : isHovered ? Theme.Palette.hover : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlatButtonStyle(radius: Theme.Radius.medium, chosen: isSelected ? Theme.Palette.accentSoft : nil))
         .padding(.horizontal, Theme.Space.s)
         .padding(.top, 2)
-        .onHover { isHovered = $0 }
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 

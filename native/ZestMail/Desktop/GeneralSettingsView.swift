@@ -61,6 +61,8 @@ struct GeneralSettingsView: View {
                 }
             }
         }
+        // The senders the user adds and removes.
+        .motion(Motion.layout, value: sessions.map { $0.screening.policy.rules.filter { $0.notification != nil }.map(\.key) })
         .onAppear {
             loginItem.refresh()
             mailHandler.refresh()
@@ -91,6 +93,8 @@ private struct AppearanceTile: View {
     let isSelected: Bool
     let choose: () -> Void
 
+    @State private var isHovered = false
+
     private static let size = CGSize(width: 116, height: 72)
 
     private var title: String {
@@ -109,9 +113,9 @@ private struct AppearanceTile: View {
                     .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium).strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 1))
                     .padding(3)
                     .overlay {
-                        if isSelected {
-                            RoundedRectangle(cornerRadius: Theme.Radius.medium + 3).strokeBorder(Theme.Palette.accent, lineWidth: 2)
-                        }
+                        RoundedRectangle(cornerRadius: Theme.Radius.medium + 3)
+                            .strokeBorder(isSelected ? Theme.Palette.accent : isHovered ? Theme.Palette.hairlineStrong : .clear, lineWidth: 2)
+                            .motion(Motion.quick, value: isSelected)
                     }
                 Text(title)
                     .font(isSelected ? Theme.Font.smallMedium : Theme.Font.small)
@@ -120,6 +124,7 @@ private struct AppearanceTile: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .trackingHover($isHovered)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
