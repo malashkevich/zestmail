@@ -24,6 +24,17 @@ struct SignatureTests {
         #expect(MessageSignature.isAlone(plain: "Ann\nCEO", in: "<p></p><p>Ann</p><p>CEO</p>"))
     }
 
+    @Test func signatureOfEarlierVersionsIsMarked() {
+        let plain = "Ann & Co\n\nCEO"
+        #expect(MessageSignature.marked(plain: plain, in: "<p>Hi</p><p></p><p>Ann &amp; Co</p><p></p><p><a href=\"#\">CEO</a></p><p>PS</p>")
+                == "<p>Hi</p><p></p><div class=\"zest-signature\"><p>Ann &amp; Co</p><p></p><p><a href=\"#\">CEO</a></p></div><p>PS</p>")
+        // Changed, in a list, and marked already.
+        #expect(MessageSignature.marked(plain: plain, in: "<p>Ann &amp; Co</p><p>x</p><p>CEO</p>") == nil)
+        #expect(MessageSignature.marked(plain: "Ann", in: "<ul><li><p>Ann</p></li></ul>") == nil)
+        #expect(MessageSignature.marked(plain: "Ann", in: MessageSignature.body("<p>Ann</p>")) == nil)
+        #expect(MessageSignature.marked(plain: "Ann", in: "<p>Ann</p><p>and</p><p>Ann</p>") == "<p>Ann</p><p>and</p><div class=\"zest-signature\"><p>Ann</p></div>")
+    }
+
     @Test func importedSignatureIsSafeAndKeepsItsLook() throws {
         let safe = try #require(MessageSignature.sanitized("""
             <div onclick="x()"><b style="color:#336600">Ann</b><script>alert(1)</script><a href="javascript:x()">bad</a>\

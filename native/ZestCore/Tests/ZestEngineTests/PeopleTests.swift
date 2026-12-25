@@ -120,6 +120,40 @@ private extension Harness {
         await h.engine.stop()
     }
 
+    /// Which signature a draft has is not written in the message, so it is found by what it says.
+    @Test(arguments: modes) func theSignatureOfADraftIsRecognized(_ mode: ContainerKind) async throws {
+        let h = try await harness(mode)
+        let html = "<p>Me &amp; Co</p><p><a href=\"https://example.com\">example.com</a></p>"
+        try await h.store.addSignature(name: "Short", html: "<p>Me</p>", account: h.account)
+        let main = try await h.store.addSignature(name: "Main", html: html, account: h.account, isDefault: true)
+        let id = try await h.engine.createDraft(DraftContent(to: [bob], subject: "Signed"), signed: true)
+        var written = try await h.content(id)
+        written.html = "<p>Hi</p>" + written.html
+        try await h.engine.saveDraft(id, written)
+        try await h.engine.closeDraft(id)
+        try await eventually { try await h.store.drafts(of: h.account).fetch().isEmpty }
+        try await h.engine.open(h.mailbox(.drafts).id)
+        try await eventually { try await h.subjects(.drafts).contains("Signed") }
+        let again = try await h.engine.editDraft(try await h.row("Signed", in: .drafts).id)
+        let signatures = try await h.store.senders(of: h.account).fetch().signatures
+        let content = try await h.content(again)
+        #expect(content.signatureID == nil && content.recognizingSignature(among: signatures).signatureID == main)
+        // The signature has been changed since, and there is none.
+        #expect(content.recognizingSignature(among: []).signatureID == nil)
+        #expect(DraftContent(html: "<p>Me</p>").recognizingSignature(among: signatures).signatureID == nil)
+        await h.engine.stop()
+    }
+
+    @Test func aPlainSignatureOfAnOldDraftCanBeReplaced() {
+        var old = DraftContent(html: "<p>Hi</p><p></p><p>Me</p><p>Boss</p>")
+        old.signature = "Me\nBoss"
+        let same = MailSignature(id: SignatureID(rawValue: 3), name: "Main", html: "<p>Me</p><p>Boss</p>", isImported: false, isEdited: false)
+        let marked = old.recognizingSignature(among: [same])
+        #expect(marked.html == "<p>Hi</p><p></p><div class=\"zest-signature\"><p>Me</p><p>Boss</p></div>" && marked.signatureID == same.id)
+        old.html = "<p>Me, the Boss</p>"
+        #expect(old.recognizingSignature(among: [same]) == old)
+    }
+
     /// Drafts written by earlier versions have neither an address nor an HTML signature.
     @Test func oldDraftsStillWork() async throws {
         let h = try await harness(.labels)

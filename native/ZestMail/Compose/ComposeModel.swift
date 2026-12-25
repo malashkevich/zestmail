@@ -16,6 +16,8 @@ final class ComposeModel {
     private(set) var sender: String?
     /// The signature the message has, as far as the app has put it there.
     private(set) var signature: SignatureID?
+    /// There is one, but not of those in the settings: it has been changed or removed since.
+    private(set) var hasOtherSignature: Bool
     var to: [EmailAddress] { didSet { changed() } }
     var cc: [EmailAddress] { didSet { changed() } }
     var bcc: [EmailAddress] { didSet { changed() } }
@@ -61,8 +63,9 @@ final class ComposeModel {
         self.engine = engine
         self.suggest = suggest
         self.preferences = preferences
-        let content = draft.content
+        let content = draft.content.recognizingSignature(among: senders.settings.signatures)
         saved = content
+        hasOtherSignature = content.signatureID == nil && MessageSignature.split(content.html) != nil
         to = content.to
         cc = content.cc
         bcc = content.bcc
@@ -108,7 +111,7 @@ final class ComposeModel {
         sender = identity.email
         changed()
         // An unsigned reply stays unsigned.
-        if signature == usual, signature != nil || !isReply || preferences.value.signsReplies { sign(with: settings.signature(of: identity)) }
+        if signature == usual, !hasOtherSignature, signature != nil || !isReply || preferences.value.signsReplies { sign(with: settings.signature(of: identity)) }
     }
 
     /// Puts the signature in the place of the one that is there. nil removes it.
@@ -116,6 +119,7 @@ final class ComposeModel {
         let html = new.flatMap { MessageSignature.isEmpty($0.html) ? nil : $0.html }
         signature = new?.id
         signatureHTML = html
+        hasOtherSignature = false
         changed()
         let previous = signing
         signing = Task { [editor] in

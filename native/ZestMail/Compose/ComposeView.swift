@@ -229,13 +229,17 @@ private struct SignatureMenu: View {
 
     @State private var isHovered = false
 
+    private enum Choice: Hashable { case known(SignatureID?), other }
+
     var body: some View {
         Menu {
-            Picker("Signature", selection: Binding { model.signature } set: { id in
+            Picker("Signature", selection: Binding { model.hasOtherSignature ? Choice.other : .known(model.signature) } set: { choice in
+                guard case let .known(id) = choice else { return }
                 model.sign(with: model.senders.settings.signatures.first { $0.id == id })
             }) {
-                Text("No Signature").tag(SignatureID?.none)
-                ForEach(model.senders.settings.signatures) { Text($0.name).tag(Optional($0.id)) }
+                if model.hasOtherSignature { Text("As in the Draft").tag(Choice.other) }
+                Text("No Signature").tag(Choice.known(nil))
+                ForEach(model.senders.settings.signatures) { Text($0.name).tag(Choice.known($0.id)) }
             }
             .pickerStyle(.inline)
             .labelsHidden()

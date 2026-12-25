@@ -111,6 +111,18 @@ extension DraftContent {
             || signature.map { MessageSignature.isAlone(plain: $0, in: html) } == true
     }
 
+    /// Finds the signature in the text when nothing else says which one it is: in a draft from the server, and in one of an
+    /// earlier version.
+    public func recognizingSignature(among signatures: [MailSignature]) -> DraftContent {
+        guard signatureID == nil else { return self }
+        var content = self
+        if let signature, let marked = MessageSignature.marked(plain: signature, in: html) { content.html = marked }
+        guard let found = MessageSignature.split(content.html)?.signature else { return content }
+        // `signatureHTML` stays empty: it would make a draft with nothing else in it look blank, to be dropped from the server.
+        content.signatureID = signatures.first { MessageSignature.isSame($0.html, found) }?.id
+        return content
+    }
+
     /// With the signature under the place for the text, above the quote. Only for a message nothing is written in yet,
     /// unless `underText`: then a message that has text (one made from a `mailto:` link) gets it under that text.
     func signed(_ signature: MailSignature?, underText: Bool = false) -> DraftContent {

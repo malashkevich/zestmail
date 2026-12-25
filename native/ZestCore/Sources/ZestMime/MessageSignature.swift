@@ -45,10 +45,45 @@ public enum MessageSignature {
     /// What the user has written, without the signature.
     public static func removed(from html: String) -> String { split(html).map { $0.before + $0.after } ?? html }
 
+    /// Drafts of earlier versions have a signature of plain paragraphs, with nothing around them. Puts it in its element.
+    /// nil: it is there already, or the user has changed it, so that it can't be told from the text.
+    public static func marked(plain signature: String, in html: String) -> String? {
+        let lines = signature.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: .newlines).map(words)
+        guard split(html) == nil, lines.contains(where: { !$0.isEmpty }),
+              let expression = try? NSRegularExpression(pattern: "<p(?:\\s[^>]*)?>(.*?)</p>", options: [.dotMatchesLineSeparators, .caseInsensitive]) else { return nil }
+        let paragraphs = expression.matches(in: html, range: NSRange(html.startIndex..., in: html)).compactMap { match in
+            Range(match.range, in: html).flatMap { range in Range(match.range(at: 1), in: html).map { (range: range, words: words(PlainText.from(html: String(html[$0])))) } }
+        }
+        guard paragraphs.count >= lines.count else { return nil }
+        // The last one: the same words may be in the text too.
+        for start in (0...(paragraphs.count - lines.count)).reversed() {
+            let part = paragraphs[start..<(start + lines.count)]
+            guard zip(part, lines).allSatisfy({ $0.words == $1 }),
+                  zip(part, part.dropFirst()).allSatisfy({ html[$0.range.upperBound..<$1.range.lowerBound].allSatisfy(\.isWhitespace) }),
+                  isTopLevel(part.first!.range.lowerBound, in: html) else { continue }
+            let range = part.first!.range.lowerBound..<part.last!.range.upperBound
+            return html[..<range.lowerBound] + "\(marker)>\(html[range])</div>" + html[range.upperBound...]
+        }
+        return nil
+    }
+
+    /// Not inside a list or a quote.
+    private static func isTopLevel(_ position: String.Index, in html: String) -> Bool {
+        let before = html[..<position].lowercased()
+        return ["blockquote", "ul", "ol", "div", "table"].allSatisfy { tag in
+            before.components(separatedBy: "<\(tag)>").count + before.components(separatedBy: "<\(tag) ").count - 1 == before.components(separatedBy: "</\(tag)>").count
+        }
+    }
+
+    /// They say the same, whatever the server and the sanitizer have done to the tags.
+    public static func isSame(_ a: String, _ b: String) -> Bool {
+        words(PlainText.from(html: a)) == words(PlainText.from(html: b)) && imageCount(a) == imageCount(b)
+    }
+
     /// Nothing has been written in the message apart from the signature it was opened with.
     /// - Parameter signature: HTML.
     public static func isAlone(_ signature: String, in html: String) -> Bool {
-        words(PlainText.from(html: html)) == words(PlainText.from(html: signature)) && imageCount(html) == imageCount(signature)
+        isSame(html, signature)
     }
 
     /// The same for a signature kept as plain text by earlier versions.

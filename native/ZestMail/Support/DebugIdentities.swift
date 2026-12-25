@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import WebKit
 import ZestCore
 import ZestEngine
 import ZestMime
@@ -56,8 +57,11 @@ extension DebugSupport {
     }
 
     /// WebKit draws the text itself: a window snapshot may have it empty.
-    private static func snapshotEditor(_ editor: EditorController?, named name: String) async {
-        guard let image = try? await editor?.webView.takeSnapshot(configuration: nil), let tiff = image.tiffRepresentation,
+    private static func snapshotEditor(_ editor: EditorController?, named name: String) async { await snapshotEditor(editor?.webView, named: name) }
+
+    /// WebKit draws in a process of its own, and a snapshot of the window may catch the editor empty. This one has what it shows.
+    private static func snapshotEditor(_ web: WKWebView?, named name: String) async {
+        guard let image = try? await web?.takeSnapshot(configuration: nil), let tiff = image.tiffRepresentation,
               let png = NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]) else { return log("web \(name): failed") }
         try? png.write(to: outputFolder.appendingPathComponent("web-\(name).png"))
     }
@@ -154,6 +158,7 @@ extension DebugSupport {
         let kept = await text(again?.model.editor)
         let marked = await text(again?.model.editor, "String(document.querySelectorAll('.zest-signature').length)")
         check("signatures: a draft from the server still has it", isKept && kept.contains(line(own)) && marked == "1", "blocks=\(marked) \(kept.debugDescription)")
+        check("signatures: and it is ticked in the menu", again?.model.signature == own.id && again?.model.hasOtherSignature == false)
         await discard(again, in: session)
         session.openInbox()
         _ = await wait(seconds: 10) { session.messageList.rows.count > 5 }
@@ -360,9 +365,15 @@ extension DebugSupport {
         await pause()
         func editorView() -> ComposeWebView? { views(ComposeWebView.self, in: window.contentView).first }
         _ = await wait(seconds: 5) { editorView() != nil }
+        // It is below the edge of the window.
+        if let web = editorView() { web.scrollToVisible(web.bounds) }
         try? await Task.sleep(for: .seconds(1))
         snapshotWindows(named: "identities-settings")
         await snapshotDark(named: "identities-settings-dark")
+        NSApp.appearance = NSAppearance(named: .darkAqua)
+        await pause()
+        await snapshotEditor(editorView(), named: "identities-settings-dark")
+        NSApp.appearance = NSAppearance(named: .aqua)
 
         // Typing in the editor is saved at once, without a block around it.
         let senders = session.senders
@@ -378,6 +389,7 @@ extension DebugSupport {
         if signature.isImported {
             await pause()
             snapshotWindows(named: "identities-settings-edited")
+            await snapshotEditor(editorView(), named: "identities-settings-edited")
             model.contacts?.refresh()
             try? await Task.sleep(for: .seconds(1))
             let isKept = current()?.html.contains("Debugged") == true
