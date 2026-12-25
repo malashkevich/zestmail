@@ -191,8 +191,6 @@ private struct CategoryRow: View {
     let isSelected: Bool
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: action) {
             HStack {
@@ -203,12 +201,8 @@ private struct CategoryRow: View {
             .foregroundStyle(isSelected ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
             .padding(.horizontal, Theme.Space.s)
             .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: HubspotStyle.radius)
-                .fill(isSelected ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : Color.clear)))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle(radius: HubspotStyle.radius, chosen: isSelected ? Theme.Palette.accentSoft : nil))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
@@ -222,7 +216,6 @@ private struct RecordToggleStyle: ToggleStyle {
 
     private struct Face: View {
         let configuration: ToggleStyleConfiguration
-        @State private var isHovered = false
 
         var body: some View {
             let isOn = configuration.isOn
@@ -231,17 +224,15 @@ private struct RecordToggleStyle: ToggleStyle {
                     Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: 14, weight: .regular))
                         .foregroundStyle(isOn ? Theme.Palette.accent : Theme.Palette.textTertiary)
+                        .contentTransition(.symbolEffect(.replace.offUp))
+                        .pointerMotion(Motion.confirm, value: isOn)
                     configuration.label
                     Spacer(minLength: 0)
                 }
                 .padding(.horizontal, Theme.Space.s)
                 .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: HubspotStyle.radius)
-                    .fill(isOn ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : Color.clear)))
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .onHover { isHovered = $0 }
+            .buttonStyle(FlatButtonStyle(radius: HubspotStyle.radius, chosen: isOn ? Theme.Palette.accentSoft : nil))
             .accessibilityRepresentation {
                 Toggle(isOn: configuration.$isOn) { configuration.label }.toggleStyle(.checkbox)
             }

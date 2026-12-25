@@ -18,16 +18,28 @@ struct OutgoingToast: View {
             case let .queued(id):
                 Text(mailbox.map { "Sending from \($0)…" } ?? "Sending…")
                 Button("Undo") { undo(id) }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextButtonStyle.banner)
                     .fontWeight(.semibold)
-                    // The banner is dark in both themes, so lime is readable as text here.
-                    .foregroundStyle(Theme.Palette.zest)
                     .help("Return the message to editing")
             case .sent:
-                Label(mailbox.map { "Message sent from \($0)" } ?? "Message sent", systemImage: "checkmark")
+                Label { Text(mailbox.map { "Message sent from \($0)" } ?? "Message sent") } icon: {
+                    SentMark()
+                }
             }
         }
         .toastFrame()
+    }
+}
+
+/// The check mark arrives a moment after the text: the message has left.
+private struct SentMark: View {
+    @State private var isShown = false
+
+    var body: some View {
+        Image(systemName: "checkmark")
+            .opacity(isShown ? 1 : 0)
+            .scaleEffect(isShown ? 1 : 0.4)
+            .onAppear { withMotion(Motion.confirm) { isShown = true } }
     }
 }
 

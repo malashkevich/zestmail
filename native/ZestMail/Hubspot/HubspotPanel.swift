@@ -74,7 +74,7 @@ struct HubspotPanel: View {
                             .contentShape(Rectangle())
                     }
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
-                    .onHover { isMenuHovered = $0 }
+                    .trackingHover($isMenuHovered)
                     .help("HubSpot Connection")
                     .accessibilityLabel("HubSpot Connection")
                 }
@@ -146,21 +146,23 @@ struct HubspotSmallButtonStyle: ButtonStyle {
                 .lineLimit(1)
                 .padding(.horizontal, 10)
                 .frame(height: HubspotStyle.buttonHeight)
-                .background(RoundedRectangle(cornerRadius: HubspotStyle.radius).fill(fill))
+                .background(RoundedRectangle(cornerRadius: HubspotStyle.radius).fill(fill)
+                    .motion(Motion.quick, value: configuration.isPressed))
                 .overlay {
                     if !prominent {
                         RoundedRectangle(cornerRadius: HubspotStyle.radius).strokeBorder(Theme.Palette.hairlineStrong, lineWidth: 1)
                     }
                 }
                 .opacity(isEnabled ? 1 : 0.5)
+                .motion(Motion.quick, value: isEnabled)
                 .contentShape(Rectangle())
-                .onHover { isHovered = $0 }
+                .trackingHover($isHovered)
         }
 
         private var fill: Color {
-            let isLit = isEnabled && (isHovered || configuration.isPressed)
-            if prominent { return isLit ? Theme.Palette.zestHover : Theme.Palette.zest }
-            return isLit ? Theme.Palette.field : Theme.Palette.control
+            let isPressed = isEnabled && configuration.isPressed, isLit = isEnabled && isHovered
+            if prominent { return isPressed ? Theme.Palette.zest.opacity(0.82) : isLit ? Theme.Palette.zestHover : Theme.Palette.zest }
+            return isPressed ? Theme.Palette.pressed : isLit ? Theme.Palette.controlHover : Theme.Palette.control
         }
     }
 }
@@ -175,19 +177,13 @@ private struct FlatIconButton: View {
     var tint: Color = Theme.Palette.textSecondary
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: action) {
             Image(systemName: systemImage)
                 .font(Theme.Font.icon)
-                .foregroundStyle(tint)
                 .frame(width: size, height: size)
-                .background(RoundedRectangle(cornerRadius: HubspotStyle.radius).fill(isHovered ? Theme.Palette.hover : Color.clear))
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle(radius: HubspotStyle.radius, text: tint))
         .help(help)
         .accessibilityLabel(label ?? help)
     }
@@ -280,6 +276,9 @@ private struct MessageLogButton: View {
                                       saveLabel: logged == nil ? "Log to HubSpot" : "Save", requiresRecords: logged == nil,
                                       url: logged?.url) { isPicking = false }
                 }
+                // The answer to saving. What is known about another message is no answer.
+                .motion(Motion.confirm, value: logged != nil)
+                .id(hubspot.open?.id)
         }
     }
 
@@ -312,20 +311,20 @@ private struct LogButton: View {
                 }
                 .frame(width: 14)
                 Text(title).lineLimit(1)
-                if isLogged { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)) }
+                if isLogged { Image(systemName: "checkmark").font(.system(size: 9, weight: .bold)).transition(.mark) }
             }
             .font(HubspotStyle.button)
             .foregroundStyle(isLogged ? Theme.Palette.hubspotText : isBusy ? Theme.Palette.textSecondary : Theme.Palette.textPrimary)
             .padding(.horizontal, Theme.Space.s)
             .frame(height: HubspotStyle.buttonHeight)
             .background(shape.fill(isLogged ? (isLit ? Theme.Palette.hubspotHover : Theme.Palette.hubspotSoft)
-                : (isLit ? Theme.Palette.field : Theme.Palette.control)))
+                : (isLit ? Theme.Palette.controlHover : Theme.Palette.control)))
             .overlay(shape.strokeBorder(isLogged ? Theme.Palette.hubspotEdge : Theme.Palette.hairlineStrong, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(isBusy)
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .help(help)
         .accessibilityLabel(title == "Log" ? "Log to HubSpot" : title)
         .accessibilityHint(help)
@@ -412,7 +411,8 @@ private struct PersonButton: View {
         }
         .buttonStyle(.plain)
         .zIndex(isSelected || isHovered ? 1 : 0)
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
+        .motion(Motion.quick, value: isSelected)
         .help(MailFormat.fullAddress(address))
         .accessibilityLabel(address.displayName)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -531,12 +531,12 @@ private struct PersonView: View {
             Button { session.compose(to: EmailAddress(name: contact.name, email: email)) } label: {
                 Field(label: "Email", value: email, tint: Theme.Palette.accentText)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FlatButtonStyle(overhang: Theme.Space.xs))
             .help("Write to \(contact.name)")
             if let phone = contact.phone {
                 if let url = URL(string: "tel:" + phone.filter { !$0.isWhitespace }) {
                     Button { NSWorkspace.shared.open(url) } label: { Field(label: "Phone", value: phone, tint: Theme.Palette.accentText) }
-                        .buttonStyle(.plain)
+                        .buttonStyle(FlatButtonStyle(overhang: Theme.Space.xs))
                 } else {
                     Field(label: "Phone", value: phone)
                 }
@@ -696,20 +696,14 @@ private struct LinkRow<Content: View>: View {
     let url: URL
     var inset: CGFloat = Theme.Space.s
     @ViewBuilder let content: Content
-    @State private var isHovered = false
 
     var body: some View {
         Button { NSWorkspace.shared.open(url) } label: {
             content
                 .padding(.vertical, inset)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: HubspotStyle.radius)
-                    .fill(isHovered ? Theme.Palette.hover : Color.clear)
-                    .padding(.horizontal, -Theme.Space.s))
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle(radius: HubspotStyle.radius, overhang: Theme.Space.s))
         .help("Open in HubSpot")
     }
 }

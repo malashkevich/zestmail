@@ -94,10 +94,9 @@ struct PanelTabs: View {
                     Text(title).font(Theme.Font.columnTitle).fixedSize()
                 }
             }
-            .foregroundStyle(isSelected ? Theme.Palette.textPrimary : Theme.Palette.textTertiary)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TextButtonStyle(text: isSelected ? Theme.Palette.textPrimary : Theme.Palette.textTertiary,
+                                     litText: isSelected ? Theme.Palette.textPrimary : Theme.Palette.textSecondary))
         .help(title)
         .accessibilityLabel(title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])

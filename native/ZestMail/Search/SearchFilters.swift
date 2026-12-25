@@ -104,11 +104,9 @@ private struct SearchFilterChip: View {
             Button(action: remove) {
                 Image(systemName: "xmark")
                     .font(.system(size: 8.5, weight: .bold))
-                    .foregroundStyle(Theme.Palette.textSecondary)
                     .frame(width: 16, height: 16)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(FlatButtonStyle(radius: 4, text: Theme.Palette.textSecondary, litText: Theme.Palette.textPrimary))
             .help("Remove Filter")
             .accessibilityLabel("Remove Filter: \(filter.title)")
         }
@@ -151,9 +149,8 @@ struct RecentSearches: View {
                     Text("Recent Searches").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.Palette.textSecondary)
                     Spacer(minLength: 0)
                     Button("Clear", action: search.clearRecents)
-                        .buttonStyle(.plain)
+                        .buttonStyle(TextButtonStyle(text: Theme.Palette.accentText))
                         .font(Theme.Font.small)
-                        .foregroundStyle(Theme.Palette.accentText)
                 }
                 .padding(.leading, MessageRowView.inset + MessageRowView.gutter)
                 .padding(.trailing, MessageRowView.inset + Theme.Space.m)
@@ -166,11 +163,9 @@ struct RecentSearches: View {
                         Button { search.removeRecent(text) } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 8.5, weight: .bold))
-                                .foregroundStyle(Theme.Palette.textSecondary)
                                 .frame(width: 16, height: 16)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(FlatButtonStyle(radius: 4, text: Theme.Palette.textSecondary, litText: Theme.Palette.textPrimary))
                         .opacity(isHovered ? 1 : 0)
                         .help("Remove from Recent Searches")
                         .accessibilityLabel("Remove from Recent Searches")
@@ -213,7 +208,7 @@ private struct SearchLineRow<Content: View, Trailing: View>: View {
         .padding(.horizontal, MessageRowView.inset)
         .contentShape(Rectangle())
         .onTapGesture(perform: choose)
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .accessibilityElement(children: .contain)
         .accessibilityAction(named: "Choose", choose)
     }

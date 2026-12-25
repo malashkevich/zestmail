@@ -83,14 +83,15 @@ private struct ScheduledRow: View {
         .padding(.vertical, 9)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: MessageRowView.cornerRadius)
-            .fill(isSelected ? Theme.Palette.accentSoft : isHovered && item.message != nil ? Theme.Palette.hover : .clear))
+            .fill(isSelected ? Theme.Palette.accentSoft : isHovered && item.message != nil ? Theme.Palette.hover : .clear)
+            .pointerMotion(Motion.quick, value: isSelected))
         .overlay(alignment: .top) {
             if showsDivider { Hairline().padding(.leading, MessageRowView.gutter).padding(.trailing, Theme.Space.m) }
         }
         .padding(.horizontal, MessageRowView.inset)
         .contentShape(Rectangle())
         .onTapGesture { if let message = item.message { session.openConversation(message) } }
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .contextMenu {
             if let draft = item.draft {
                 Button("Edit") { session.openLocalDraft(draft) }
