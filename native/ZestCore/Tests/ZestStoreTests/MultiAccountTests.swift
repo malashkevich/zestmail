@@ -15,7 +15,7 @@ private struct Dump: Equatable {
     private static let ownedBy: [String: String] = {
         var tables = ["account": "id = ?1"]
         for table in ["mailbox", "thread", "thread_reference", "message", "retired_remote_id", "sync_state", "pending_action", "outbox",
-                      "draft", "inbox_vip", "inbox_mark", "written_to", "crm_logged", "calendar",
+                      "draft", "inbox_vip", "inbox_mark", "inbox_category", "inbox_sender_category", "written_to", "crm_logged", "calendar",
                       "signature", "identity", "contact", "contact_list", "unsubscribed_list", "scheduled_item",
                       "mail_policy", "sender_rule", "sender_filter", "muted_conversation", "known_sender", "policy_log",
                       "list_message", "unsubscribe_failure", "inbox_split"] { tables[table] = "account_id = ?1" }
@@ -89,6 +89,8 @@ private func fill(_ box: Box, word: String) async throws -> Filled {
 
     try await store.setVIP("ann@example.com", true, account: account)
     try await store.setImportance(true, of: ids[0])
+    try await store.setCategory(.newsletters, ofConversation: [ids[0]])
+    try await store.setCategory(.notifications, ofSender: "ann@example.com", account: account)
     try await store.addSplit(InboxSplit(name: "Split \(word)", query: word), account: account)
     try await store.setUnsubscribed(.page, listOf: ids[0], account: account)
     _ = try await store.addSnoozes([ids[0]], due: Date(timeIntervalSince1970: 5000), now: Date(timeIntervalSince1970: 0), account: account)
@@ -213,6 +215,8 @@ private func makePair(_ kind: ContainerKind, store: Store? = nil) async throws -
         try await store.setInboxMode(.newest, account: a.box.account)
         try await store.setVIP("ann@example.com", false, account: a.box.account)
         try await store.setImportance(false, of: a.first)
+        try await store.setCategory(.people, ofConversation: [a.first])
+        try await store.setCategory(nil, ofSender: "ann@example.com", account: a.box.account)
         // Without a Message-ID a mark is kept by the server id, and those coincide too.
         var plain = header("plain"); plain.rfcMessageID = nil
         try await a.box.changes([plain]); try await b.box.changes([plain])
@@ -222,6 +226,8 @@ private func makePair(_ kind: ContainerKind, store: Store? = nil) async throws -
         let first = try await store.inboxState(of: a.box.account).fetch(), second = try await store.inboxState(of: b.box.account).fetch()
         #expect(first.mode == .newest && first.vips.isEmpty && first.marks == [a.first: false, ids[0]: true])
         #expect(second.mode == .smart && second.vips == ["ann@example.com"] && second.marks == [b.first: true])
+        #expect(first.categories == [a.first: .people] && first.senderCategories.isEmpty)
+        #expect(second.categories == [b.first: .newsletters] && second.senderCategories == ["ann@example.com": .notifications])
         #expect(try await store.crmRecord(for: "m1@x", account: a.box.account) == "record alpha")
         #expect(try await store.crmRecord(for: "m1@x", account: b.box.account) == "record beta")
     }

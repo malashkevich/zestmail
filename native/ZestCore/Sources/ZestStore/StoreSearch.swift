@@ -119,9 +119,10 @@ extension Store {
             Table("thread").select(Column("message_count")),
             Table("message_mailbox").select(Column("message_id"), Column("mailbox_id")),
             Table("mailbox").select(Column("role")),
+            Table("list_message"),
         ]
         if watchesFiles { regions.append(Table("attachment")) }
-        if limits.conditions.contains(where: \.isLocal) { regions += [Table("list_message"), Table("inbox_vip")] as [any DatabaseRegionConvertible & Sendable] }
+        if limits.conditions.contains(where: \.isLocal) { regions.append(Table("inbox_vip")) }
         return StoreQuery(reader: writer, regions: regions) { [arguments] db in
             let kind = try String.fetchOne(db, sql: "SELECT container_kind FROM account WHERE id = ?", arguments: [account])
             let messages = try Row.fetchAll(db.cachedStatement(sql: sql), arguments: arguments).map { row in
@@ -212,7 +213,7 @@ extension Store {
         case .isUnread: return ("m.is_read = 0", [])
         case .isFlagged: return ("m.is_flagged = 1", [])
         case .local(.invitation): return ("m.has_invitation = 1", [])
-        case .local(.mailingList): return ("EXISTS (SELECT 1 FROM list_message l WHERE l.message_id = m.id)", [])
+        case .local(.mailingList): return (MessageRow.isBulk, [])
         case .local(.vip): return ("m.sender_key IS NOT NULL AND EXISTS (SELECT 1 FROM inbox_vip v WHERE v.account_id = m.account_id AND v.email = m.sender_key)", [])
         case let .date(from, until):
             let parts = [from.map { _ in "m.date >= ?" }, until.map { _ in "m.date < ?" }].compactMap { $0 }

@@ -20,11 +20,16 @@ public struct InboxState: Hashable, Sendable {
     /// Addresses of the people the user has saved, in lowercase, whichever account their contact belongs to. Not those
     /// the server has collected by itself.
     public var savedContacts: Set<String>
+    /// Categories chosen by hand for a conversation. They stand on its newest message at that moment.
+    public var categories: [MessageID: InboxCategory]
+    /// Categories chosen by hand for all mail of a sender. Addresses in lowercase.
+    public var senderCategories: [String: InboxCategory]
 
     public init(mode: Mode = .smart, vips: [String] = [], writtenTo: Set<String> = [], marks: [MessageID: Bool] = [:],
-                aliases: Set<String> = [], savedContacts: Set<String> = []) {
+                aliases: Set<String> = [], savedContacts: Set<String> = [], categories: [MessageID: InboxCategory] = [:],
+                senderCategories: [String: InboxCategory] = [:]) {
         self.mode = mode; self.vips = vips; self.writtenTo = writtenTo; self.marks = marks; self.aliases = aliases
-        self.savedContacts = savedContacts
+        self.savedContacts = savedContacts; self.categories = categories; self.senderCategories = senderCategories
     }
 }
 
@@ -34,7 +39,7 @@ extension Store {
         let regions: [any DatabaseRegionConvertible & Sendable] = [
             Table("account").select(Column("inbox_mode")), Table("inbox_vip"), Table("inbox_mark"), Table("written_to"),
             Table("message").select(Column("remote_id"), Column("rfc_message_id")), Table("message_mailbox"),
-            Table("identity").select(Column("email_key")), Table("contact"),
+            Table("identity").select(Column("email_key")), Table("contact"), Table("inbox_category"), Table("inbox_sender_category"),
         ]
         return query(regions: regions) { db in
             var state = InboxState()
@@ -46,17 +51,27 @@ extension Store {
                                                   arguments: [account])
             state.aliases = try Self.aliases(of: account, in: db)
             state.savedContacts = try Self.savedAddresses(in: db)
-            let marks = try Row.fetchCursor(db, sql: """
-                SELECT m.id, k.is_important FROM inbox_mark k
-                JOIN message m ON m.account_id = k.account_id AND m.rfc_message_id = k.message_key WHERE k.account_id = ?1
-                UNION ALL
-                SELECT m.id, k.is_important FROM inbox_mark k
-                JOIN message m ON m.account_id = k.account_id AND m.remote_id = substr(k.message_key, 8)
-                WHERE k.account_id = ?1 AND k.message_key LIKE 'remote:%' AND COALESCE(m.rfc_message_id, '') = ''
-                """, arguments: [account])
-            while let row = try marks.next() { state.marks[row["id"]] = row["is_important"] }
+            for row in try Self.marked(in: "inbox_mark", of: account, db) { state.marks[row["id"]] = row["is_important"] }
+            for row in try Self.marked(in: "inbox_category", of: account, db) {
+                state.categories[row["id"]] = InboxCategory(rawValue: row["category"])
+            }
+            for row in try Row.fetchAll(db, sql: "SELECT email, category FROM inbox_sender_category WHERE account_id = ?", arguments: [account]) {
+                state.senderCategories[row["email"]] = InboxCategory(rawValue: row["category"])
+            }
             return state
         }
+    }
+
+    /// The decisions of a table with `message_key`, each with the message it is about, if that is here.
+    private static func marked(in table: String, of account: AccountID, _ db: Database) throws -> [Row] {
+        try Row.fetchAll(db, sql: """
+            SELECT m.id, k.* FROM \(table) k
+            JOIN message m ON m.account_id = k.account_id AND m.rfc_message_id = k.message_key WHERE k.account_id = ?1
+            UNION ALL
+            SELECT m.id, k.* FROM \(table) k
+            JOIN message m ON m.account_id = k.account_id AND m.remote_id = substr(k.message_key, 8)
+            WHERE k.account_id = ?1 AND k.message_key LIKE 'remote:%' AND COALESCE(m.rfc_message_id, '') = ''
+            """, arguments: [account])
     }
 
     /// Every address the user writes from, including the mailbox address.
@@ -98,10 +113,7 @@ extension Store {
     /// The message's importance set by hand; nil gives the decision back to the rules.
     public func setImportance(_ isImportant: Bool?, of message: MessageID) async throws {
         try await write { db in
-            guard let row = try Row.fetchOne(db, sql: "SELECT account_id, remote_id, rfc_message_id FROM message WHERE id = ?",
-                                             arguments: [message]) else { throw StoreError.messageNotFound }
-            let account: AccountID = row["account_id"], rfc: String? = row["rfc_message_id"], remote: String? = row["remote_id"]
-            guard let key = rfc.flatMap({ $0.isEmpty ? nil : $0 }) ?? remote.map({ "remote:\($0)" }) else { return }
+            guard let (account, key) = try Self.markKey(of: message, db) else { return }
             guard let isImportant else {
                 return try db.execute(sql: "DELETE FROM inbox_mark WHERE account_id = ? AND message_key = ?",
                                       arguments: [account, key])
@@ -111,6 +123,43 @@ extension Store {
                 ON CONFLICT (account_id, message_key) DO UPDATE SET is_important = excluded.is_important
                 """, arguments: [account, key, isImportant])
         }
+    }
+
+    /// What kind of mail a conversation is, set by hand; nil gives the decision back to the rules.
+    /// - Parameter messages: all messages of the conversation, newest first: the decision replaces the earlier ones.
+    public func setCategory(_ category: InboxCategory?, ofConversation messages: [MessageID]) async throws {
+        try await write { db in
+            let keys = try messages.compactMap { try Self.markKey(of: $0, db) }
+            for (account, key) in keys {
+                try db.execute(sql: "DELETE FROM inbox_category WHERE account_id = ? AND message_key = ?", arguments: [account, key])
+            }
+            guard let category, let (account, key) = keys.first else { return }
+            try db.execute(sql: "INSERT INTO inbox_category (account_id, message_key, category) VALUES (?, ?, ?)",
+                           arguments: [account, key, category.rawValue])
+        }
+    }
+
+    /// What kind of mail comes from a sender, set by hand; nil gives the decision back to the rules.
+    public func setCategory(_ category: InboxCategory?, ofSender email: String, account: AccountID) async throws {
+        let key = Self.addressKey(email)
+        guard !key.isEmpty else { return }
+        try await write { db in
+            guard let category else {
+                return try db.execute(sql: "DELETE FROM inbox_sender_category WHERE account_id = ? AND email = ?", arguments: [account, key])
+            }
+            try db.execute(sql: """
+                INSERT INTO inbox_sender_category (account_id, email, category) VALUES (?, ?, ?)
+                ON CONFLICT (account_id, email) DO UPDATE SET category = excluded.category
+                """, arguments: [account, key, category.rawValue])
+        }
+    }
+
+    /// What a decision about a message is remembered by. nil: it has just moved, and there is nothing to remember it by yet.
+    private static func markKey(of message: MessageID, _ db: Database) throws -> (AccountID, String)? {
+        guard let row = try Row.fetchOne(db, sql: "SELECT account_id, remote_id, rfc_message_id FROM message WHERE id = ?",
+                                         arguments: [message]) else { throw StoreError.messageNotFound }
+        let rfc: String? = row["rfc_message_id"], remote: String? = row["remote_id"]
+        return (rfc.flatMap { $0.isEmpty ? nil : $0 } ?? remote.map { "remote:\($0)" }).map { (row["account_id"], $0) }
     }
 
     static func rememberWrittenTo(_ recipients: [EmailAddress], account: AccountID, in db: Database) throws {

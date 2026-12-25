@@ -19,6 +19,7 @@ enum Schema {
         migrator.registerMigration("v14-screening") { db in try db.execute(sql: v14) }
         migrator.registerMigration("v15-people") { db in try db.execute(sql: v15) }
         migrator.registerMigration("v16-splits") { db in try db.execute(sql: v16) }
+        migrator.registerMigration("v17-categories") { db in try db.execute(sql: v17) }
         return migrator
     }
 
@@ -730,5 +731,25 @@ enum Schema {
         notifies INTEGER NOT NULL DEFAULT 1
     );
     CREATE INDEX inbox_split_account ON inbox_split(account_id, position);
+    """
+
+    private static let v17 = """
+    -- Which part of Inbox a conversation belongs to, when the user has said so: 'people', 'notifications' or 'newsletters'.
+    -- The key is the same as in inbox_mark.
+    CREATE TABLE inbox_category (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        message_key TEXT NOT NULL,
+        category TEXT NOT NULL,
+        UNIQUE (account_id, message_key)
+    );
+    -- The same for all mail of a sender. The address is in lowercase.
+    CREATE TABLE inbox_sender_category (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        email TEXT NOT NULL,
+        category TEXT NOT NULL,
+        UNIQUE (account_id, email)
+    );
     """
 }

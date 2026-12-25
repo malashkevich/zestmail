@@ -53,6 +53,89 @@ private func draft(_ to: [String], cc: [String] = []) -> DraftContent {
         await #expect(throws: StoreError.messageNotFound) { try await box.store.setImportance(true, of: MessageID(rawValue: 999)) }
     }
 
+    /// Like importance, and the last decision about a conversation replaces the earlier ones.
+    @Test(arguments: [ContainerKind.labels, .folders])
+    func categoriesSurviveRebuild(_ kind: ContainerKind) async throws {
+        let box = try await makeBox(kind), store = box.store
+        func categories() async throws -> [MessageID: InboxCategory] { try await store.inboxState(of: box.account).fetch().categories }
+        var plain = header("plain"); plain.rfcMessageID = nil
+        try await box.page([header("a", date: 1), header("b", date: 2), plain])
+        func id(_ remote: String) async throws -> MessageID { try #require(try await store.localIDs([.init(remote)], account: box.account).first) }
+        let (a, b, c) = try await (id("a"), id("b"), id("plain"))
+        try await store.setCategory(.newsletters, ofConversation: [a])
+        try await store.setCategory(.people, ofConversation: [c])
+        #expect(try await categories() == [a: .newsletters, c: .people])
+        try await store.setCategory(.notifications, ofConversation: [b, a])
+        #expect(try await categories() == [b: .notifications, c: .people])
+        #expect(try await store.inboxState(of: box.account).fetch().marks.isEmpty, "importance is something else")
+        try await store.write { db in try db.execute(sql: "DELETE FROM message") }
+        #expect(try await categories().isEmpty)
+        try await box.page([header("moved", rfc: "b@x")])
+        let again = try await id("moved")
+        #expect(try await categories() == [again: .notifications])
+        try await store.setCategory(nil, ofConversation: [again])
+        #expect(try await categories().isEmpty)
+        await #expect(throws: StoreError.messageNotFound) { try await store.setCategory(.people, ofConversation: [MessageID(rawValue: 999)]) }
+    }
+
+    @Test func categoriesOfSenders() async throws {
+        let box = try await makeBox()
+        func senders() async throws -> [String: InboxCategory] { try await box.store.inboxState(of: box.account).fetch().senderCategories }
+        async let seen = firstValue(box.store.inboxState(of: box.account)) { !$0.senderCategories.isEmpty }
+        try await box.store.setCategory(.newsletters, ofSender: " Shop@Example.com", account: box.account)
+        try await box.store.setCategory(.people, ofSender: "  ", account: box.account)
+        #expect(try await seen.senderCategories == ["shop@example.com": .newsletters])
+        try await box.store.setCategory(.notifications, ofSender: "shop@example.com", account: box.account)
+        #expect(try await senders() == ["shop@example.com": .notifications])
+        try await box.store.setCategory(nil, ofSender: "SHOP@example.com", account: box.account)
+        #expect(try await senders().isEmpty)
+        let other = try await box.store.openAccount(kind: "test", email: "other@example.com")
+        try await box.store.setCategory(.people, ofSender: "shop@example.com", account: other)
+        #expect(try await senders().isEmpty)
+    }
+
+    /// A row of the list knows of a newsletter exactly when the search does, also when it is found out later.
+    @Test func rowsKnowNewsletters() async throws {
+        let box = try await makeBox()
+        var letter = header("letter"), plain = header("plain")
+        letter.list = ListHeaders(listID: "a.example", isBulk: true)
+        plain.list = ListHeaders()
+        try await box.page([letter, plain, header("later")])
+        func bulk() async throws -> Set<MessageID> { Set(try await box.list().filter(\.isBulk).map(\.id)) }
+        func found() async throws -> Set<MessageID> {
+            let limits = SearchLimits(conditions: [SearchCondition(.local(.mailingList))])
+            return Set(try await box.store.searchCandidates(expression: nil, in: box.account, limits: limits).fetch().messages.map(\.row).filter(\.isBulk).map(\.id))
+        }
+        let first = try await bulk()
+        #expect(first == Set(try await box.store.localIDs([.init("letter")], account: box.account)))
+        #expect(try await found() == first)
+        let later = try #require(try await box.store.localIDs([.init("later")], account: box.account).first)
+        async let changed = firstValue(box.store.messages(in: box["inbox"], limit: 10)) { $0.contains { $0.id == later && $0.isBulk } }
+        try await box.store.saveListHeaders([later: ListHeaders(offersUnsubscribe: true, isBulk: true)], account: box.account)
+        #expect(try await changed.count == 3)
+        let known = try await bulk()
+        #expect(known.count == 2)
+        #expect(try await found() == known)
+    }
+
+    /// What the user decided in the previous version stays.
+    @Test func categoriesLeaveOldDecisionsAlone() throws {
+        let queue = try DatabaseQueue()
+        try Schema.migrator.migrate(queue, upTo: "v16-splits")
+        try queue.write { db in
+            try db.execute(sql: """
+                INSERT INTO account (id, kind, email, created_at, inbox_mode) VALUES (1, 'test', 'me@example.com', 0, 'newest');
+                INSERT INTO inbox_vip (account_id, email) VALUES (1, 'ann@example.com');
+                INSERT INTO inbox_mark (account_id, message_key, is_important) VALUES (1, 'a@x', 1), (1, 'remote:7', 0);
+                """)
+        }
+        try Schema.migrator.migrate(queue)
+        #expect(try queue.read { try String.fetchOne($0, sql: "SELECT inbox_mode FROM account") } == "newest")
+        #expect(try queue.read { try String.fetchAll($0, sql: "SELECT email FROM inbox_vip") } == ["ann@example.com"])
+        #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM inbox_mark") } == 2)
+        #expect(try queue.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM inbox_category") } == 0)
+    }
+
     @Test func remembersWhomWeWroteTo() async throws {
         let box = try await makeBox()
         let me = EmailAddress(email: "ME@example.com")

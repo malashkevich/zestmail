@@ -247,6 +247,7 @@ extension Store {
             Table("body").filter(key: id.rawValue),
             Table("message_mailbox").filter(Column("message_id") == id.rawValue).select(Column("mailbox_id")),
             Table("thread").select(Column("message_count")),
+            Table("list_message").filter(key: id.rawValue),
         ]
         return query(regions: regions) { db in try MessageDetail.fetch(db, id: id, files: files) }
     }
@@ -386,9 +387,13 @@ extension MailboxItem {
 }
 
 extension MessageRow {
+    /// Of the message `m`. The search for newsletters uses it too: the list and the search must agree.
+    static let isBulk = "EXISTS (SELECT 1 FROM list_message l WHERE l.message_id = m.id)"
+
     static let columns = """
         m.id, m.from_json, m.to_json, m.subject, m.preview, m.date, m.is_read, m.is_flagged, m.is_answered,
-        m.is_draft, m.has_attachments, COALESCE(m.has_invitation, 0) AS has_invitation, m.thread_id, COALESCE(t.message_count, 1) AS thread_count
+        m.is_draft, m.has_attachments, COALESCE(m.has_invitation, 0) AS has_invitation, m.thread_id, COALESCE(t.message_count, 1) AS thread_count,
+        \(isBulk) AS is_bulk
         """
 
     init(row: Row) throws {
@@ -398,7 +403,7 @@ extension MessageRow {
                   subject: row["subject"], preview: row["preview"], date: Date(databaseMillis: row["date"]),
                   isRead: row["is_read"], isFlagged: row["is_flagged"], isAnswered: row["is_answered"],
                   isDraft: row["is_draft"], hasAttachments: row["has_attachments"], hasInvitation: row["has_invitation"],
-                  threadID: row["thread_id"], threadMessageCount: row["thread_count"])
+                  isBulk: row["is_bulk"], threadID: row["thread_id"], threadMessageCount: row["thread_count"])
     }
 }
 
