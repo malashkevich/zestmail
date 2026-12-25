@@ -190,7 +190,6 @@ struct MailboxPickerView: View {
                     Button("Apply") { picker.apply() }
                         .buttonStyle(SubtleButtonStyle())
                         .disabled(!picker.hasChanges)
-                        .opacity(picker.hasChanges ? 1 : 0.5)
                 }
                 .padding(Theme.Space.s)
             }
