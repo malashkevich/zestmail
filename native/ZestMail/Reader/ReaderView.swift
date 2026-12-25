@@ -174,6 +174,7 @@ private struct ReaderToolbar: View {
         let row = header.map { session.listedRow($0.row) }, marks = session.marks
         let isFlagged = session.hasSelection ? !marks.hasUnflagged : row?.isFlagged == true
         let isUnread = session.hasSelection ? marks.hasUnread : row?.isRead == false
+        let subject = session.hasSelection ? nil : header?.id
         return HStack(spacing: Theme.Space.xxs) {
             ToolButton(systemImage: "xmark", help: ActionHint.text("Close", key: "Esc"),
                        isEnabled: hasMessage) { session.closeMessage() }
@@ -206,13 +207,13 @@ private struct ReaderToolbar: View {
             ToolSplit()
             ToolButton(systemImage: isFlagged ? "flag.fill" : "flag",
                        help: ActionHint.text(isFlagged ? "Unflag" : "Flag", key: "S"),
-                       isEnabled: hasMessage, isActive: isFlagged, activeTint: Theme.Palette.flag) {
+                       isEnabled: hasMessage, isActive: isFlagged, activeTint: Theme.Palette.flag, subject: subject) {
                 act { session.toggleFlaggedSelected() }
             }
             .keyboardShortcut("s", modifiers: [])
             ToolButton(systemImage: isUnread ? "envelope.open" : "envelope.badge",
                        help: ActionHint.text(isUnread ? "Mark as Read" : "Mark as Unread", key: "U"),
-                       isEnabled: hasMessage) {
+                       isEnabled: hasMessage, subject: subject) {
                 act { session.toggleReadSelected() }
             }
             .keyboardShortcut("u", modifiers: [])
@@ -274,39 +275,30 @@ private struct ToolButton: View {
     var isActive = false
     var tint: Color = Theme.Palette.textSecondary
     var activeTint: Color = Theme.Palette.accent
-    var size: CGFloat = ReaderMetrics.tool
+    /// The message whose state the icon shows. While it is the same one, a new icon is an answer to an action and takes its place
+    /// with a small movement; another message brings its own icon at once.
+    var subject: MessageID?
     let action: () -> Void
-
-    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            ToolIcon(systemImage: systemImage, foreground: foreground, background: background, size: size)
+            ToolIcon(systemImage: systemImage)
+                .contentTransition(.symbolEffect(.replace, options: .speed(1.8)))
+                .motion(Motion.confirm, value: systemImage)
+                .id(subject)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlatButtonStyle(radius: ReaderMetrics.toolRadius, text: isActive ? activeTint : tint,
+                                     litText: isActive ? activeTint : Theme.Palette.textPrimary))
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.4)
-        .onHover { isHovered = $0 }
         .help(help)
         .accessibilityLabel(help)
-    }
-
-    private var foreground: Color {
-        if isActive { return activeTint }
-        return isHovered && isEnabled ? Theme.Palette.textPrimary : tint
-    }
-
-    private var background: Color {
-        isHovered && isEnabled ? Theme.Palette.hover : .clear
     }
 }
 
 /// The face of a flat toolbar button, shared with the "…" menu.
 private struct ToolIcon: View {
     let systemImage: String
-    let foreground: Color
-    let background: Color
-    var size: CGFloat = ReaderMetrics.tool
 
     var body: some View {
         Group {
@@ -317,10 +309,7 @@ private struct ToolIcon: View {
                 Image(systemName: systemImage).font(Theme.Font.icon)
             }
         }
-            .foregroundStyle(foreground)
-            .frame(width: size, height: size)
-            .background(RoundedRectangle(cornerRadius: ReaderMetrics.toolRadius).fill(background))
-            .contentShape(Rectangle())
+        .frame(width: ReaderMetrics.tool, height: ReaderMetrics.tool)
     }
 }
 
@@ -357,9 +346,10 @@ private struct MoreMenu: View {
             Divider()
             DocumentMenuItems(session: session)
         } label: {
-            ToolIcon(systemImage: "ellipsis",
-                     foreground: isHovered && isEnabled ? Theme.Palette.textPrimary : Theme.Palette.textSecondary,
-                     background: isHovered && isEnabled ? Theme.Palette.hover : .clear)
+            ToolIcon(systemImage: "ellipsis")
+                .foregroundStyle(isHovered && isEnabled ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
+                .background(RoundedRectangle(cornerRadius: ReaderMetrics.toolRadius).fill(isHovered && isEnabled ? Theme.Palette.hover : .clear))
+                .contentShape(Rectangle())
         }
         .menuStyle(.button)
         .buttonStyle(.plain)
@@ -367,7 +357,7 @@ private struct MoreMenu: View {
         .fixedSize()
         .disabled(!isEnabled)
         .opacity(isEnabled ? 1 : 0.4)
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .help("More")
         .accessibilityLabel("More")
     }
@@ -402,7 +392,7 @@ private struct MessageScroll<Card: View>: View {
                                 .padding(.horizontal, Theme.Space.m)
                         }
                         if conversation.hiddenCount > 0 {
-                            EarlierButton(count: conversation.hiddenCount) { conversation.showEarlier() }
+                            EarlierButton(count: conversation.hiddenCount) { withMotion(Motion.layout) { conversation.showEarlier() } }
                         }
                         ConversationCards(session: session, messages: conversation.visibleEarlier)
                         // Above the card, for some air between it and the edge.
@@ -422,7 +412,7 @@ private struct MessageScroll<Card: View>: View {
                     }
                 }
                 .scrollContentBackground(.hidden)
-                .opacity(conversation.isSettled ? 1 : 0)
+                .fadesIn(when: conversation.isSettled)
                 .onScrollPhaseChange { _, phase in
                     if phase == .interacting || phase == .tracking { conversation.unpin() }
                 }
@@ -455,12 +445,10 @@ private struct EarlierButton: View {
         Button(action: action) {
             Label("Show \(count) earlier \(count == 1 ? "message" : "messages")", systemImage: "chevron.up")
                 .font(Theme.Font.smallMedium)
-                .foregroundStyle(Theme.Palette.textSecondary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 28)
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(FlatButtonStyle(radius: Theme.Radius.medium, text: Theme.Palette.textSecondary))
     }
 }
 
@@ -524,11 +512,14 @@ struct MessageBody: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let invitation = reader.invitation.invitation, let session, let state = reader.invitation.state(isOwn: { session.isOwn($0) }) {
+                // Every message has a card of its own: only what is done on it moves.
                 InvitationCard(model: reader.invitation, invitation: invitation, state: state, hasKeys: reader === session.reader)
+                    .id(header.id)
                     .padding(.top, Theme.Space.m)
             }
             if showsUnsubscribe, let session {
                 UnsubscribeBar(model: reader.unsubscribe, archive: isIn(.inbox) ? { session.archive([header.id]) } : nil)
+                    .id(header.id)
                     .padding(.top, Theme.Space.s)
             }
             if hasBlockedImages {
@@ -542,7 +533,7 @@ struct MessageBody: View {
                 // The button stays where it was pressed: the history opens under it.
                 QuoteButton(isShown: reader.showsQuote) {
                     session?.conversation.unpin()
-                    reader.showsQuote.toggle()
+                    withMotion(Motion.layout) { reader.showsQuote.toggle() }
                 }
                 .padding(.bottom, Theme.Space.s)
                 if reader.showsQuote {
@@ -577,29 +568,39 @@ private struct MessagePage: View {
 
     private var isReady: Bool { rendered != nil && displayedHTML == rendered?.html }
     private var isOnPaper: Bool { rendered?.isOnPaper == true }
+    /// Until the new message is drawn, keep the previous height, or the one it had last time: the sheet does not jump.
+    private var shownHeight: CGFloat { max(height ?? rendered.flatMap { PageHeights.shared[id, $0.html] } ?? 100, 40) }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
             MessageWebView(html: rendered?.html, allowRemoteImages: allowRemoteImages, openMailLink: { session?.compose($0) }) { new, html in
-                if height.map({ abs(new - $0) >= 1 }) ?? true { height = new }
+                // A page the user has just unfolded grows to its height. Anything later (a wider window, pictures) is not an answer to a click.
+                let isUnfolding = displayedHTML == nil && session?.conversation.isPinned == false
+                if height.map({ abs(new - $0) >= 1 }) ?? true {
+                    if isUnfolding { withMotion(Motion.layout) { height = new } } else { height = new }
+                }
                 if displayedHTML != html { displayedHTML = html }
                 PageHeights.shared[id, html] = new
                 if html == rendered?.html { onDrawn() }
             }
-            .opacity(isReady ? 1 : 0)
+            .frame(height: shownHeight)
+            // The page has its whole height from the start and is uncovered: it is not laid out again for every frame.
+            .transaction { $0.animation = nil }
+            .fadesIn(when: isReady)
             if !isReady && isWaiting {
                 Text(placeholder)
                     .font(Theme.Font.body)
                     .foregroundStyle(Theme.Palette.textTertiary)
                     .padding(.horizontal, ReaderMetrics.webInset)
                     .padding(.vertical, Theme.Space.l)
+                    .transition(.asymmetric(insertion: .opacity, removal: .identity))
             }
         }
-        // Until the new message is drawn, keep the previous height, or the one it had last time: the sheet does not jump.
-        .frame(height: max(height ?? rendered.flatMap { PageHeights.shared[id, $0.html] } ?? 100, 40), alignment: .top)
+        .frame(height: shownHeight, alignment: .top)
         // The renderer pads the text itself: shift the web view so that the text starts at the edge of the card's
         // content. White paper in the dark theme is a sheet of its own inside the card.
         .clipShape(RoundedRectangle(cornerRadius: isOnPaper ? Theme.Radius.small : 0))
+        .geometryGroup()
         .padding(.horizontal, isOnPaper ? -Theme.Space.xs : -ReaderMetrics.webInset)
         .padding(.vertical, isOnPaper ? Theme.Space.s : 0)
         // A message from the database is drawn before the placeholder would appear.
@@ -607,7 +608,7 @@ private struct MessagePage: View {
             isWaiting = false
             guard !isReady else { return }
             try? await Task.sleep(for: .milliseconds(350))
-            if !Task.isCancelled { isWaiting = true }
+            if !Task.isCancelled { withMotion(Motion.standard) { isWaiting = true } }
         }
     }
 
@@ -637,21 +638,18 @@ private final class PageHeights {
 private struct QuoteButton: View {
     let isShown: Bool
     let action: () -> Void
-    @State private var isHovered = false
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
-                Text(isShown ? "Hide history" : "Show history")
-                Image(systemName: isShown ? "chevron.up" : "chevron.down").font(.system(size: 8, weight: .bold))
+                // One word at a time: the two over each other cannot be read.
+                Text(isShown ? "Hide history" : "Show history").contentTransition(.identity)
+                Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).rotationEffect(.degrees(isShown ? 180 : 0))
             }
             .font(Theme.Font.smallMedium)
-            .foregroundStyle(isHovered ? Theme.Palette.textPrimary : Theme.Palette.textTertiary)
             .frame(height: 22)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(TextButtonStyle())
         .help(isShown ? "Hide the quoted messages" : "Show the messages quoted below this one")
     }
 }
@@ -740,8 +738,9 @@ struct MessageHeaderView: View {
     /// Only for a card that can be folded back into one line.
     var onCollapse: (() -> Void)?
     @State private var isExpanded = false
-    /// Beside the HubSpot panel there's room only for the name and a short date. The rest is in the details.
-    @State private var isNarrow = false
+    /// Beside the HubSpot panel there's room only for the name and a short date. The rest is in the details. A new header starts with
+    /// little, until its width is known: one that did not fit would push the whole column aside for a moment.
+    @State private var isNarrow = true
     @Environment(\.mailSession) private var session
 
     private var sender: EmailAddress? { header.row.from.first }
@@ -764,16 +763,24 @@ struct MessageHeaderView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
-                    if header.row.isFlagged {
-                        Image(systemName: "flag.fill")
-                            .font(Theme.Font.smallIcon)
-                            .foregroundStyle(Theme.Palette.flag)
-                            .accessibilityLabel("Flagged")
+                    // The flag of this message comes and goes with a small movement. The next message has a mark of its own.
+                    ZStack {
+                        if header.row.isFlagged {
+                            Image(systemName: "flag.fill")
+                                .font(Theme.Font.smallIcon)
+                                .foregroundStyle(Theme.Palette.flag)
+                                .accessibilityLabel("Flagged")
+                                .transition(.mark)
+                        }
                     }
+                    .motion(Motion.confirm, value: header.row.isFlagged)
+                    .id(header.id)
+                    // Without the flag there is no space for it either.
+                    .padding(.leading, header.row.isFlagged ? 0 : -Theme.Space.s)
                 }
                 if !header.row.to.isEmpty || !header.cc.isEmpty {
                     Button {
-                        withAnimation(.easeOut(duration: 0.15)) { isExpanded.toggle() }
+                        withMotion(Motion.standard) { isExpanded.toggle() }
                     } label: {
                         HStack(spacing: 3) {
                             Text(recipientsSummary)
@@ -783,10 +790,8 @@ struct MessageHeaderView: View {
                                 .font(.system(size: 8, weight: .bold))
                                 .rotationEffect(.degrees(isExpanded ? 180 : 0))
                         }
-                        .foregroundStyle(Theme.Palette.textTertiary)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(TextButtonStyle(litText: Theme.Palette.textSecondary))
                     .help(isExpanded ? "Hide details" : "Show all recipients")
                 }
                 if isExpanded {
@@ -796,7 +801,7 @@ struct MessageHeaderView: View {
                         if !header.cc.isEmpty { AddressLine(label: "Cc", addresses: header.cc) }
                     }
                     .padding(.top, Theme.Space.xs)
-                    .transition(.opacity)
+                    .transition(.reveal)
                 }
             }
             .textSelection(.enabled)
@@ -1055,7 +1060,7 @@ private struct DockMainButton: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .help(help)
         .accessibilityLabel(label)
     }
@@ -1070,8 +1075,6 @@ private struct DockButton: View {
     let label: String
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
@@ -1084,14 +1087,10 @@ private struct DockButton: View {
                         .fixedSize()
                 }
             }
-            .foregroundStyle(isHovered ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
             .padding(.horizontal, 10)
             .frame(height: 34)
-            .background(RoundedRectangle(cornerRadius: 9).fill(isHovered ? Theme.Palette.hover : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle(radius: 9, text: Theme.Palette.textSecondary, litText: Theme.Palette.textPrimary))
         .help(help)
         .accessibilityLabel(label)
     }

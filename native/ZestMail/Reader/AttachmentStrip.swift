@@ -146,7 +146,7 @@ private struct AttachmentChip: View {
         .overlay(RoundedRectangle(cornerRadius: 10)
             .strokeBorder(isHovered ? Theme.Palette.hairlineStrong : Theme.Palette.hairline, lineWidth: 1))
         .shadow(color: isHovered ? Theme.Palette.shadow : .clear, radius: 4, y: 2)
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .contextMenu {
             Button("Quick Look", action: preview)
             Button("Open", action: open)
