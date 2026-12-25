@@ -26,6 +26,8 @@ final class PaletteModel {
     }
 
     private(set) var isOpen = false
+    /// Which opening this is. A palette opened again while the last one fades is a new one, with the keyboard in its field.
+    private(set) var opening = 0
     var query = "" {
         didSet {
             guard query != oldValue else { return }
@@ -64,6 +66,7 @@ final class PaletteModel {
         guard let model, model.session != nil, !model.isAddingAccount else { return }
         model.showMainWindow()
         isOpen = true
+        opening += 1
         query = ""
         update()
     }
@@ -71,9 +74,8 @@ final class PaletteModel {
     /// The keys go back to where they were most useful: the list.
     func close() {
         guard isOpen else { return }
+        // What it shows stays for its fade. Opening it starts anew.
         isOpen = false
-        query = ""
-        sections = []
         if model?.section == .mail { model?.session?.focus(.list) }
     }
 
@@ -102,7 +104,7 @@ final class PaletteModel {
     }
 
     func choose(_ item: Item) {
-        guard item.isEnabled, let model else { return }
+        guard isOpen, item.isEnabled, let model else { return }
         if item.isRemembered { settings.set(Array(([item.id] + recents.filter { $0 != item.id }).prefix(Self.recentsLimit)), forKey: Self.recentsKey) }
         // Closed first: the command may open something in its place or want the keyboard.
         close()

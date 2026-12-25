@@ -106,11 +106,12 @@ private struct ScreenedSenderRow: View {
         }
         .padding(Theme.Space.m)
         .background(RoundedRectangle(cornerRadius: MessageRowView.cornerRadius)
-            .fill(isSelected ? Theme.Palette.accentSoft : isHovered ? Theme.Palette.hover : .clear))
+            .fill(isSelected ? Theme.Palette.accentSoft : isHovered ? Theme.Palette.hover : .clear)
+            .pointerMotion(Motion.quick, value: isSelected))
         .padding(.horizontal, MessageRowView.inset)
         .contentShape(Rectangle())
         .onTapGesture { session.openConversation(sender.latest.id) }
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(sender.sender.displayName), \(sender.id)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
@@ -159,8 +160,6 @@ private struct ScreenedSenderRow: View {
 struct ScreenerSidebarRow: View {
     let session: MailSession
 
-    @State private var isHovered = false
-
     var body: some View {
         let count = session.screening.waiting.count, isSelected = session.isShowingScreener
         Button { session.openScreener() } label: {
@@ -181,17 +180,15 @@ struct ScreenerSidebarRow: View {
                     Text("\(count)")
                         .font(Theme.Font.count)
                         .foregroundStyle(Theme.Palette.sidebarSecondary)
+                        .contentTransition(.numericText(value: Double(count)))
+                        .motion(Motion.standard, value: count)
                         .accessibilityLabel(count == 1 ? "1 sender waiting" : "\(count) senders waiting")
                 }
             }
             .padding(.trailing, Theme.Space.s)
             .frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 7)
-                .fill(isSelected ? Theme.Palette.sidebarSelected : isHovered ? Theme.Palette.sidebarHover : .clear))
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
+        .buttonStyle(FlatButtonStyle.sidebar(isChosen: isSelected))
         .help("People who have written to you for the first time")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
     }

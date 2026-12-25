@@ -69,17 +69,19 @@ private struct SubscriptionsTable: View {
         .onAppear { lists.start() }
         .onDisappear { lists.stop() }
         .overlay(alignment: .top) {
-            if let notice = session.notice { NoticeBanner(text: notice).padding(.top, Theme.Layout.headerHeight + Theme.Space.s) }
+            NoticeOverlay(text: session.notice).padding(.top, Theme.Layout.headerHeight + Theme.Space.s)
         }
         .overlay(alignment: .bottom) {
-            if let toast = session.actionToast {
-                ActionToast(state: toast) { session.undoLastAction() }
-                    .id(toast.id)
-                    .padding(.bottom, 40)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            ZStack {
+                if let toast = session.actionToast {
+                    ActionToast(state: toast) { session.undoLastAction() }
+                        .id(toast.id)
+                        .transition(.banner(from: .bottom))
+                }
             }
+            .padding(.bottom, 40)
+            .motion(Motion.standard, value: session.actionToast)
         }
-        .animation(.easeOut(duration: 0.18), value: session.actionToast)
         .background {
             // The main window has ⌘Z of its own. In the field it belongs to the text.
             Button("Undo") { session.undoLastAction() }
@@ -164,11 +166,9 @@ private struct SubscriptionsTable: View {
                 Text(title)
             }
             .font(Theme.Font.sectionTitle)
-            .foregroundStyle(lists.sort == sort ? Theme.Palette.textPrimary : Theme.Palette.textTertiary)
             .frame(width: width, alignment: .trailing)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TextButtonStyle(text: lists.sort == sort ? Theme.Palette.textPrimary : Theme.Palette.textTertiary))
         .help(help)
         .accessibilityLabel("Sort by \(title)")
         .accessibilityAddTraits(lists.sort == sort ? .isSelected : [])
@@ -230,6 +230,7 @@ private struct MarkButton: View {
             Image(systemName: isMarked ? "checkmark.square.fill" : isPartial ? "minus.square.fill" : "square")
                 .font(.system(size: 14))
                 .foregroundStyle(isMarked || isPartial ? Theme.Palette.accent : Theme.Palette.textTertiary)
+                .motion(Motion.quick, value: isMarked || isPartial)
                 .frame(width: Column.mark, height: 24)
                 .contentShape(Rectangle())
         }
@@ -280,9 +281,13 @@ private struct SubscriptionRow: View {
         }
         .padding(.horizontal, Theme.Space.l)
         .padding(.vertical, Theme.Space.s + Theme.Space.xxs)
-        .background(isMarked ? Theme.Palette.accentSoft.opacity(0.5) : isHovered ? Theme.Palette.hover : .clear)
+        .background {
+            Rectangle()
+                .fill(isMarked ? Theme.Palette.accentSoft.opacity(0.5) : isHovered ? Theme.Palette.hover : .clear)
+                .motion(Motion.quick, value: isMarked)
+        }
         .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
+        .trackingHover($isHovered)
         .contextMenu { menu }
     }
 
@@ -324,11 +329,9 @@ private struct SubscriptionRow: View {
             Menu { menu } label: {
                 Image(systemName: "ellipsis")
                     .font(Theme.Font.icon)
-                    .foregroundStyle(Theme.Palette.textSecondary)
                     .frame(width: 24, height: 24)
-                    .contentShape(Rectangle())
             }
-            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+            .menuStyle(.button).buttonStyle(FlatButtonStyle(text: Theme.Palette.textSecondary)).menuIndicator(.hidden).fixedSize()
             .help("More")
             .accessibilityLabel("More")
         }

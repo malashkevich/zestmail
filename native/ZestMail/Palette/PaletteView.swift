@@ -1,5 +1,19 @@
 import SwiftUI
 
+/// The place of the palette in the window. It is there with the key that opened it, the panel only settles; it takes keys and clicks
+/// from the first frame, and none on its way out.
+struct PaletteOverlay: View {
+    let palette: PaletteModel
+
+    var body: some View {
+        ZStack {
+            if palette.isOpen { PaletteView(palette: palette).id(palette.opening).transition(.opacity) }
+        }
+        .motion(Motion.quick, value: palette.isOpen)
+        .allowsHitTesting(palette.isOpen)
+    }
+}
+
 /// ⌘K: a panel over the main window. Its field takes the keys while it is open.
 struct PaletteView: View {
     @Bindable var palette: PaletteModel
@@ -101,7 +115,8 @@ struct PaletteView: View {
             }
             .padding(.horizontal, 10)
             .frame(height: Self.rowHeight)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(isHighlighted ? Theme.Palette.accentSoft : .clear))
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(isHighlighted ? Theme.Palette.accentSoft : .clear)
+                .pointerMotion(Motion.quick, value: isHighlighted))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

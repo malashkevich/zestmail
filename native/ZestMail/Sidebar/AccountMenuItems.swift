@@ -121,8 +121,6 @@ private struct AccountPopoverRow: View {
     let entry: AccountPopover.Entry
     let action: () -> Void
 
-    @State private var isHovered = false
-
     var body: some View {
         Button(action: action) {
             Text(entry.title)
@@ -131,12 +129,9 @@ private struct AccountPopoverRow: View {
                 .lineLimit(1)
                 .padding(.horizontal, Theme.Space.s)
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: Theme.Radius.small)
-                    .fill(isHovered && !entry.isDisabled ? Theme.Palette.hover : .clear))
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        // The colour of the title says that it is disabled.
+        .buttonStyle(FlatButtonStyle(disabledOpacity: 1))
         .disabled(entry.isDisabled)
-        .onHover { isHovered = $0 }
     }
 }
