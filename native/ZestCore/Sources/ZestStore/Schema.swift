@@ -17,6 +17,7 @@ enum Schema {
         migrator.registerMigration("v12-unsubscribe") { db in try db.execute(sql: v12) }
         migrator.registerMigration("v13-scheduler") { db in try db.execute(sql: v13) }
         migrator.registerMigration("v14-screening") { db in try db.execute(sql: v14) }
+        migrator.registerMigration("v15-people") { db in try db.execute(sql: v15) }
         return migrator
     }
 
@@ -639,5 +640,76 @@ enum Schema {
         at INTEGER NOT NULL,
         UNIQUE (account_id, message_key)
     );
+    """
+
+    // Mailing lists by the headers (StoreLists) and people (StorePerson).
+    private static let v15 = """
+    -- Whether the header has been looked through for signs of a mailing list. 0: the message came before this column existed,
+    -- or the backend cannot tell; the engine goes through such messages in the background.
+    ALTER TABLE message ADD COLUMN list_examined INTEGER NOT NULL DEFAULT 0;
+    CREATE INDEX message_list_unexamined ON message(account_id, date) WHERE list_examined = 0;
+    -- Messages sent to many people at once.
+    CREATE TABLE list_message (
+        message_id INTEGER PRIMARY KEY REFERENCES message(id) ON DELETE CASCADE,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        -- As in unsubscribe_offer.
+        list_key TEXT NOT NULL,
+        -- There is a link to unsubscribe with.
+        offers INTEGER NOT NULL
+    );
+    CREATE INDEX list_message_list ON list_message(account_id, list_key);
+    INSERT INTO list_message (message_id, account_id, list_key, offers)
+        SELECT u.message_id, m.account_id, u.list_key, 1 FROM unsubscribe_offer u JOIN message m ON m.id = u.message_id;
+    -- The last attempt to leave a list, if it failed.
+    CREATE TABLE unsubscribe_failure (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id INTEGER NOT NULL REFERENCES account(id) ON DELETE CASCADE,
+        list_key TEXT NOT NULL,
+        message TEXT NOT NULL,
+        at INTEGER NOT NULL,
+        UNIQUE (account_id, list_key)
+    );
+
+    -- Every address in From, To and Cc, lowercase.
+    CREATE TABLE message_person (
+        id INTEGER PRIMARY KEY,
+        message_id INTEGER NOT NULL REFERENCES message(id) ON DELETE CASCADE,
+        email TEXT NOT NULL
+    );
+    CREATE INDEX message_person_email ON message_person(email, message_id);
+    CREATE INDEX message_person_message ON message_person(message_id);
+    INSERT INTO message_person (message_id, email)
+        SELECT id, email FROM (
+            SELECT m.id, lower(trim(json_extract(a.value, '$.email'))) AS email FROM message m, json_each(m.from_json) a
+            UNION SELECT m.id, lower(trim(json_extract(a.value, '$.email'))) FROM message m, json_each(m.to_json) a
+            UNION SELECT m.id, lower(trim(json_extract(a.value, '$.email'))) FROM message m, json_each(m.cc_json) a)
+        WHERE email <> '';
+    CREATE TRIGGER message_person_insert AFTER INSERT ON message BEGIN
+        INSERT INTO message_person (message_id, email)
+            SELECT DISTINCT new.id, lower(trim(json_extract(value, '$.email'))) FROM (
+                SELECT value FROM json_each(new.from_json) UNION ALL SELECT value FROM json_each(new.to_json)
+                UNION ALL SELECT value FROM json_each(new.cc_json))
+            WHERE trim(json_extract(value, '$.email')) <> '';
+    END;
+    CREATE TRIGGER message_person_update AFTER UPDATE OF from_json, to_json, cc_json ON message
+    WHEN new.from_json <> old.from_json OR new.to_json <> old.to_json OR new.cc_json <> old.cc_json BEGIN
+        DELETE FROM message_person WHERE message_id = new.id;
+        INSERT INTO message_person (message_id, email)
+            SELECT DISTINCT new.id, lower(trim(json_extract(value, '$.email'))) FROM (
+                SELECT value FROM json_each(new.from_json) UNION ALL SELECT value FROM json_each(new.to_json)
+                UNION ALL SELECT value FROM json_each(new.cc_json))
+            WHERE trim(json_extract(value, '$.email')) <> '';
+    END;
+
+    -- Notes about people who are not contacts. Of the user, not of an account: they go with the last one.
+    CREATE TABLE person_note (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        email TEXT NOT NULL UNIQUE,
+        note TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE TRIGGER person_note_last_account AFTER DELETE ON account WHEN NOT EXISTS (SELECT 1 FROM account) BEGIN
+        DELETE FROM person_note;
+    END;
     """
 }

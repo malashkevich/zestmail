@@ -134,19 +134,21 @@ public struct RemoteHeader: Hashable, Sendable, Identifiable {
     public var isAnswered: Bool
     public var isDraft: Bool
     public var hasAttachments: Bool
+    /// nil: the backend did not ask. See `MailBackend.fetchListHeaders`.
+    public var list: ListHeaders?
 
     public init(id: RemoteMessageID, threadID: RemoteThreadID? = nil, mailboxes: [RemoteMailboxID] = [],
                 rfcMessageID: String? = nil, inReplyTo: String? = nil, references: [String] = [],
                 from: [EmailAddress] = [], to: [EmailAddress] = [], cc: [EmailAddress] = [],
                 subject: String = "", preview: String = "", date: Date, size: Int? = nil,
                 isRead: Bool = true, isFlagged: Bool = false, isAnswered: Bool = false,
-                isDraft: Bool = false, hasAttachments: Bool = false) {
+                isDraft: Bool = false, hasAttachments: Bool = false, list: ListHeaders? = nil) {
         self.id = id; self.threadID = threadID; self.mailboxes = mailboxes
         self.rfcMessageID = rfcMessageID; self.inReplyTo = inReplyTo; self.references = references
         self.from = from; self.to = to; self.cc = cc
         self.subject = subject; self.preview = preview; self.date = date; self.size = size
         self.isRead = isRead; self.isFlagged = isFlagged; self.isAnswered = isAnswered
-        self.isDraft = isDraft; self.hasAttachments = hasAttachments
+        self.isDraft = isDraft; self.hasAttachments = hasAttachments; self.list = list
     }
 }
 

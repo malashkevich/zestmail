@@ -75,6 +75,11 @@ public protocol MailBackend: Sendable {
     /// Message headers by id, in the same order. Messages that no longer exist are skipped.
     func fetchHeaders(_ ids: [RemoteMessageID]) async throws -> [RemoteHeader]
 
+    /// What the headers of these messages say about mailing lists, without their bodies. For messages that came before
+    /// `RemoteHeader.list` was read; the engine calls it in the background, with at most `capabilities.listHeaderBatch` ids
+    /// at a time. Messages that no longer exist are missing from the result.
+    func fetchListHeaders(_ ids: [RemoteMessageID]) async throws -> [RemoteMessageID: ListHeaders]
+
     /// Every message of a server thread, wherever it is: only ids, in any order. The engine asks only a backend with
     /// `capabilities.serverThreads`. A thread that is gone is `.notFound`.
     func messages(inThread thread: RemoteThreadID) async throws -> [RemoteMessageID]
@@ -114,6 +119,12 @@ extension MailBackend {
         throw BackendError.notImplemented("renameMailbox")
     }
     public func deleteMailbox(_ id: RemoteMailboxID) async throws { throw BackendError.notImplemented("deleteMailbox") }
+
+    /// For a backend where a whole header costs the same.
+    public func fetchListHeaders(_ ids: [RemoteMessageID]) async throws -> [RemoteMessageID: ListHeaders] {
+        let headers = try await fetchHeaders(ids)
+        return Dictionary(headers.compactMap { header in header.list.map { (header.id, $0) } }, uniquingKeysWith: { first, _ in first })
+    }
 }
 
 /// Service headers of outgoing messages.
@@ -143,6 +154,9 @@ public struct BackendCapabilities: Sendable, Equatable {
     public var managesMailboxes: Bool
     /// Deleting a container leaves its messages in the account (in All Mail). false: they are deleted with it.
     public var keepsMailOfDeletedMailbox: Bool
+    /// How many messages `fetchListHeaders` may be asked about in one background portion. 0: the backend does not tell mailing
+    /// lists apart, and only the messages whose bodies are on this Mac are known to come from one.
+    public var listHeaderBatch: Int
 
     /// - Parameters:
     ///   - confirmsUnsent: nil means the same as `keepsSentCopy`.
@@ -150,13 +164,15 @@ public struct BackendCapabilities: Sendable, Equatable {
     public init(containerKind: ContainerKind, serverThreads: Bool, syncScope: SyncScopeKind,
                 keepsSentCopy: Bool, customLabels: Bool, confirmsUnsent: Bool? = nil,
                 deletesPermanently: Bool = false, searchesFilenames: Bool = false,
-                managesMailboxes: Bool = false, keepsMailOfDeletedMailbox: Bool? = nil) {
+                managesMailboxes: Bool = false, keepsMailOfDeletedMailbox: Bool? = nil,
+                listHeaderBatch: Int = 0) {
         self.containerKind = containerKind; self.serverThreads = serverThreads
         self.syncScope = syncScope; self.keepsSentCopy = keepsSentCopy; self.customLabels = customLabels
         self.confirmsUnsent = confirmsUnsent ?? keepsSentCopy
         self.deletesPermanently = deletesPermanently; self.searchesFilenames = searchesFilenames
         self.managesMailboxes = managesMailboxes
         self.keepsMailOfDeletedMailbox = keepsMailOfDeletedMailbox ?? (containerKind == .labels)
+        self.listHeaderBatch = listHeaderBatch
     }
 }
 

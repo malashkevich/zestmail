@@ -547,6 +547,7 @@ struct FakeFailureTests {
         case .saveDraft: _ = try await f.backend.saveDraft(rfc822("Subject: d"), replacing: nil)
         case .search: _ = try await f.backend.search(RemoteQuery(text: "a"), page: nil)
         case .fetchHeaders: _ = try await f.backend.fetchHeaders([])
+        case .fetchListHeaders: _ = try await f.backend.fetchListHeaders([])
         case .saveSentCopy: try await f.backend.saveSentCopy(rfc822("Subject: c"))
         case .createMailbox: _ = try await f.backend.createMailbox(named: "New \(UUID())", in: nil)
         case .renameMailbox: try await f.backend.renameMailbox(f.backend.addMailbox(path: "Old \(UUID())"), named: "Renamed \(UUID())")

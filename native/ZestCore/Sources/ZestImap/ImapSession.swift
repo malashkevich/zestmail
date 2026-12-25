@@ -1,4 +1,5 @@
 import Foundation
+import ZestCore
 
 // The internal boundary with the protocol library. The backend knows only these types; the only implementation is
 // `SwiftMailTransport`. UIDs are kept in `IndexSet`: it stores ranges, and mailboxes are mostly ranges.
@@ -42,6 +43,8 @@ protocol ImapSession: Sendable {
     /// - Parameter headersOnly: ask for the plain header instead of the parsed structure. For messages whose
     ///   structure the library cannot read (`ImapFailure.malformed`).
     func messages(_ uids: IndexSet, headersOnly: Bool) async throws -> [ImapMessage]
+    /// Only the fields about mailing lists.
+    func listHeaders(of uids: IndexSet) async throws -> [Int: ListHeaders]
     /// The first bytes of one text part per message, still transfer-encoded. Skips what could not be read.
     func beginnings(of parts: [ImapPartRequest], limit: Int) async throws -> [Int: Data]
     func size(of uid: Int) async throws -> Int?
@@ -135,6 +138,7 @@ struct ImapMessage: Sendable, Equatable {
     var inReplyTo: String?
     var references: String?
     var parts: [Part] = []
+    var list = ListHeaders()
 
     struct Address: Sendable, Equatable { var name: String?; var email: String }
 

@@ -65,6 +65,10 @@ final class HubspotModel {
 
     /// How much wider the window has to be for the panel to fit. The reader measures it.
     var missingWidth: CGFloat = 0
+    /// The person panel is in the same place.
+    var isCovered = false
+    /// The user has asked for this panel.
+    @ObservationIgnored var onShow: () -> Void = {}
 
     private var isOpen: Bool {
         didSet { settings.set(isOpen, for: .hubspotPanelOpen) }
@@ -101,7 +105,7 @@ final class HubspotModel {
     // MARK: - Panel
 
     private var isWanted: Bool { status?.isConnected == true ? isOpen : showsConnect }
-    var isPanelShown: Bool { isWanted && missingWidth == 0 }
+    var isPanelShown: Bool { isWanted && missingWidth == 0 && !isCovered }
 
     /// HubSpot usually belongs to one mailbox, the work one. In the others nothing in the window mentions it.
     var isOffered: Bool { status?.isConnected == true || isPanelShown }
@@ -112,7 +116,10 @@ final class HubspotModel {
         guard let status else { return }
         let show = !isPanelShown
         if status.isConnected {
-            if !show || makeRoom() { isOpen = show }
+            if !show || makeRoom() {
+                isOpen = show
+                if show { onShow() }
+            }
         } else if !show {
             cancelConnecting()
             showsConnect = false
@@ -123,6 +130,7 @@ final class HubspotModel {
     func connectFromMenu() {
         guard canConnect else { return }
         showsConnect = makeRoom()
+        if showsConnect { onShow() }
         connect()
     }
 
@@ -132,7 +140,7 @@ final class HubspotModel {
         return false
     }
 
-    private static func widenWindow(by width: CGFloat) -> Bool {
+    static func widenWindow(by width: CGFloat) -> Bool {
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.isMailWindow }),
               let screen = window.screen?.visibleFrame, window.frame.width + width <= screen.width else { return false }
         var frame = window.frame

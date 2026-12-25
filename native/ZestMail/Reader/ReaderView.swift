@@ -35,19 +35,28 @@ struct ReaderView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity)
-                if let hubspot = session.hubspot, hubspot.isPanelShown {
+                let hubspot = session.hubspot?.isPanelShown == true ? session.hubspot : nil
+                if hubspot != nil || session.person.isShown {
                     // The message keeps its minimum width, the panel takes what is left.
                     let room = geometry.size.width - Theme.Layout.readerMinWidth - 1
                     let range = Theme.Layout.crmWidth.lowerBound...max(Theme.Layout.crmWidth.lowerBound, min(room, Theme.Layout.crmWidth.upperBound))
                     ColumnResizer(width: $crmWidth, range: range, isTrailing: true)
                     // A click on a card's HubSpot badge brings that message here.
                     let shown = session.conversation.focusedID.flatMap(session.conversation.reader(for:)) ?? reader
-                    HubspotPanel(session: session, hubspot: hubspot, header: shown.header, content: shown.content)
-                        .frame(width: min(max(crmWidth, range.lowerBound), range.upperBound))
+                    Group {
+                        if let hubspot {
+                            HubspotPanel(session: session, hubspot: hubspot, header: shown.header, content: shown.content)
+                        } else {
+                            PersonPanel(model: model, session: session, panel: session.person, header: shown.header)
+                        }
+                    }
+                    .frame(width: min(max(crmWidth, range.lowerBound), range.upperBound))
                 }
             }
             .onChange(of: geometry.size.width, initial: true) { _, width in
-                session.hubspot?.missingWidth = max(0, Theme.Layout.readerMinWidth + 1 + Theme.Layout.crmWidth.lowerBound - width)
+                let missing = max(0, Theme.Layout.readerMinWidth + 1 + Theme.Layout.crmWidth.lowerBound - width)
+                session.hubspot?.missingWidth = missing
+                session.person.missingWidth = missing
             }
         }
         .background(Theme.Palette.desk)
@@ -221,7 +230,11 @@ private struct ReaderToolbar: View {
             MoreMenu(session: session, reader: session.reader)
             Spacer(minLength: 0)
             // The open panel has its own button to close it, in the same corner of the window.
-            if hasHubspot, let hubspot = session.hubspot, hubspot.isOffered, !hubspot.isPanelShown {
+            if hasHubspot, !session.person.isShown, session.hubspot?.isPanelShown != true {
+                ToolButton(systemImage: "person.crop.circle", help: ActionHint.text("Show Person", key: "⇧P"),
+                           tint: Theme.Palette.textTertiary) { session.person.toggle() }
+            }
+            if hasHubspot, !session.person.isShown, let hubspot = session.hubspot, hubspot.isOffered, !hubspot.isPanelShown {
                 ToolButton(systemImage: HubspotModel.icon, help: ActionHint.text("Show HubSpot", key: "⇧H"),
                            tint: Theme.Palette.textTertiary) { hubspot.toggle() }
             }
@@ -735,13 +748,15 @@ struct MessageHeaderView: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: Theme.Space.m) {
-            SenderAvatar(address: sender)
+            PersonLink(address: sender) { SenderAvatar(address: sender) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
-                    Text(isNarrow && session?.isOwn(sender) == true ? "You" : sender?.displayName ?? "Unknown Sender")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.Palette.textPrimary)
-                        .lineLimit(1)
+                    PersonLink(address: sender) {
+                        Text(isNarrow && session?.isOwn(sender) == true ? "You" : sender?.displayName ?? "Unknown Sender")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Theme.Palette.textPrimary)
+                            .lineLimit(1)
+                    }
                     if !isNarrow, let sender, sender.name?.isEmpty == false {
                         Text(sender.email)
                             .font(Theme.Font.rowPreview)
@@ -827,12 +842,48 @@ private struct AddressLine: View {
     let label: String
     let addresses: [EmailAddress]
 
+    @Environment(\.mailSession) private var session
+
     var body: some View {
-        (Text("\(label)  ").foregroundStyle(Theme.Palette.textTertiary)
-            + Text(addresses.map(MailFormat.fullAddress).joined(separator: ", "))
-            .foregroundStyle(Theme.Palette.textSecondary))
+        // Links, so that a long list still wraps as one text. The link is the place in the list.
+        (Text("\(label)  ").foregroundStyle(Theme.Palette.textTertiary) + Text(list))
             .font(Theme.Font.small)
             .fixedSize(horizontal: false, vertical: true)
+            .environment(\.openURL, OpenURLAction { url in
+                if let index = Int(url.lastPathComponent), addresses.indices.contains(index) { session?.person.open(addresses[index]) }
+                return .handled
+            })
+    }
+
+    private var list: AttributedString {
+        var list = AttributedString()
+        for (index, address) in addresses.enumerated() {
+            if index > 0 { list += AttributedString(", ") }
+            var text = AttributedString(MailFormat.fullAddress(address))
+            if session?.isOwn(address) != true { text.link = URL(string: "person:///\(index)") }
+            list += text
+        }
+        list.foregroundColor = Theme.Palette.textSecondary
+        return list
+    }
+}
+
+/// A click shows the person beside the message. The user's own address is not a link.
+private struct PersonLink<Label: View>: View {
+    let address: EmailAddress?
+    @ViewBuilder let label: Label
+    @Environment(\.mailSession) private var session
+
+    var body: some View {
+        if let address, !address.email.isEmpty, let session, !session.isOwn(address) {
+            Button { session.person.open(address) } label: { label.contentShape(Rectangle()) }
+                .buttonStyle(.plain)
+                .pointerStyle(.link)
+                .help("Show \(address.displayName)")
+                .accessibilityLabel("Show \(address.displayName)")
+        } else {
+            label
+        }
     }
 }
 

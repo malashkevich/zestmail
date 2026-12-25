@@ -72,10 +72,14 @@ final class UnsubscribeModel {
     var destination: String {
         switch method {
         case let .oneClick(url, _), let .page(url): url.host() ?? ""
-        // The address without the subject and the rest.
-        case .mail(let url): url.absoluteString.dropFirst("mailto:".count).split(separator: "?").first.flatMap { String($0).removingPercentEncoding } ?? ""
+        case .mail(let url): Self.address(url)
         case nil: ""
         }
+    }
+
+    /// The address of a `mailto:` link without the subject and the rest.
+    static func address(_ url: URL) -> String {
+        url.absoluteString.dropFirst("mailto:".count).split(separator: "?").first.flatMap { String($0).removingPercentEncoding } ?? ""
     }
 
     // MARK: - Actions

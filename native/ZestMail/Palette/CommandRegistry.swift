@@ -164,10 +164,7 @@ enum CommandRegistry {
               keywords: "conversation thread silence ignore", name: { $0.session.isSelectedMuted ? "Unmute" : "Mute" },
               isEnabled: { $0.session.canMuteSelected }) { $0.session.toggleMuteSelected() },
         .init("message.block", "Block Sender…", .message, for: .conversations, icon: "hand.raised", menu: 4, isBulk: true, keywords: "ban address spam",
-              name: { context in
-                  let count = context.session.blockableCount
-                  return count > 1 ? "Block \(count) Senders…" : "Block Sender…"
-              }, when: { $0.session.blockableCount > 0 || !$0.session.hasBlockedSenders }, isEnabled: { $0.session.blockableCount > 0 }) { $0.session.blockSelectedSenders() },
+              name: { $0.session.blockableCount > 1 ? "Block Senders…" : "Block Sender…" }, when: { $0.session.blockableCount > 0 || !$0.session.hasBlockedSenders }, isEnabled: { $0.session.blockableCount > 0 }) { $0.session.blockSelectedSenders() },
         .init("message.unblock", "Unblock Sender", .message, for: .conversations, icon: "hand.raised.slash", menu: 4, isBulk: true, keywords: "unban address",
               when: { $0.session.hasBlockedSenders }) { $0.session.unblockSelectedSenders() },
         .init("message.allow", "Allow Sender", .message, for: .openMessage, icon: "person.crop.circle.badge.checkmark", menu: 4, keywords: "screener let in accept",
@@ -222,7 +219,9 @@ enum CommandRegistry {
               isEnabled: { !$0.isMail }) { $0.model.section = .mail },
         .init("go.calendar", "Calendar", .go, for: .app, shortcut: .init("2", modifiers: [.command, .option]), icon: "calendar", keywords: "go to open events agenda schedule",
               isEnabled: { $0.isMail }) { $0.model.section = .calendar },
-        .init("go.contacts", "Contacts", .go, for: .app, shortcut: .init("3", modifiers: [.command, .option]), icon: "person.crop.circle", keywords: "go to open people address book") { $0.model.openContacts() },
+        .init("go.contacts", "Contacts", .go, for: .app, shortcut: .init("3", modifiers: [.command, .option]), icon: "person.crop.circle", keywords: "go to open people address book") { $0.model.showWindow(ContactsView.windowID) },
+        .init("go.subscriptions", "Subscriptions", .go, for: .app, shortcut: .init("4", modifiers: [.command, .option]), icon: "newspaper",
+              keywords: "go to open mailing lists newsletters unsubscribe bulk") { $0.model.showSubscriptions() },
         .init("go.screener", "Go to Screener", .go, for: .app, icon: "person.crop.circle.badge.questionmark", keywords: "open show new senders first time",
               when: { $0.session.screening.policy.isScreening }, isEnabled: { !$0.isMail || !$0.session.isShowingScreener }) { context in
                   context.model.section = .mail
@@ -250,6 +249,9 @@ enum CommandRegistry {
         .init("app.refresh", "Refresh", .app, for: .app, shortcut: .init("r"), icon: "arrow.clockwise", keywords: "check mail sync get new reload") { $0.model.refresh() },
         .init("app.hubspot", "Show or Hide HubSpot", .app, for: .mail, key: "⇧H", icon: "sidebar.right", keywords: "crm panel",
               when: { $0.session.hubspot?.isOffered == true }) { $0.session.hubspot?.toggle() },
+        .init("app.person", "Show or Hide Person", .app, for: .mail, key: "⇧P", icon: "person.crop.square", keywords: "sender contact panel people notes files") {
+            $0.session.person.toggle()
+        },
         .init("app.addAccount", "Add Account…", .app, for: .app, icon: "plus.circle", keywords: "mailbox sign in login gmail imap", isEnabled: { !$0.model.isAddingAccount }) { $0.model.addAccount() },
     ]
 

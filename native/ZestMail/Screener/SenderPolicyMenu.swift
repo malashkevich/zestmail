@@ -88,6 +88,7 @@ extension SenderNotification {
 struct PersonPolicyMenu: View {
     let model: AppModel
     let emails: [String]
+    var height: CGFloat = 30
 
     /// How many messages from them are in the Inboxes.
     @State private var count = 0
@@ -107,7 +108,7 @@ struct PersonPolicyMenu: View {
             }
             .menuStyle(.button)
             .menuIndicator(.hidden)
-            .buttonStyle(SubtleButtonStyle(height: 30))
+            .buttonStyle(SubtleButtonStyle(height: height))
             .fixedSize()
             .help("Notifications and blocking")
             .accessibilityLabel("Notifications and blocking")

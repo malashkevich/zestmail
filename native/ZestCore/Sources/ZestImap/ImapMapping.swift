@@ -28,7 +28,7 @@ enum ImapMapping {
             // Whole seconds, exactly as in `FolderIndex`
             date: Date(timeIntervalSince1970: date(sent: message.sent, received: message.received).timeIntervalSince1970.rounded(.down)),
             size: message.size,
-            hasAttachments: message.parts.contains { $0.isAttachment })
+            hasAttachments: message.parts.contains { $0.isAttachment }, list: message.list)
         apply(message.flags, to: &header)
         return header
     }

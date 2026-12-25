@@ -38,9 +38,9 @@ struct RootView: View {
         .onAppear {
             let openWindow = self.openWindow
             model.showMainWindow = { openWindow(id: "main") }
-            model.openContacts = { openWindow(id: ContactsView.windowID) }
             let openSettings = self.openSettings
             model.openSettings = { openSettings() }
+            model.showWindow = { openWindow(id: $0) }
         }
         // Runs again when a closed window is reopened; both calls ignore a repeat.
         .task {

@@ -3,7 +3,7 @@ import Foundation
 /// FakeBackend operations: failures are injected into them and calls are counted by them.
 public enum FakeOperation: Hashable, Sendable, CaseIterable {
     case listMailboxes, changes, page, fetchRaw, apply, send, findSent, saveDraft, deleteDraft, search,
-         fetchHeaders, saveSentCopy, thread, createMailbox, renameMailbox, deleteMailbox
+         fetchHeaders, saveSentCopy, thread, createMailbox, renameMailbox, deleteMailbox, fetchListHeaders
 }
 
 /// An in-memory mail backend. One set of messages is laid out in two modes: `.labels`, like Gmail (a message
@@ -60,6 +60,8 @@ public actor FakeBackend: MailBackend {
     var mutations: [Mutation] = []
     var eventPolicy: FakeEventPolicy = .externalOnly
     var searchPageSize = 25
+    /// false: headers come without `list`, as from a version that did not ask; `fetchListHeaders` still answers.
+    var headersHaveLists = true
     /// false: `send` accepts a message without a copy in Sent, so `findSent` never finds it.
     var savesSentCopies = true
     /// Everything `send` accepted, including the messages whose response was lost.
@@ -132,11 +134,11 @@ public actor FakeBackend: MailBackend {
         case .labels:
             capabilities = BackendCapabilities(containerKind: .labels, serverThreads: true, syncScope: .account,
                                                keepsSentCopy: true, customLabels: true, deletesPermanently: deletesPermanently,
-                                               searchesFilenames: true, managesMailboxes: true)
+                                               searchesFilenames: true, managesMailboxes: true, listHeaderBatch: 25)
         case .folders:
             capabilities = BackendCapabilities(containerKind: .folders, serverThreads: false, syncScope: .mailbox,
                                                keepsSentCopy: false, customLabels: false,
-                                               deletesPermanently: deletesPermanently, managesMailboxes: true)
+                                               deletesPermanently: deletesPermanently, managesMailboxes: true, listHeaderBatch: 25)
         }
         let layout = Self.layout(mode: mode, dataset: dataset)
         mailboxes = layout.mailboxes
@@ -283,6 +285,19 @@ public actor FakeBackend: MailBackend {
 
     public func fetchHeaders(_ ids: [RemoteMessageID]) async throws -> [RemoteHeader] {
         try await perform(.fetchHeaders) { ids.compactMap(makeHeader) }
+    }
+
+    public func fetchListHeaders(_ ids: [RemoteMessageID]) async throws -> [RemoteMessageID: ListHeaders] {
+        try await perform(.fetchListHeaders) {
+            Dictionary(ids.compactMap { id in records[id].map { (id, Self.listHeaders($0)) } }, uniquingKeysWith: { first, _ in first })
+        }
+    }
+
+    /// From the lines on top of the raw message.
+    private static func listHeaders(_ record: Record) -> ListHeaders {
+        ListHeaders { name in
+            record.message.headerLines.filter { $0.lowercased().hasPrefix(name.lowercased() + ":") }.map { String($0.dropFirst(name.count + 1)) }
+        }
     }
 
     public nonisolated func events() -> AsyncStream<BackendEvent> { hub.subscribe() }
@@ -667,7 +682,7 @@ public actor FakeBackend: MailBackend {
             subject: message.subject, preview: message.preview, date: message.date, size: size,
             isRead: message.isRead, isFlagged: message.isFlagged, isAnswered: false,
             isDraft: mailboxID(for: .drafts).map(record.mailboxes.contains) ?? false,
-            hasAttachments: record.hasAttachments)
+            hasAttachments: record.hasAttachments, list: headersHaveLists ? Self.listHeaders(record) : nil)
     }
 
     /// A page of messages matching the condition, newest first.

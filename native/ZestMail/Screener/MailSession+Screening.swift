@@ -126,6 +126,9 @@ extension MailSession {
         return rows.compactMap { senderKey($0.from.first) }.filter { seen.insert($0).inserted }
     }
 
+    func isBlocked(_ key: SenderKey) -> Bool { blockedKey(key) != nil }
+
+    /// What blocks the sender: a decision about them or about their domain.
     private func blockedKey(_ key: SenderKey) -> SenderKey? {
         screening.policy.decisions(key.rawValue).flatMap { $0.value == .blocked ? $0.key : nil }
     }
@@ -142,10 +145,12 @@ extension MailSession {
         if isShowingScreener { block(keys, cleaning: true) } else { askToBlock(keys) }
     }
 
+    func unblockSelectedSenders() { unblockWhatCovers(selectedSenders()) }
+
     /// Lifts what blocks them, which may be a decision about the whole domain.
-    func unblockSelectedSenders() {
+    func unblockWhatCovers(_ senders: [SenderKey]) {
         var seen = Set<SenderKey>()
-        let keys = selectedSenders().compactMap(blockedKey).filter { seen.insert($0).inserted }
+        let keys = senders.compactMap(blockedKey).filter { seen.insert($0).inserted }
         if !keys.isEmpty { unblock(keys) }
     }
 

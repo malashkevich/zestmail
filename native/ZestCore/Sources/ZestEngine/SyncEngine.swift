@@ -91,6 +91,11 @@ public actor SyncEngine {
     var prefetchQueue: [MessageID] = []
     var prefetchSkip: Set<MessageID> = []
 
+    // Mailing lists, see SyncEngine+Lists.
+    var listsTask: Task<Void, Never>?
+    /// The server said nothing about these; they wait for the next launch.
+    var listsSkip: Set<MessageID> = []
+
     /// - Parameter account: from `Store.openAccount`.
     public init(store: Store, account: AccountID, backend: any MailBackend,
                 configuration: EngineConfiguration = .init()) async throws {
@@ -135,6 +140,7 @@ public actor SyncEngine {
         draftsTimer?.cancel(); draftsTimer = nil
         scheduleTimer?.cancel(); scheduleTimer = nil
         prefetchTask?.cancel(); prefetchQueue = []
+        listsTask?.cancel()
         let loads = bodyLoads.values.map(\.task)
         for task in loads { task.cancel() }
         // A loop: cancelled work may still start nested work while finishing.
@@ -145,6 +151,7 @@ public actor SyncEngine {
         }
         for task in loads { await task.value }
         await prefetchTask?.value
+        await listsTask?.value
         broadcaster.update { $0.isSyncing = false }
     }
 

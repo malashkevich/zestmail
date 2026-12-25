@@ -6,7 +6,8 @@ import ZestCore
 //
 // The offer is read from the header of the raw message when its body is saved. For the bodies saved before there was such
 // a table, `message.has_unsubscribe` is NULL, and the engine looks through their files once (`saveUnsubscribeOffer`).
-// A message without a loaded body has no offer here: the lists of messages do not ask servers for these headers.
+// A message without a loaded body has no offer here: the lists of messages ask servers only for `ListHeaders`, and an offer
+// takes the whole header. Which lists there are is in StoreLists.
 
 /// How the user left a list.
 public enum UnsubscribeWay: String, Sendable, Codable {
@@ -31,22 +32,6 @@ public struct MessageUnsubscribe: Hashable, Sendable {
     }
 }
 
-/// A sender whose messages say how to unsubscribe.
-public struct MailSubscription: Identifiable, Hashable, Sendable {
-    /// The `List-Id`, or the address of the sender if the messages have none. Unique within an account.
-    public var id: String
-    /// The sender of the newest message.
-    public var sender: EmailAddress
-    /// Known messages, those in Trash and Junk not counted.
-    public var messageCount: Int
-    public var unreadCount: Int
-    public var lastDate: Date
-    /// The newest message: `SyncEngine.unsubscribe(from:)` takes it.
-    public var latest: MessageID
-    public var offer: UnsubscribeOffer
-    public var unsubscribed: MessageUnsubscribe.Unsubscribed?
-}
-
 extension Store {
     /// nil if the message offers no way to unsubscribe, or its body is not loaded yet.
     public func unsubscribe(of message: MessageID) -> StoreQuery<MessageUnsubscribe?> {
@@ -64,29 +49,7 @@ extension Store {
         }
     }
 
-    /// Lists the account gets, the most numerous first. Only of the messages whose bodies are on this Mac: see the top of
-    /// this file.
-    public func subscriptions(of account: AccountID) -> StoreQuery<[MailSubscription]> {
-        StoreQuery(reader: writer, regions: nil) { db in
-            // With MAX(), SQLite takes the other columns from the row that has the maximum.
-            try Row.fetchAll(db, sql: """
-                SELECT u.list_key, u.offer_json, m.id, m.from_json, MAX(m.date) AS last, COUNT(*) AS total, SUM(m.is_read = 0) AS unread, l.at, l.way
-                FROM unsubscribe_offer u JOIN message m ON m.id = u.message_id
-                LEFT JOIN unsubscribed_list l ON l.account_id = m.account_id AND l.list_key = u.list_key
-                WHERE m.account_id = ?1 AND m.detached_at IS NULL
-                    AND m.id NOT IN (SELECT mm.message_id FROM mailbox b JOIN message_mailbox mm ON mm.mailbox_id = b.id
-                                     WHERE b.account_id = ?1 AND b.role IN ('trash', 'junk'))
-                GROUP BY u.list_key ORDER BY total DESC, last DESC, u.list_key
-                """, arguments: [account]).map { row in
-                let from = try DatabaseJSON.decode([EmailAddress].self, from: row["from_json"])
-                return MailSubscription(id: row["list_key"], sender: from.first ?? EmailAddress(email: row["list_key"]), messageCount: row["total"],
-                                        unreadCount: row["unread"], lastDate: Date(databaseMillis: row["last"]), latest: row["id"],
-                                        offer: try DatabaseJSON.decode(UnsubscribeOffer.self, from: row["offer_json"]), unsubscribed: Self.unsubscribed(row))
-            }
-        }
-    }
-
-    private static func unsubscribed(_ row: Row) -> MessageUnsubscribe.Unsubscribed? {
+    static func unsubscribed(_ row: Row) -> MessageUnsubscribe.Unsubscribed? {
         guard let at = row["at"] as Int64?, let way = (row["way"] as String?).flatMap(UnsubscribeWay.init) else { return nil }
         return .init(date: Date(databaseMillis: at), way: way)
     }
@@ -99,6 +62,7 @@ extension Store {
             guard let list = try String.fetchOne(db, sql: """
                 SELECT u.list_key FROM unsubscribe_offer u JOIN message m ON m.id = u.message_id WHERE m.id = ? AND m.account_id = ?
                 """, arguments: [message, account]) else { throw StoreError.messageNotFound }
+            try db.execute(sql: "DELETE FROM unsubscribe_failure WHERE account_id = ? AND list_key = ?", arguments: [account, list])
             guard let way else {
                 return try db.execute(sql: "DELETE FROM unsubscribed_list WHERE account_id = ? AND list_key = ?", arguments: [account, list])
             }
@@ -106,6 +70,18 @@ extension Store {
                 INSERT INTO unsubscribed_list (account_id, list_key, way, at) VALUES (?, ?, ?, ?)
                 ON CONFLICT (account_id, list_key) DO UPDATE SET way = excluded.way, at = excluded.at
                 """, arguments: [account, list, way.rawValue, Date().databaseMillis])
+        }
+    }
+
+    /// An attempt to leave the list of this message has failed.
+    /// - Parameter reason: for display.
+    package func saveUnsubscribeFailure(_ reason: String, listOf message: MessageID, account: AccountID) async throws {
+        try await write { db in
+            try db.execute(sql: """
+                INSERT INTO unsubscribe_failure (account_id, list_key, message, at)
+                    SELECT m.account_id, u.list_key, ?, ? FROM unsubscribe_offer u JOIN message m ON m.id = u.message_id WHERE m.id = ? AND m.account_id = ?
+                ON CONFLICT (account_id, list_key) DO UPDATE SET message = excluded.message, at = excluded.at
+                """, arguments: [reason, Date().databaseMillis, message, account])
         }
     }
 

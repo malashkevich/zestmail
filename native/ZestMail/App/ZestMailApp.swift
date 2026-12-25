@@ -28,6 +28,7 @@ struct ZestMailApp: App {
                     // ⇧H works in the window without the menu, see MailSession.handleKey.
                     Button("Show or Hide HubSpot") { hubspot.toggle() }
                 }
+                CommandButton("app.person", model: model)
                 CommandButton("app.palette", model: model)
                 CommandButton("app.refresh", model: model)
                 Divider()
@@ -35,6 +36,7 @@ struct ZestMailApp: App {
                 CommandButton("go.mail", model: model)
                 CommandButton("go.calendar", model: model)
                 CommandButton("go.contacts", model: model)
+                CommandButton("go.subscriptions", model: model)
                 Divider()
             }
             CommandMenu("Account") {
@@ -49,6 +51,14 @@ struct ZestMailApp: App {
         .defaultSize(ContactsView.size)
         .defaultLaunchBehavior(.suppressed)
         // Its menu item is with the sections.
+        .commandsRemoved()
+        Window("Subscriptions", id: SubscriptionsView.windowID) {
+            SubscriptionsView(model: model)
+        }
+        .windowStyle(.hiddenTitleBar)
+        .windowResizability(.contentMinSize)
+        .defaultSize(SubscriptionsView.size)
+        .defaultLaunchBehavior(.suppressed)
         .commandsRemoved()
         Settings {
             SettingsView(model: model)

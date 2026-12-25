@@ -53,13 +53,9 @@ struct AttachmentStrip: View {
     }
 
     private func save(_ attachment: StoredAttachment) {
-        let panel = NSSavePanel()
-        panel.nameFieldStringValue = AttachmentFiles.safeFilename(attachment.filename)
-        panel.canCreateDirectories = true
-        guard panel.runModal() == .OK, let url = panel.url else { return }
         Task {
             do {
-                try await AttachmentFiles.export(attachment.fileURL, to: url)
+                try await AttachmentFiles.saveAs(attachment)
             } catch {
                 errorMessage = error.localizedDescription
             }
@@ -160,7 +156,7 @@ private struct AttachmentChip: View {
 }
 
 /// A square with the file extension, tinted by it: every PDF has the same colour.
-private struct KindBadge: View {
+struct KindBadge: View {
     let attachment: StoredAttachment
 
     var body: some View {
@@ -207,6 +203,16 @@ enum AttachmentFiles {
         var stem = String(trimmed.dropLast(suffix.count))
         while stem.utf8.count + suffix.utf8.count > 200 { stem.removeLast() }
         return stem + suffix
+    }
+
+    /// Asks where to, and saves a copy there.
+    @MainActor
+    static func saveAs(_ attachment: StoredAttachment) async throws {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = safeFilename(attachment.filename)
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        try await export(attachment.fileURL, to: url)
     }
 
     /// A copy in a temporary folder (inside the sandbox container) under the name from the message.

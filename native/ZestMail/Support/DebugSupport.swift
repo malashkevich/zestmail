@@ -39,6 +39,7 @@ enum DebugSupport {
         if arguments.contains("-debug-identities") { Task { await identitiesScenario(model: model) } }
         if arguments.contains("-debug-screening") { Task { await screeningScenario(model: model) } }
         if arguments.contains("-debug-scheduler") { Task { await schedulerScenario(model: model) } }
+        if arguments.contains("-debug-people") { Task { await peopleScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
     }
@@ -80,7 +81,9 @@ enum DebugSupport {
 
         if let center = model.environment.notifications as? FakeNotificationCenter {
             _ = await wait(seconds: 10) { session.status.lastSyncedAt != nil }
-            check("first load is silent", center.posted.isEmpty, "posted=\(center.posted.count)")
+            // An event of the demo calendar may be due right now, depending on the time of day: that is not mail.
+            let mail = center.posted.filter { if case .event = $0.target { false } else { true } }
+            check("first load is silent", mail.isEmpty, "\(mail.map(\.target.identifier)), all=\(center.posted.count)")
         }
 
         NSApp.appearance = NSAppearance(named: .aqua)
@@ -1324,6 +1327,13 @@ enum DebugSupport {
 
         // Both near the very top, where the system's own title bar may react too, and below it.
         if let window = NSApp.windows.first(where: { $0.isVisible && $0.styleMask.contains(.titled) && !($0 is ComposeWindow) }) {
+            // A window that already fills the screen has nowhere to grow.
+            let original = window.frame
+            if let screen = window.screen?.visibleFrame, original.width > screen.width - 60 {
+                window.setFrame(screen.insetBy(dx: 100, dy: 60), display: true)
+                try? await Task.sleep(for: .milliseconds(300))
+            }
+            defer { window.setFrame(original, display: true) }
             for depth in [10.0, 34.0] {
                 let small = window.frame
                 await doubleClick(window, x: 150, depth: depth)

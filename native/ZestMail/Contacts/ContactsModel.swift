@@ -16,12 +16,20 @@ final class ContactsModel {
     private(set) var serverSenders: [AccountID: Bool] = [:]
 
     var query = "" { didSet { if query != oldValue { selectFirstShown() } } }
-    var selection: ContactID? { didSet { if selection != oldValue { person.show(selected) } } }
+    var selection: ContactID? {
+        didSet {
+            visitor = nil
+            person.show(selected)
+        }
+    }
+    /// Somebody who is not in the list, shown instead of the selected person.
+    private(set) var visitor: EmailAddress?
     /// The contact being made or edited.
     var form: ContactForm?
     var problem: String?
     let person: PersonModel
 
+    private var byAddress: [String: AddressBookPerson] = [:]
     @ObservationIgnored let store: Store
     @ObservationIgnored private var engines: [AccountID: PeopleEngine] = [:]
     @ObservationIgnored private var statusTasks: [AccountID: Task<Void, Never>] = [:]
@@ -100,11 +108,35 @@ final class ContactsModel {
         selection = (saved.first ?? collected.first)?.id
     }
 
+    /// Whom the address book has at this address.
+    func person(with email: String) -> AddressBookPerson? { byAddress[Self.key(email)] }
+
+    private static func key(_ email: String) -> String { email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+
+    /// Anybody at all, not only a contact.
+    func show(_ address: EmailAddress) {
+        query = ""
+        if let known = person(with: address.email) {
+            selection = known.id
+        } else {
+            visitor = address
+            person.show(address, contact: nil)
+        }
+    }
+
     private func peopleChanged() {
-        if let selected { person.show(selected) } else { selection = (saved.first ?? collected.first)?.id }
+        byAddress = Dictionary(people.flatMap { person in person.emails.map { (Self.key($0), person) } }) { first, _ in first }
+        if let visitor {
+            if let known = person(with: visitor.email) { selection = known.id }
+        } else if let selected { person.show(selected) } else { selection = (saved.first ?? collected.first)?.id }
     }
 
     // MARK: - Editing
+
+    /// Without questions; the contact can be edited afterwards.
+    func add(_ address: EmailAddress, to account: AccountID) {
+        write { try await $0.addContact(name: address.name, emails: [address.email], account: account) }
+    }
 
     /// - Parameter account: where the new contact is kept.
     func create(in account: AccountID, name: String = "", email: String = "") {

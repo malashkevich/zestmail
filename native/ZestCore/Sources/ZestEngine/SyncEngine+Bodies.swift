@@ -104,7 +104,8 @@ extension SyncEngine {
             parts: parsed.attachments.map {
                 .init(id: $0.id, filename: $0.filename, mimeType: $0.mimeType, contentID: $0.contentID,
                       isInline: $0.isInline, data: $0.data)
-            }, calendar: parsed.calendar, unsubscribe: parsed.unsubscribe.map(UnsubscribeOffer.init))
+            }, calendar: parsed.calendar, unsubscribe: parsed.unsubscribe.map(UnsubscribeOffer.init),
+            list: ListHeaders(MessageHeaders(raw: raw)))
     }
 
     /// Bodies loaded by a version that did not look for invitations are looked through once, newest first.
@@ -131,6 +132,7 @@ extension SyncEngine {
 
     /// Load the bodies of the newest Inbox messages. Yields to loads the user is waiting for.
     func schedulePrefetch() {
+        scheduleListCheck()
         guard isRunning, configuration.prefetchCount > 0 else { return }
         guard prefetchTask == nil else {
             prefetchAgain = true

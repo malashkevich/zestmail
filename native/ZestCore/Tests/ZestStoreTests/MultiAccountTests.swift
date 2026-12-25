@@ -17,11 +17,12 @@ private struct Dump: Equatable {
         for table in ["mailbox", "thread", "thread_reference", "message", "retired_remote_id", "sync_state", "pending_action", "outbox",
                       "draft", "inbox_vip", "inbox_mark", "written_to", "crm_logged", "calendar",
                       "signature", "identity", "contact", "contact_list", "unsubscribed_list", "scheduled_item",
-                      "mail_policy", "sender_rule", "sender_filter", "muted_conversation", "known_sender", "policy_log"] { tables[table] = "account_id = ?1" }
+                      "mail_policy", "sender_rule", "sender_filter", "muted_conversation", "known_sender", "policy_log",
+                      "list_message", "unsubscribe_failure"] { tables[table] = "account_id = ?1" }
         for table in ["calendar_event", "calendar_write", "calendar_server_state"] {
             tables[table] = "calendar_id IN (SELECT id FROM calendar WHERE account_id = ?1)"
         }
-        for table in ["message_mailbox", "server_state", "body", "attachment", "invitation", "unsubscribe_offer"] {
+        for table in ["message_mailbox", "server_state", "body", "attachment", "invitation", "unsubscribe_offer", "message_person"] {
             tables[table] = "message_id IN (SELECT id FROM message WHERE account_id = ?1)"
         }
         tables["message_fts"] = "rowid IN (SELECT id FROM message WHERE account_id = ?1)"
@@ -70,7 +71,8 @@ private func fill(_ box: Box, word: String) async throws -> Filled {
     try await store.saveBody(raw: Data(word.utf8), content: BodyContent(
         html: nil, text: word, searchText: word, preview: word,
         parts: [.init(id: "1", filename: "\(word).txt", mimeType: "text/plain", contentID: nil, isInline: false, data: Data(word.utf8))],
-        calendar: "BEGIN:VCALENDAR \(word)", unsubscribe: UnsubscribeOffer(web: URL(string: "https://\(word).example"), listID: "zebra.list")),
+        calendar: "BEGIN:VCALENDAR \(word)", unsubscribe: UnsubscribeOffer(web: URL(string: "https://\(word).example"), listID: "zebra.list"),
+        list: ListHeaders(listID: "zebra.list", offersUnsubscribe: true, isBulk: true)),
         message: ids[0], account: account)
     try await store.enqueue(.setRead(true), messages: [ids[1]], account: account)
 
@@ -89,6 +91,7 @@ private func fill(_ box: Box, word: String) async throws -> Filled {
     try await store.setImportance(true, of: ids[0])
     try await store.setUnsubscribed(.page, listOf: ids[0], account: account)
     _ = try await store.addSnoozes([ids[0]], due: Date(timeIntervalSince1970: 5000), now: Date(timeIntervalSince1970: 0), account: account)
+    try await store.saveUnsubscribeFailure("No \(word)", listOf: ids[0], account: account)
     try await store.setCrmRecord("record \(word)", for: "m1@x", account: account)
     try await store.write { db in try Store.rememberWrittenTo([bob], account: account, in: db) }
     let blocked = SenderKey(rawValue: "offers@\(word).example")!
@@ -124,7 +127,8 @@ private func makePair(_ kind: ContainerKind, store: Store? = nil) async throws -
         let tables = try await a.box.store.read { db in
             try String.fetchSet(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table'")
         }.filter { !$0.hasPrefix("sqlite_") && !$0.hasPrefix("grdb_") && !$0.hasPrefix("message_fts_") }
-        #expect(tables.subtracting(["file_garbage"]) == Dump.tables)
+        // The notes about people belong to the user, not to an account.
+        #expect(tables.subtracting(["file_garbage", "person_note"]) == Dump.tables)
         let dump = try await Dump(a.box)
         for (table, rows) in dump.rows { #expect(!rows.isEmpty, "\(table)") }
         #expect(dump.files.contains { $0.hasSuffix("alpha.txt") })

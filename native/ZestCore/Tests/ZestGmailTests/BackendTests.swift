@@ -9,7 +9,7 @@ import Testing
         let backend = try makeBackend(transport: StubTransport { _ in .init() }, store: InMemoryTokenStore(validTokens()))
         #expect(backend.capabilities == BackendCapabilities(containerKind: .labels, serverThreads: true,
                                                             syncScope: .account, keepsSentCopy: true, customLabels: true,
-                                                            searchesFilenames: true, managesMailboxes: true))
+                                                            searchesFilenames: true, managesMailboxes: true, listHeaderBatch: 25))
     }
 
     // MARK: - Labels
@@ -151,7 +151,28 @@ import Testing
         let get = try #require(transport.requests(to: gmailURL + "messages/m5").first)
         #expect(get.query("format") == ["metadata"])
         #expect(get.query("metadataHeaders") == ["From", "To", "Cc", "Subject", "Date", "Message-ID", "In-Reply-To", "References",
-                                                 "Content-Type"])
+                                                 "Content-Type", "List-Id", "List-Unsubscribe", "Precedence", "Auto-Submitted"])
+    }
+
+    /// Headers as format=metadata returns them for a newsletter: names in the sender's case, folded values.
+    @Test func mailingListInMetadata() async throws {
+        let letter = #"""
+        {"id":"m1","threadId":"t1","labelIds":["INBOX","CATEGORY_PROMOTIONS"],"internalDate":"1734700000000","payload":{"mimeType":"multipart/alternative","headers":[
+          {"name":"From","value":"Weekly <news@weekly.example>"},{"name":"List-ID","value":"Weekly <Letter.Weekly.example>"},
+          {"name":"list-unsubscribe","value":"<mailto:leave@weekly.example>,\r\n <https://weekly.example/u>"},{"name":"Precedence","value":"bulk"}]}}
+        """#
+        let transport = StubTransport { request in
+            switch request.url!.lastPathComponent {
+            case "m1": .json(letter)
+            case "m2": .json(Fixture.shortMessage(id: "m2"))
+            default: .json(#"{"error":{"code":404,"message":"Not Found"}}"#, status: 404)
+            }
+        }
+        let backend = try makeBackend(transport: transport, store: InMemoryTokenStore(validTokens()))
+        #expect(backend.capabilities.listHeaderBatch > 0)
+        let found = try await backend.fetchListHeaders([.init("m1"), .init("m2"), .init("gone")])
+        #expect(found == [.init("m1"): ListHeaders(listID: "letter.weekly.example", offersUnsubscribe: true, isBulk: true), .init("m2"): ListHeaders()])
+        #expect(transport.requests.allSatisfy { $0.query("format") == ["metadata"] })
     }
 
     @Test func allMailAndTrashQueries() async throws {
