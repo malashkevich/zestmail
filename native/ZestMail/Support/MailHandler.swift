@@ -9,7 +9,7 @@ protocol MailHandlerService: AnyObject {
     var appName: String? { get }
     /// macOS asks the user itself, and may refuse.
     func makeDefault() async throws
-    /// Opens the place where the user chooses the app by hand: the settings of Mail.
+    /// Opens the place where the user chooses the app by hand: the General tab of the settings of Mail.
     func openChooser()
 }
 
@@ -46,7 +46,12 @@ final class SystemMailHandler: MailHandlerService {
         return false
     }
 
+    /// Mail's own link to the General tab of its settings, where "Default email reader" is. Apple does not document it.
+    private static let mailGeneralSettings = URL(string: "mail-pref-pane://generalpref")
+
     func openChooser() {
+        if let link = Self.mailGeneralSettings, NSWorkspace.shared.open(link) { return }
+        // Without the link the user at least gets Mail in front, and the row says where to go from there.
         guard let mail = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.mail") else { return }
         NSWorkspace.shared.openApplication(at: mail, configuration: NSWorkspace.OpenConfiguration())
     }

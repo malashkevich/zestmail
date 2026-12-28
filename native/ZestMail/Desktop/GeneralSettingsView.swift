@@ -58,7 +58,7 @@ struct GeneralSettingsView: View {
                             detail: mailHandlerDetail, detailColor: mailHandler.error == nil ? Theme.Palette.textSecondary : Theme.Palette.danger) {
                     if !mailHandler.isThisApp {
                         if mailHandler.isChosenByHand {
-                            Button("Open Mail…") { mailHandler.openChooser() }.settingsButton()
+                            Button("Open Mail Settings…") { mailHandler.openChooser() }.settingsButton()
                         } else {
                             Button("Make Default…") { Task { await mailHandler.makeDefault() } }
                                 .settingsButton()
@@ -101,7 +101,7 @@ struct GeneralSettingsView: View {
         if let error = mailHandler.error { return "Couldn’t change this setting. \(error)" }
         if mailHandler.isThisApp { return "Links to email addresses open a new message here." }
         // The sandbox does not let the app change it; the only place of this setting in macOS is in Mail.
-        if mailHandler.isChosenByHand { return "In Mail, choose Settings → General → Default email reader → \(Brand.name)." }
+        if mailHandler.isChosenByHand { return "macOS keeps this choice in Mail: General → Default email reader → \(Brand.name)." }
         return mailHandler.appName.map { "Now they open in \($0)." } ?? "No app is chosen for them now."
     }
 
