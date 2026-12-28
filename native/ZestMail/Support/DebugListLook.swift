@@ -5,8 +5,8 @@ import ZestCore
 import ZestStore
 
 // `-debug-list-look`: pictures of the message list and nothing else, for work on how it looks. The Smart inbox with and
-// without an open conversation, the Classic one, compact rows, another mailbox, a search; each in the light theme and the dark
-// one. Meant for the demo (`-fake`), with `-debug-unseen`.
+// without an open conversation, the Classic one, compact rows, another mailbox, a search, the banners at the bottom; each in the light
+// theme and the dark one. Meant for the demo (`-fake`), with `-debug-unseen`.
 extension DebugSupport {
     static func listLookScenario(model: AppModel) async {
         try? FileManager.default.removeItem(at: outputFolder)
@@ -58,6 +58,11 @@ extension DebugSupport {
         _ = await wait(seconds: 5) { !session.search.results.isEmpty }
         await shoot("look-search")
         session.search.clear()
+
+        // What went wrong and what was done, in one stack at the bottom of the window.
+        session.showActionToast("Archived", canUndo: true)
+        session.showNotice("Couldn’t move “Q4 report and notes”. The server is not answering.")
+        await shoot("look-notice")
 
         NSApp.appearance = nil
         log("DONE")

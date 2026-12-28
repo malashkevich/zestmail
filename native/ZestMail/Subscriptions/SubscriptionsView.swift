@@ -68,19 +68,23 @@ private struct SubscriptionsTable: View {
         }
         .onAppear { lists.start() }
         .onDisappear { lists.stop() }
-        .overlay(alignment: .top) {
-            NoticeOverlay(text: session.notice).padding(.top, Theme.Layout.headerHeight + Theme.Space.s)
-        }
         .overlay(alignment: .bottom) {
-            ZStack {
+            VStack(spacing: Theme.Space.s) {
+                if let notice = session.notice {
+                    NoticeBanner(text: notice)
+                        .id(notice)
+                        .transition(.banner(from: .bottom))
+                }
                 if let toast = session.actionToast {
                     ActionToast(state: toast) { session.undoLastAction() }
                         .id(toast.id)
                         .transition(.banner(from: .bottom))
                 }
             }
+            .padding(.horizontal, Theme.Space.l)
             .padding(.bottom, 40)
             .motion(Motion.standard, value: session.actionToast)
+            .motion(Motion.standard, value: session.notice)
         }
         .background {
             // The main window has ⌘Z of its own. In the field it belongs to the text.

@@ -263,40 +263,23 @@ struct WindowDragArea: View {
     }
 }
 
-/// A short message over the window (for example, "the action failed").
+/// A short message that something went wrong (for example, "the action failed"). It looks like the other banners at the bottom
+/// of the window and stands in the same stack; the mark tells it from a banner of something done.
 struct NoticeBanner: View {
     let text: String
 
     var body: some View {
         HStack(spacing: Theme.Space.s) {
             Image(systemName: "exclamationmark.circle")
-                .font(Theme.Font.smallIcon)
                 .foregroundStyle(Theme.Palette.flag)
             Text(text)
-                .font(Theme.Font.smallMedium)
-                .foregroundStyle(Theme.Palette.sidebarTextStrong)
                 .lineLimit(2)
+                .multilineTextAlignment(.leading)
         }
-        .padding(.horizontal, Theme.Space.m)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sidebarSelected))
-        .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
-            .strokeBorder(Theme.Palette.sidebarHairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+        .padding(.vertical, Theme.Space.s)
+        .toastFrame()
+        .frame(maxWidth: 520)
         .accessibilityElement(children: .combine)
-    }
-}
-
-/// The place of a notice at an edge of the window. The next notice takes the place of the one that is there.
-struct NoticeOverlay: View {
-    let text: String?
-    var edge = VerticalEdge.top
-
-    var body: some View {
-        ZStack {
-            if let text { NoticeBanner(text: text).id(text).transition(.banner(from: edge)) }
-        }
-        .motion(Motion.standard, value: text)
     }
 }
 
@@ -307,7 +290,8 @@ extension View {
             .font(.system(size: 14, weight: .medium))
             .foregroundStyle(Theme.Palette.sidebarTextStrong)
             .padding(.horizontal, Theme.Space.xl)
-            .frame(height: 44)
+            // A notice may take two lines; everything else is one line and stays this high.
+            .frame(minHeight: 44)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.large).fill(Theme.Palette.sidebarSelected))
             .overlay(RoundedRectangle(cornerRadius: Theme.Radius.large)
                 .strokeBorder(Theme.Palette.sidebarHairline, lineWidth: 1))

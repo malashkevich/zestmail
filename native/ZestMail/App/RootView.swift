@@ -80,11 +80,6 @@ struct MainView: View {
                     .frame(minWidth: Theme.Layout.readerMinWidth, maxWidth: .infinity)
             }
         }
-        .overlay(alignment: .top) {
-            // The calendar shows its own notices; an answer given from a message has nowhere else to complain.
-            NoticeOverlay(text: session.notice ?? (model.section == .mail ? model.calendar?.editor.notice : nil))
-                .padding(.top, Theme.Layout.headerHeight + Theme.Space.s)
-        }
         .modifier(DeletionAlert(session: session))
         .modifier(BlockAlert(session: session))
         .modifier(MailboxQuestionAlert(session: session))
@@ -93,6 +88,12 @@ struct MainView: View {
             // In the middle of the window, where the eyes are. A message may have been sent from another mailbox's window: it can be
             // taken back from here too.
             VStack(spacing: Theme.Space.s) {
+                // What went wrong, in the mail or in the calendar: in the same place as what was done.
+                if let notice {
+                    NoticeBanner(text: notice)
+                        .id(notice)
+                        .transition(.banner(from: .bottom))
+                }
                 if let toast = calendarToast {
                     CalendarToast(toast: toast) { Task { await model.calendar?.editor.undo() } }
                         .transition(.banner(from: .bottom))
@@ -116,6 +117,7 @@ struct MainView: View {
             .motion(Motion.standard, value: outgoing.map(\.toast))
             .motion(Motion.standard, value: calendarToast)
             .motion(Motion.standard, value: session.actionToast)
+            .motion(Motion.standard, value: notice)
         }
         .overlay { MailDragOverlay(drag: session.drag) }
         .overlay { PaletteOverlay(palette: model.palette) }
@@ -123,6 +125,7 @@ struct MainView: View {
 
     /// In the mail too: an invitation is answered there, and the way back must not disappear with the section.
     private var calendarToast: CalendarEditor.Toast? { model.calendar?.editor.toast }
+    private var notice: String? { session.notice ?? model.calendar?.editor.notice }
 
     private var outgoing: [MailSession] { model.sessions.filter { $0.toast != nil } }
 

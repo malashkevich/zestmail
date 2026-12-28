@@ -45,12 +45,6 @@ struct CalendarView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(Theme.Palette.card)
-        // At the bottom: the top may be taken by the bars of `notices`.
-        .overlay(alignment: .bottom) {
-            NoticeOverlay(text: calendar.editor.notice, edge: .bottom)
-                .frame(maxWidth: 460)
-                .padding(.bottom, Theme.Space.l)
-        }
         .sheet(item: Bindable(calendar.editor).form) { EventEditorView(calendar: calendar, form: $0) }
     }
 
