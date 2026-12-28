@@ -52,6 +52,7 @@ enum DebugSupport {
         if arguments.contains("-debug-people") { Task { await peopleScenario(model: model) } }
         if arguments.contains("-debug-perf") { Task { await performanceScenario(model: model) } }
         if arguments.contains("-debug-list-look") { Task { await listLookScenario(model: model) } }
+        if arguments.contains("-debug-notification-access") { Task { await notificationAccessScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
     }

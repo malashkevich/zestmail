@@ -220,7 +220,8 @@ extension DebugSupport {
         let handler = model.mailHandler
         check("mailto: not the default app in the demo", !handler.isThisApp && handler.appName != nil)
         func picture(_ name: String) {
-            let host = NSHostingView(rootView: GeneralSettingsView(preferences: model.preferences, loginItem: model.loginItem, mailHandler: handler)
+            let host = NSHostingView(rootView: GeneralSettingsView(preferences: model.preferences, loginItem: model.loginItem, mailHandler: handler,
+                                                                     access: model.notificationAccess)
                 .frame(width: 700, height: 860).background(Theme.Palette.canvas))
             host.frame = NSRect(x: 0, y: 0, width: 700, height: 860)
             host.layoutSubtreeIfNeeded()

@@ -31,6 +31,7 @@ struct AppEnvironment {
     /// The demo HubSpot: it never touches the network. Connected in the first demo mailbox only.
     var fakeHubspot: FakeHubspot?
     var notifications: any NotificationCenterClient
+    var notificationAccess: any NotificationAccessService
     var loginItem: any LoginItemService
     var mailHandler: any MailHandlerService
     /// The demo sends no requests to unsubscribe.
@@ -106,6 +107,7 @@ struct AppEnvironment {
             fakeHubspot: hubspot,
             // The demo shows nothing to the user and does not change the system.
             notifications: FakeNotificationCenter(),
+            notificationAccess: FakeNotificationAccess(),
             loginItem: FakeLoginItemService(),
             mailHandler: FakeMailHandler(),
             demoUnsubscribe: DemoUnsubscribe())
@@ -133,6 +135,7 @@ struct AppEnvironment {
         // Support/ZestMail.
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
+        let notifications = SystemNotifications()
         return AppEnvironment(
             providers: [AccountProvider(
                 title: "Google", shortName: "Google", detail: "Gmail or Google Workspace", systemImage: "envelope",
@@ -153,7 +156,8 @@ struct AppEnvironment {
             settings: .standard,
             fakeConnector: nil,
             makeHubspot: hubspot(info: info),
-            notifications: SystemNotifications(),
+            notifications: notifications,
+            notificationAccess: notifications,
             loginItem: SystemLoginItem(),
             mailHandler: SystemMailHandler())
     }

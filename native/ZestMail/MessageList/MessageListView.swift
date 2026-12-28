@@ -1,3 +1,4 @@
+import AppKit
 import ZestCore
 import ZestSearch
 import ZestSmartInbox
@@ -26,6 +27,11 @@ struct MessageListView: View {
             } else if let error = list.refreshError, !session.search.isActive, session.status.connection != .offline {
                 // The status line in the sidebar already tells about the missing network.
                 ProblemBar(text: error, button: "Try Again") { list.retry() }
+            } else if session.preferences.value.mailNotifications, let blocked = model.notificationAccess.blocked {
+                // The user wants to hear about new mail, and macOS will not show it.
+                ProblemBar(text: "Notifications are off in macOS.", button: blocked == .notAsked ? "Allow…" : "Turn On…") {
+                    if blocked == .notAsked { Task { await model.notificationAccess.ask() } } else { NotificationAccess.openSystemSettings() }
+                }
             }
             if session.isShowingInboxMode { InboxModeBar(session: session) }
             if session.isShowingSplits { SplitStrip(session: session) }
@@ -61,6 +67,18 @@ struct MessageListView: View {
         .onChange(of: session.place) { focus = .list }
         .onChange(of: session.focusRequest.number) { focus = session.focusRequest.field }
         .onChange(of: session.status.lastSyncedAt) { list.retryIfFailed() }
+        .task {
+            // While macOS is asking the user, its answer comes without a word to the app.
+            while !Task.isCancelled {
+                await model.notificationAccess.refresh()
+                guard model.notificationAccess.permission == .notAsked else { break }
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+        // The user may be coming back from System Settings.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await model.notificationAccess.refresh() }
+        }
     }
 
     /// Something else is in the place of the mailbox's messages.

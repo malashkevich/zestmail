@@ -8,6 +8,7 @@ struct GeneralSettingsView: View {
     @Bindable var preferences: PreferencesModel
     let loginItem: LoginItem
     let mailHandler: MailHandler
+    let access: NotificationAccess
     var sessions: [MailSession] = []
 
     var body: some View {
@@ -30,8 +31,24 @@ struct GeneralSettingsView: View {
                                isOn: $preferences.value.importantNotificationsOnly)
                     .disabled(!preferences.value.mailNotifications)
                 SettingsToggle(title: "Show the unread count on the Dock icon", isOn: $preferences.value.dockBadge)
-                SettingsRow(title: "Banners and sound", detail: "How notifications look is set in System Settings.") {
-                    Button("Notification Settings…", action: openNotificationSettings).settingsButton()
+                // What macOS itself allows: with notifications turned off there, the switches above change nothing.
+                SettingsRow(title: access.title, detail: access.detail,
+                            detailColor: access.isProblem ? Theme.Palette.danger : Theme.Palette.textSecondary) {
+                    HStack(spacing: Theme.Space.s) {
+                        switch access.permission {
+                        case .notAsked:
+                            Button("Allow Notifications…") { Task { await access.ask() } }.settingsButton()
+                        case .denied:
+                            Button("Open System Settings…", action: openNotificationSettings).settingsButton()
+                        case .quiet:
+                            Button("Send Test") { Task { await access.sendTest() } }.settingsButton()
+                            Button("Open System Settings…", action: openNotificationSettings).settingsButton()
+                        case .allowed, nil:
+                            Button("Send Test") { Task { await access.sendTest() } }.settingsButton()
+                            Button("Notification Settings…", action: openNotificationSettings).settingsButton()
+                        }
+                    }
+                    .disabled(access.isBusy)
                 }
             }
             SenderNotificationSettings(sessions: sessions)
@@ -67,10 +84,12 @@ struct GeneralSettingsView: View {
             loginItem.refresh()
             mailHandler.refresh()
         }
+        .task { await access.refresh() }
         // The user may be coming back from System Settings.
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             loginItem.refresh()
             mailHandler.refresh()
+            Task { await access.refresh() }
         }
     }
 
@@ -80,11 +99,7 @@ struct GeneralSettingsView: View {
         return mailHandler.appName.map { "Now they open in \($0)." } ?? "No app is chosen for them now."
     }
 
-    private func openNotificationSettings() {
-        let id = Bundle.main.bundleIdentifier ?? ""
-        guard let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=\(id)") else { return }
-        NSWorkspace.shared.open(url)
-    }
+    private func openNotificationSettings() { NotificationAccess.openSystemSettings() }
 }
 
 /// A small picture of the main window in one of the themes.

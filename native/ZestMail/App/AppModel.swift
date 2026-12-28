@@ -70,6 +70,7 @@ final class AppModel {
     let environment: AppEnvironment
     let loginItem: LoginItem
     let mailHandler: MailHandler
+    let notificationAccess: NotificationAccess
     let preferences: PreferencesModel
     /// Brings the main window back, even if the user has closed it. Set by the window itself.
     var showMainWindow: () -> Void = {}
@@ -112,6 +113,7 @@ final class AppModel {
         signIn = AccountSignIn(providers: environment.providers)
         loginItem = LoginItem(service: environment.loginItem)
         mailHandler = MailHandler(service: environment.mailHandler)
+        notificationAccess = NotificationAccess(service: environment.notificationAccess)
         preferences = PreferencesModel(settings: environment.settings)
         palette.attach(self)
         preferences.onChange = { [weak self] in self?.preferencesChanged(from: $0) }

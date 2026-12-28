@@ -16,6 +16,7 @@ struct NotificationResponse {
 final class SystemNotifications: NSObject, NotificationCenterClient {
     private static let messageCategory = "message", callCategory = "call"
     private nonisolated static let urlKey = "url"
+    private nonisolated static let testIdentifier = "test"
     private let center = UNUserNotificationCenter.current()
     var onResponse: (NotificationResponse) -> Void = { _ in }
 
@@ -75,6 +76,38 @@ final class SystemNotifications: NSObject, NotificationCenterClient {
     }
 }
 
+extension SystemNotifications: NotificationAccessService {
+    func permission() async -> NotificationPermission {
+        await withCheckedContinuation { continuation in
+            center.getNotificationSettings { settings in
+                continuation.resume(returning: Self.permission(settings.authorizationStatus, alert: settings.alertSetting, style: settings.alertStyle))
+            }
+        }
+    }
+
+    private nonisolated static func permission(_ status: UNAuthorizationStatus, alert: UNNotificationSetting,
+                                               style: UNAlertStyle) -> NotificationPermission {
+        switch status {
+        case .notDetermined: .notAsked
+        case .denied: .denied
+        default: alert == .enabled && style != .none ? .allowed : .quiet
+        }
+    }
+
+    func ask() async throws {
+        _ = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+    }
+
+    func sendTest() async throws {
+        let content = UNMutableNotificationContent()
+        content.title = "Notifications work"
+        content.body = "This is how \(Brand.name) tells you about new mail."
+        content.sound = .default
+        center.removeDeliveredNotifications(withIdentifiers: [Self.testIdentifier])
+        try await center.add(UNNotificationRequest(identifier: Self.testIdentifier, content: content, trigger: nil))
+    }
+}
+
 extension SystemNotifications: UNUserNotificationCenterDelegate {
     /// While the user is in the app, the message is already in front of them: no banner and no sound, only a line in
     /// Notification Center, which goes away once the message is read. An event is not: its reminder always comes in full.
@@ -82,6 +115,8 @@ extension SystemNotifications: UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
         if case .event? = NotificationTarget(identifier: notification.request.identifier) { return [.banner, .list, .sound] }
+        // The user has just asked to see one.
+        if notification.request.identifier == Self.testIdentifier { return [.banner, .list, .sound] }
         return await NSApplication.shared.isActive ? [.list] : [.banner, .list, .sound]
     }
 
