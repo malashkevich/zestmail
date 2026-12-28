@@ -1,11 +1,15 @@
 import SwiftUI
 import ZestStore
 
-/// The banner at the bottom of the window after "Send": an Undo button while the message can be taken back,
-/// then a confirmation.
+/// The banner at the bottom of the window after "Send": a turning ring until the message is sent, with an Undo button while it can
+/// be taken back, then a confirmation.
 struct OutgoingToast: View {
     enum State: Equatable {
-        case queued(DraftID), sent
+        /// Can still be taken back.
+        case queued(DraftID)
+        /// On its way to the server.
+        case sending(DraftID)
+        case sent
     }
     let state: State
     /// Where it is sent from, if that mailbox is not the one on the screen.
@@ -16,11 +20,12 @@ struct OutgoingToast: View {
         HStack(spacing: Theme.Space.m) {
             switch state {
             case let .queued(id):
-                Text(mailbox.map { "Sending from \($0)…" } ?? "Sending…")
+                progress
                 Button("Undo") { undo(id) }
                     .buttonStyle(TextButtonStyle.banner)
                     .fontWeight(.semibold)
                     .help("Return the message to editing")
+            case .sending: progress
             case .sent:
                 Label { Text(mailbox.map { "Message sent from \($0)" } ?? "Message sent") } icon: {
                     SentMark()
@@ -28,6 +33,13 @@ struct OutgoingToast: View {
             }
         }
         .toastFrame()
+    }
+
+    private var progress: some View {
+        HStack(spacing: Theme.Space.s) {
+            ActivityRing(tint: Theme.Palette.zest)
+            Text(mailbox.map { "Sending from \($0)…" } ?? "Sending…").lineLimit(1)
+        }
     }
 }
 

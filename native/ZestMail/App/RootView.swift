@@ -89,9 +89,10 @@ struct MainView: View {
         .modifier(BlockAlert(session: session))
         .modifier(MailboxQuestionAlert(session: session))
         .modifier(SplitDialogs(session: session))
-        .overlay(alignment: .bottomLeading) {
-            // A message may have been sent from another mailbox's window: it can be taken back from here too.
-            VStack(alignment: .leading, spacing: Theme.Space.s) {
+        .overlay(alignment: .bottom) {
+            // In the middle of the window, where the eyes are. A message may have been sent from another mailbox's window: it can be
+            // taken back from here too.
+            VStack(spacing: Theme.Space.s) {
                 if let toast = calendarToast {
                     CalendarToast(toast: toast) { Task { await model.calendar?.editor.undo() } }
                         .transition(.banner(from: .bottom))
@@ -108,9 +109,9 @@ struct MainView: View {
                     }
                 }
             }
-            .padding(.leading, Theme.Space.l)
-            // Above the status line.
-            .padding(.bottom, 40)
+            .padding(.horizontal, Theme.Space.l)
+            // Above the status line and the reply dock.
+            .padding(.bottom, 72)
             // On the banners alone: the list and the reader change by the same action, and that is not theirs to animate.
             .motion(Motion.standard, value: outgoing.map(\.toast))
             .motion(Motion.standard, value: calendarToast)

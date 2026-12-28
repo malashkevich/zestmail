@@ -304,14 +304,37 @@ extension View {
     /// The look of a banner at the bottom of the window: dark in both themes, so lime is readable as text on it.
     func toastFrame() -> some View {
         self
-            .font(Theme.Font.bodyMedium)
+            .font(.system(size: 14, weight: .medium))
             .foregroundStyle(Theme.Palette.sidebarTextStrong)
-            .padding(.horizontal, Theme.Space.l)
-            .frame(height: 36)
-            .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sidebarSelected))
-            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
+            .padding(.horizontal, Theme.Space.xl)
+            .frame(height: 44)
+            .background(RoundedRectangle(cornerRadius: Theme.Radius.large).fill(Theme.Palette.sidebarSelected))
+            .overlay(RoundedRectangle(cornerRadius: Theme.Radius.large)
                 .strokeBorder(Theme.Palette.sidebarHairline, lineWidth: 1))
-            .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+            .shadow(color: .black.opacity(0.28), radius: 18, y: 6)
+    }
+}
+
+/// A turning ring: something is still on its way. The system's one takes its colour from the theme and is lost on a dark banner and
+/// on lime.
+struct ActivityRing: View {
+    var tint = Theme.Palette.accent
+    var size: CGFloat = 14
+
+    private static let turnTime = 0.9
+
+    var body: some View {
+        TimelineView(.animation) { context in
+            let turn = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: Self.turnTime) / Self.turnTime
+            ZStack {
+                Circle().stroke(tint.opacity(0.25), lineWidth: 2)
+                Circle().trim(from: 0, to: 0.3).stroke(tint, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(turn * 360))
+            }
+        }
+        .frame(width: size - 2, height: size - 2)
+        .padding(1)
+        .accessibilityHidden(true)
     }
 }
 

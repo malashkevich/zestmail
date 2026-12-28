@@ -150,8 +150,12 @@ struct ComposeView: View {
         HStack(spacing: Theme.Space.xs) {
             HStack(spacing: 2) {
                 Button(action: actions.send) {
-                    Label(model.isSending ? "Sending…" : sendTitle(archiving: model.archivesByDefault), systemImage: "paperplane.fill")
-                        .lineLimit(1)
+                    Label {
+                        Text(model.isSending ? "Sending…" : sendTitle(archiving: model.archivesByDefault))
+                    } icon: {
+                        if model.isSending { ActivityRing(tint: Theme.Palette.onZest, size: 13) } else { Image(systemName: "paperplane.fill") }
+                    }
+                    .lineLimit(1)
                 }
                 .buttonStyle(ZestButtonStyle())
                 .help(ActionHint.text(sendTitle(archiving: model.archivesByDefault), key: "⌘⏎"))

@@ -686,7 +686,12 @@ final class MailSession: Identifiable {
     }
 
     private func updateToast() {
-        guard case let .queued(id) = toast else { return }
+        let id: DraftID
+        switch toast {
+        case let .queued(queued): id = queued
+        case let .sending(sending): id = sending
+        case .sent, nil: return
+        }
         let draft = localDrafts.first { $0.id == id }
         switch draft?.state {
         case nil:
@@ -696,8 +701,12 @@ final class MailSession: Identifiable {
         case let .queued(at):
             // The time is up but the message was not sent (no network): from now on the status line tells about
             // it.
+            toast = .queued(id)
             hideToast(after: max(at.timeIntervalSinceNow, 0) + 1.5)
-        case .sending: break
+        case .sending:
+            // However long it takes: the banner stays until the message is sent.
+            toastTask?.cancel()
+            toast = .sending(id)
         case .checking, .failed, .editing: toast = nil
         }
     }
