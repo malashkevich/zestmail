@@ -37,9 +37,9 @@ final class ListRow {
 /// same, nothing in the list moves.
 enum ListItem: Equatable {
     case header(ListSection.Kind, count: Int, isCollapsed: Bool?)
-    /// `previous` is the row right above in the same section; nil for the first one. A section is a card: its header opens
+    /// `previous` is the row right above in the same section; nil for the first one. A section is a band of its own: its header opens
     /// it, or the first row where there is no header, and the last row closes it.
-    case row(ListRow, previous: ConversationKey?, opensCard: Bool, closesCard: Bool)
+    case row(ListRow, previous: ConversationKey?, opensSection: Bool, closesSection: Bool)
 
     static func == (a: ListItem, b: ListItem) -> Bool {
         switch (a, b) {
@@ -689,8 +689,8 @@ final class MessageListModel {
                     row = ListRow(key: key, message: message, category: category, reason: reason)
                 }
                 next.itemRows[key] = row
-                next.items.append(.row(row, previous: previous, opensCard: !hasHeaders && previous == nil,
-                                       closesCard: message.id == section.rows.last?.id))
+                next.items.append(.row(row, previous: previous, opensSection: !hasHeaders && previous == nil,
+                                       closesSection: message.id == section.rows.last?.id))
                 next.displayOrder.append(message.id)
                 previous = key
             }

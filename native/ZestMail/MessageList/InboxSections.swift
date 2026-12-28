@@ -35,7 +35,7 @@ extension InboxCategory {
     }
 }
 
-/// The top of the card of an inbox section. A click folds the section; the round button at the end marks all of it as read.
+/// The top of an inbox section. A click folds the section; the round button at the end marks all of it as read.
 /// In Classic mode it is only a title, as in every other mailbox.
 struct InboxSectionHeader: View {
     let kind: ListSection.Kind
@@ -59,9 +59,9 @@ struct InboxSectionHeader: View {
                     MarkSectionButton(title: kind.title, isEnabled: session.canMarkRead(kind)) { session.markRead(kind) }
                 }
             }
-            .padding(.leading, MessageRowView.cardInset)
+            .padding(.leading, MessageRowView.inset)
             // The button is as wide as it is easy to hit; its circle ends where the dates of the rows do.
-            .padding(.trailing, MessageRowView.cardInset + Theme.Space.m - MarkSectionButton.slack)
+            .padding(.trailing, MessageRowView.inset + Theme.Space.m - MarkSectionButton.slack)
             .frame(height: SectionBar.height)
             .contentShape(Rectangle())
             .overlay(alignment: .bottom) { if !isCollapsed { Hairline() } }

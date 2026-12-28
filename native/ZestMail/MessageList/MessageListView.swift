@@ -209,12 +209,12 @@ private struct RowStack: View, Equatable {
                 switch item {
                 case let .header(kind, count, isCollapsed):
                     InboxSectionHeader(kind: kind, count: count, isCollapsed: isCollapsed, session: session)
-                        .cardSlice(top: true, bottom: isCollapsed == true)
+                        .sectionSlice(top: true, bottom: isCollapsed == true)
                         .travels()
-                case let .row(row, previous, opensCard, closesCard):
+                case let .row(row, previous, opensSection, closesSection):
                     MailboxRow(row: row, previous: previous, showRecipients: showRecipients, day: day, session: session, focus: focus)
                         .equatable()
-                        .cardSlice(top: opensCard, bottom: closesCard)
+                        .sectionSlice(top: opensSection, bottom: closesSection)
                         .travels()
                         .zIndex(list.travellers.contains(row.key) ? 1 : 0)
                 }
@@ -335,36 +335,36 @@ private struct SearchRows: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if !search.completions.isEmpty {
-                        SectionBar(title: "Filters").cardSlice(top: true)
+                        SectionBar(title: "Filters").sectionSlice(top: true)
                         ForEach(Array(search.completions.enumerated()), id: \.element.id) { index, completion in
                             SearchCompletionRow(completion: completion, isHighlighted: search.highlightedSuggestion == index) {
                                 search.choose(completion)
                                 focus.wrappedValue = .search
                             }
-                            .cardSlice(bottom: index == search.completions.count - 1)
+                            .sectionSlice(bottom: index == search.completions.count - 1)
                         }
                     }
                     if !search.suggestions.isEmpty {
-                        SectionBar(title: "People").cardSlice(top: true)
+                        SectionBar(title: "People").sectionSlice(top: true)
                         ForEach(Array(search.suggestions.enumerated()), id: \.element.id) { index, suggestion in
                             SuggestionRow(suggestion: suggestion, isHighlighted: search.highlightedSuggestion == index + search.completions.count,
                                           choose: { search.choose(suggestion); focus.wrappedValue = .search },
                                           write: { session.compose(to: suggestion.person) })
-                                .cardSlice(bottom: index == search.suggestions.count - 1)
+                                .sectionSlice(bottom: index == search.suggestions.count - 1)
                         }
                     }
                     ForEach(items(search)) { item in
                         switch item {
-                        case let .header(section): header(section).cardSlice(top: true)
+                        case let .header(section): header(section).sectionSlice(top: true)
                         case let .hit(hit, previous, edges):
                             row(hit.row, previous: previous, note: note(hit), highlighter: highlighter,
                                 matches: hit.others.isEmpty ? nil : .init(
                                     count: hit.others.count, isExpanded: search.expanded.contains(hit.id),
                                     toggle: { search.toggleExpanded(hit.id) }))
-                                .cardSlice(top: edges.top, bottom: edges.bottom)
+                                .sectionSlice(top: edges.top, bottom: edges.bottom)
                         case let .other(message, previous, edges):
                             row(message, previous: previous, highlighter: highlighter).padding(.leading, Theme.Space.l)
-                                .cardSlice(top: edges.top, bottom: edges.bottom)
+                                .sectionSlice(top: edges.top, bottom: edges.bottom)
                         }
                     }
                     if !search.results.isEmpty { ServerFooter(search: search) }
@@ -387,7 +387,7 @@ private struct SearchRows: View {
 
     private enum Item: Identifiable {
         case header(SearchResultRow.Section)
-        /// `previous` is the row right above in the same section; nil for the first one. `edges` says whether the card of the
+        /// `previous` is the row right above in the same section; nil for the first one. `edges` says whether the band of the
         /// section starts or ends with the row.
         case hit(SearchHit, previous: MessageID?, edges: Edges)
         /// One more found message of the same conversation.
@@ -405,7 +405,7 @@ private struct SearchRows: View {
             var bottom = false
         }
 
-        /// The same row at the end of its card.
+        /// The same row at the end of its section.
         var closing: Item {
             switch self {
             case .header: self
@@ -425,7 +425,7 @@ private struct SearchRows: View {
             if hasHeaders { items.append(.header(section)) }
             var previous: MessageID?
             for hit in hits {
-                // Without a header the first row opens the card.
+                // Without a header the first row opens the section.
                 items.append(.hit(hit, previous: previous, edges: .init(top: !hasHeaders && previous == nil)))
                 previous = hit.id
                 guard search.expanded.contains(hit.id) else { continue }
@@ -526,7 +526,7 @@ private struct SuggestionRow: View {
         .frame(height: 44)
         .background(RoundedRectangle(cornerRadius: MessageRowView.cornerRadius)
             .fill(isHighlighted ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : .clear)))
-        .padding(.horizontal, MessageRowView.cardInset)
+        .padding(.horizontal, MessageRowView.inset)
         .contentShape(Rectangle())
         .onTapGesture(perform: choose)
         .onHover { isHovered = $0 }
@@ -571,7 +571,7 @@ private struct ServerFooter: View {
 
 // MARK: - List parts
 
-/// The title of a section, at the top of its card: aligned with the text of the rows, a hairline under it.
+/// The title of a section, at the top of it: aligned with the text of the rows, a hairline under it.
 struct SectionBar: View {
     let title: String
     var count: Int?
@@ -591,8 +591,8 @@ struct SectionBar: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.leading, MessageRowView.cardInset + MessageRowView.gutter)
-        .padding(.trailing, MessageRowView.cardInset + Theme.Space.m)
+        .padding(.leading, MessageRowView.inset + MessageRowView.gutter)
+        .padding(.trailing, MessageRowView.inset + Theme.Space.m)
         .frame(height: Self.height)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
@@ -602,61 +602,26 @@ struct SectionBar: View {
     }
 }
 
-// MARK: - Cards
+// MARK: - Sections
 
 extension View {
-    /// A part of the card of a section. The list is flat, so every header and row draws its own piece: the first one rounds
-    /// the top and stands apart from the card above, the last one rounds the bottom.
-    func cardSlice(top: Bool = false, bottom: Bool = false) -> some View {
-        modifier(CardSlice(top: top, bottom: bottom))
+    /// A part of a section. A section is a band across the column, lighter than the list background, with a hairline above
+    /// and below and a gap before it. The list is flat, so every header and row draws its own piece of the band.
+    func sectionSlice(top: Bool = false, bottom: Bool = false) -> some View {
+        modifier(SectionSlice(top: top, bottom: bottom))
     }
 }
 
-private struct CardSlice: ViewModifier {
+private struct SectionSlice: ViewModifier {
     let top: Bool
     let bottom: Bool
 
     func body(content: Content) -> some View {
-        let radius = MessageRowView.cardRadius
         content
-            .background {
-                UnevenRoundedRectangle(topLeadingRadius: top ? radius : 0, bottomLeadingRadius: bottom ? radius : 0,
-                                       bottomTrailingRadius: bottom ? radius : 0, topTrailingRadius: top ? radius : 0)
-                    .fill(Theme.Palette.card)
-                CardEdge(top: top, bottom: bottom).stroke(Theme.Palette.hairline, lineWidth: 1)
-            }
-            .padding(.horizontal, MessageRowView.cardMargin)
+            .background(Theme.Palette.card)
+            .overlay(alignment: .top) { if top { Hairline() } }
+            .overlay(alignment: .bottom) { if bottom { Hairline() } }
             .padding(.top, top ? Theme.Space.s : 0)
-    }
-}
-
-/// The outline of a piece of a card: its sides, and the top or the bottom where the card starts or ends there.
-private struct CardEdge: Shape {
-    let top: Bool
-    let bottom: Bool
-
-    func path(in rect: CGRect) -> Path {
-        // Half a point in, so that the line is inside the card and sharp.
-        let minX = rect.minX + 0.5, maxX = rect.maxX - 0.5
-        let minY = rect.minY + (top ? 0.5 : 0), maxY = rect.maxY - (bottom ? 0.5 : 0)
-        let radius = MessageRowView.cardRadius - 0.5
-        var path = Path()
-        path.move(to: CGPoint(x: minX, y: bottom ? maxY - radius : maxY))
-        path.addLine(to: CGPoint(x: minX, y: top ? minY + radius : minY))
-        if top {
-            path.addArc(tangent1End: CGPoint(x: minX, y: minY), tangent2End: CGPoint(x: minX + radius, y: minY), radius: radius)
-            path.addLine(to: CGPoint(x: maxX - radius, y: minY))
-            path.addArc(tangent1End: CGPoint(x: maxX, y: minY), tangent2End: CGPoint(x: maxX, y: minY + radius), radius: radius)
-        } else {
-            path.move(to: CGPoint(x: maxX, y: minY))
-        }
-        path.addLine(to: CGPoint(x: maxX, y: bottom ? maxY - radius : maxY))
-        if bottom {
-            path.addArc(tangent1End: CGPoint(x: maxX, y: maxY), tangent2End: CGPoint(x: maxX - radius, y: maxY), radius: radius)
-            path.addLine(to: CGPoint(x: minX + radius, y: maxY))
-            path.addArc(tangent1End: CGPoint(x: minX, y: maxY), tangent2End: CGPoint(x: minX, y: maxY - radius), radius: radius)
-        }
-        return path
     }
 }
 

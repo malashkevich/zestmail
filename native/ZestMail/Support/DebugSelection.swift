@@ -125,7 +125,7 @@ private struct SelectionScene {
         await Debug.pause()
         Debug.snapshotWindows(named: "selection-mouse")
         await Debug.snapshotDark(named: "selection-mouse-dark")
-        // A chosen row of the second card, whether or not the conversation that was open has left the first one by now.
+        // A chosen row of the second section, whether or not the conversation that was open has left the first one by now.
         await click(CGPoint(x: x, y: Debug.firstRowY + 3.6 * Debug.rowHeight), .command)
         Debug.check("selection: ⇧-click takes a range, ⌘-click removes one", range >= 3 && count == range - 1, "\(range) → \(count)")
         await click(CGPoint(x: x, y: Debug.firstRowY))

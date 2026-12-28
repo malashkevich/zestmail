@@ -43,22 +43,17 @@ struct MessageRowView: View {
     private var isCompact: Bool { session.preferences.value.listDensity == .compact }
     private var commands: RowCommands { RowCommands(session: session, row: row) }
 
-    /// A section of the list is a card, set in from the column edges as far as the search field above it.
-    static let cardMargin: CGFloat = 12
-    static let cardRadius: CGFloat = 12
-    /// The selected and hovered background is a rounded rectangle set in from the edges of the card.
-    static let cardInset: CGFloat = 4
-    /// The same background, from the column edges: bars above the list line up with it.
-    static let inset: CGFloat = cardMargin + cardInset
-    static let cornerRadius: CGFloat = cardRadius - cardInset
+    /// The selected and hovered background is a rounded rectangle set in from the column edges.
+    static let inset: CGFloat = 8
+    static let cornerRadius: CGFloat = 9
     /// The left gutter of a row, where the unread dot is. Section titles line up with the text after it.
-    static let gutter: CGFloat = 18
+    static let gutter: CGFloat = 20
 
     var body: some View {
         let _ = PerfCount.note(.rowBody)
         HStack(alignment: .top, spacing: 0) {
             mark
-            VStack(alignment: .leading, spacing: isCompact ? 2 : 3) {
+            VStack(alignment: .leading, spacing: isCompact ? 2 : 4) {
                 titleLine
                 subjectLine
                 if !isCompact {
@@ -74,7 +69,7 @@ struct MessageRowView: View {
             }
         }
         .padding(.trailing, Theme.Space.m)
-        .padding(.vertical, isCompact ? 6 : 10)
+        .padding(.vertical, isCompact ? 6 : 12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(RowFrame(isSelected: isSelected, isUnread: isUnread, hasCursor: hasCursor, showsDivider: showsDivider, commands: commands))
         .contextMenu { RowMenu(commands: commands) }
@@ -82,33 +77,30 @@ struct MessageRowView: View {
         .draggableToSidebar(row, session: session)
     }
 
-    /// The unread dot; once it is out, what kind of mail it was, in Seen.
+    /// The unread dot, in the column where the symbols of the sections are.
     private var mark: some View {
-        ZStack(alignment: .top) {
-            Circle()
-                .fill(Theme.Palette.accent)
-                .frame(width: 7, height: 7)
-                .padding(.leading, 6)
-                .padding(.top, 6)
-                .frame(width: Self.gutter, alignment: .leading)
-                .scaleEffect(isUnread ? 1 : 0.4)
-                .opacity(isUnread ? 1 : 0)
-            if let category {
-                Image(systemName: category.symbol)
-                    .font(.system(size: 9.5, weight: .semibold))
-                    .foregroundStyle(Theme.Palette.textTertiary)
-                    .frame(width: Self.gutter, height: 18)
-                    .transition(.opacity)
-                    .help(category.title)
-            }
-        }
-        .frame(width: Self.gutter)
-        .motion(Motion.quick, value: isUnread)
-        .accessibilityHidden(true)
+        Circle()
+            .fill(Theme.Palette.accent)
+            .frame(width: 7, height: 7)
+            .padding(.leading, 7)
+            .padding(.top, 5)
+            .frame(width: Self.gutter, alignment: .leading)
+            .scaleEffect(isUnread ? 1 : 0.4)
+            .opacity(isUnread ? 1 : 0)
+            .motion(Motion.quick, value: isUnread)
+            .accessibilityHidden(true)
     }
 
     private var titleLine: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
+            // What kind of mail it is, in Seen. It starts where the subject and the title of the section do.
+            if let category {
+                Image(systemName: category.symbol)
+                    .font(.system(size: 11.5, weight: .regular))
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .help(category.title)
+                    .accessibilityHidden(true)
+            }
             text(title)
                 .font(isUnread ? Theme.Font.rowSender : Theme.Font.rowSenderRead)
                 .foregroundStyle(Theme.Palette.textPrimary)
@@ -255,7 +247,7 @@ private struct RowFrame: ViewModifier {
                     Hairline().padding(.leading, MessageRowView.gutter).padding(.trailing, Theme.Space.m)
                 }
             }
-            .padding(.horizontal, MessageRowView.cardInset)
+            .padding(.horizontal, MessageRowView.inset)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
@@ -266,7 +258,7 @@ private struct RowFrame: ViewModifier {
                     if isHovered {
                         RowQuickActions(commands: commands)
                             .padding(.top, 6)
-                            .padding(.trailing, MessageRowView.cardInset + 6)
+                            .padding(.trailing, MessageRowView.inset + 6)
                             // For VoiceOver the row itself has the same actions.
                             .accessibilityHidden(true)
                             .transition(.opacity)

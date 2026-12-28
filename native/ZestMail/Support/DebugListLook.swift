@@ -31,6 +31,12 @@ extension DebugSupport {
         await shoot("look-smart-open")
         session.selectedMessageID = nil
 
+        // The sections of new mail folded, so that Seen with its marks of the kind of mail is in sight.
+        let folded = list.sections.filter { $0.kind != .seen && $0.isCollapsed == false }.map(\.kind)
+        for kind in folded { list.toggleCollapsed(kind) }
+        await shoot("look-smart-seen")
+        for kind in folded { list.toggleCollapsed(kind) }
+
         session.setInboxMode(.newest)
         try? await Task.sleep(for: .seconds(1))
         await shoot("look-classic")

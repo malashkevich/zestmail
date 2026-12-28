@@ -21,7 +21,7 @@ struct SchedulePlaceView: View {
                     .padding(.top, Theme.Space.s)
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     ScheduledRow(session: session, item: item, showsDivider: index > 0)
-                        .cardSlice(top: index == 0, bottom: index == items.count - 1)
+                        .sectionSlice(top: index == 0, bottom: index == items.count - 1)
                 }
             }
             .padding(.bottom, Theme.Space.s)
@@ -89,7 +89,7 @@ private struct ScheduledRow: View {
         .overlay(alignment: .top) {
             if showsDivider { Hairline().padding(.leading, MessageRowView.gutter).padding(.trailing, Theme.Space.m) }
         }
-        .padding(.horizontal, MessageRowView.cardInset)
+        .padding(.horizontal, MessageRowView.inset)
         .contentShape(Rectangle())
         .onTapGesture { if let message = item.message { session.openConversation(message) } }
         .trackingHover($isHovered)

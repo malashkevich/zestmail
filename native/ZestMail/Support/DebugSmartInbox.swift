@@ -15,10 +15,10 @@ import ZestStore
 // pictures of the list, `film-*`.
 extension DebugSupport {
     /// The middle of the first conversation in Inbox, from the top of the window: under the search, the switch and the header
-    /// of the first card.
-    static let firstRowY: CGFloat = 163
+    /// of the first section.
+    static let firstRowY: CGFloat = 166
     /// How far apart the rows of the list are.
-    static let rowHeight: CGFloat = 73
+    static let rowHeight: CGFloat = 80
 
     static func smartInboxScenario(model: AppModel) async {
         try? FileManager.default.removeItem(at: outputFolder)
@@ -187,7 +187,8 @@ private struct SmartInboxScene {
         await settled()
 
         // The round button itself, of the first section.
-        await click(CGPoint(x: 547, y: 108))
+        // Inside the button whether or not a scroller that is always visible takes room at the edge of the column.
+        await click(CGPoint(x: 564, y: 108))
         await film("button")
         let isClicked = await Debug.wait(seconds: 5) { list.section(.important) == nil && session.lastUndoTitle == "Mark Important as Read" }
         await settled()
