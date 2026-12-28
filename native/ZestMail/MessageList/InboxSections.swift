@@ -38,7 +38,10 @@ extension InboxCategory {
 /// Over a section of the inbox. A click folds the section; the round button at the end marks all of it as read. In Classic
 /// mode it is only a title, as in every other mailbox.
 struct InboxSectionHeader: View {
-    let section: ListSection
+    let kind: ListSection.Kind
+    let count: Int
+    /// nil: it can't be folded.
+    let isCollapsed: Bool?
     let session: MailSession
 
     @State private var isHovered = false
@@ -46,16 +49,16 @@ struct InboxSectionHeader: View {
     static let height: CGFloat = 32
 
     var body: some View {
-        if let isCollapsed = section.isCollapsed {
+        if let isCollapsed {
             HStack(spacing: 0) {
-                Button { session.messageList.toggleCollapsed(section.kind) } label: { label(isCollapsed) }
+                Button { session.messageList.toggleCollapsed(kind) } label: { label(isCollapsed) }
                     .buttonStyle(.plain)
                     .help(isCollapsed ? "Show Messages" : "Hide Messages")
                     .accessibilityElement(children: .combine)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityValue(isCollapsed ? "Collapsed" : "Expanded")
-                if MailSession.markableSections.contains(section.kind) {
-                    MarkSectionButton(title: section.kind.title, isEnabled: session.canMarkRead(section.kind)) { session.markRead(section.kind) }
+                if MailSession.markableSections.contains(kind) {
+                    MarkSectionButton(title: kind.title, isEnabled: session.canMarkRead(kind)) { session.markRead(kind) }
                 }
             }
             .padding(.leading, MessageRowView.inset)
@@ -65,25 +68,25 @@ struct InboxSectionHeader: View {
             .contentShape(Rectangle())
             .onHover { isHovered = $0 }
         } else {
-            SectionBar(title: section.kind.title, count: section.rows.count)
+            SectionBar(title: kind.title, count: count)
         }
     }
 
     private func label(_ isCollapsed: Bool) -> some View {
         HStack(spacing: 0) {
             // In the place of the unread dot of the rows, so the titles line up with the senders.
-            Image(systemName: section.kind.symbol)
+            Image(systemName: kind.symbol)
                 .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(section.kind == .seen ? Theme.Palette.textTertiary : Theme.Palette.accent)
+                .foregroundStyle(kind == .seen ? Theme.Palette.textTertiary : Theme.Palette.accent)
                 .frame(width: MessageRowView.gutter)
                 .accessibilityHidden(true)
-            Text(section.kind.title)
+            Text(kind.title)
                 .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(Theme.Palette.textSecondary)
-            Text("\(section.rows.count)")
+            Text("\(count)")
                 .font(Theme.Font.meta)
                 .foregroundStyle(Theme.Palette.textTertiary)
-                .contentTransition(.numericText(value: Double(section.rows.count)))
+                .contentTransition(.numericText(value: Double(count)))
                 .padding(.leading, 6)
             Image(systemName: "chevron.right")
                 .font(.system(size: 8, weight: .bold))

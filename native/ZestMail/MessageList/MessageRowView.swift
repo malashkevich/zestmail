@@ -9,6 +9,8 @@ struct MessageRowView: View {
     let showRecipients: Bool
     let isSelected: Bool
     let session: MailSession
+    /// The keyboard is on this row while several are being chosen.
+    var hasCursor = false
     /// Highlighting of the query words; nil outside search.
     var highlighter: SearchHighlighter?
     /// A note at the end of the row: why the message is important or how it matched the query.
@@ -20,14 +22,14 @@ struct MessageRowView: View {
     /// A hairline above the row. The list turns it off for the first row of a section and for the row under
     /// the selected one.
     var showsDivider = true
+    /// Today, which the date of the row depends on.
+    let day: Date
 
     struct Matches {
         var count: Int
         var isExpanded: Bool
-        var toggle: () -> Void
+        var toggle: @MainActor () -> Void
     }
-
-    @State private var isHovered = false
 
     private var title: String {
         if showRecipients {
@@ -39,7 +41,7 @@ struct MessageRowView: View {
 
     private var isUnread: Bool { !row.isRead }
     private var isCompact: Bool { session.preferences.value.listDensity == .compact }
-    private var actions: RowActions { RowActions(session: session) }
+    private var commands: RowCommands { RowCommands(session: session, row: row) }
 
     /// The selected and hovered background is a rounded rectangle set in from the column edges.
     static let inset: CGFloat = 8
@@ -69,47 +71,9 @@ struct MessageRowView: View {
         .padding(.top, isCompact ? 6 : 9)
         .padding(.bottom, isCompact ? 7 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: Self.cornerRadius)
-                .fill(isSelected ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : .clear))
-                // Only the pointer is eased: the selection follows the keys at once.
-                .motion(Motion.quick, value: isHovered)
-        }
-        .overlay {
-            // Where the keyboard is while several rows are being chosen.
-            if session.hasCursor(row.id) {
-                RoundedRectangle(cornerRadius: Self.cornerRadius).strokeBorder(Theme.Palette.accent, lineWidth: 1)
-            }
-        }
-        .overlay(alignment: .top) {
-            // A separator from the row above, set in to the text; not needed next to a selected or hovered row.
-            if showsDivider && !isSelected && !isHovered {
-                Hairline().padding(.leading, Self.gutter).padding(.trailing, Theme.Space.m)
-            }
-        }
-        .padding(.horizontal, Self.inset)
-        .contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-        .accessibilityValue(isUnread ? "Unread" : "")
-        .accessibilityActions { menu }
-        .overlay(alignment: .topTrailing) {
-            ZStack {
-                if isHovered {
-                    quickActions
-                        .padding(.top, 5)
-                        .padding(.trailing, Self.inset + 6)
-                        // For VoiceOver the row itself has the same actions.
-                        .accessibilityHidden(true)
-                        .transition(.opacity)
-                }
-            }
-            .motion(Motion.quick, value: isHovered)
-        }
-        .onHover { isHovered = $0 }
-        .contextMenu { menu }
-        .mailboxPicker(session, at: .row(row.id), edge: .trailing)
-        .laterPicker(session, at: .row(row.id), edge: .trailing)
+        .modifier(RowFrame(isSelected: isSelected, isUnread: isUnread, hasCursor: hasCursor, showsDivider: showsDivider, commands: commands))
+        .contextMenu { RowMenu(commands: commands) }
+        .background { RowPopovers(session: session, message: row.id) }
         .draggableToSidebar(row, session: session)
     }
 
@@ -252,40 +216,142 @@ struct MessageRowView: View {
         }
         return Text(result)
     }
+}
 
-    // MARK: - Actions
+/// The background of a row and everything that the pointer changes in it. Apart from the row: while the list is scrolled, the
+/// pointer goes over every row that passes, and the texts have nothing to do with it.
+private struct RowFrame: ViewModifier {
+    let isSelected: Bool
+    let isUnread: Bool
+    let hasCursor: Bool
+    let showsDivider: Bool
+    let commands: RowCommands
 
-    private var quickActions: some View {
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .background {
+                RoundedRectangle(cornerRadius: MessageRowView.cornerRadius)
+                    .fill(isSelected ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : .clear))
+                    // Only the pointer is eased: the selection follows the keys at once.
+                    .motion(Motion.quick, value: isHovered)
+            }
+            .overlay {
+                // Where the keyboard is while several rows are being chosen.
+                if hasCursor {
+                    RoundedRectangle(cornerRadius: MessageRowView.cornerRadius).strokeBorder(Theme.Palette.accent, lineWidth: 1)
+                }
+            }
+            .overlay(alignment: .top) {
+                // A separator from the row above, set in to the text; not needed next to a selected or hovered row.
+                if showsDivider && !isSelected && !isHovered {
+                    Hairline().padding(.leading, MessageRowView.gutter).padding(.trailing, Theme.Space.m)
+                }
+            }
+            .padding(.horizontal, MessageRowView.inset)
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityValue(isUnread ? "Unread" : "")
+            .accessibilityActions { RowMenu(commands: commands) }
+            .overlay(alignment: .topTrailing) {
+                ZStack {
+                    if isHovered {
+                        RowQuickActions(commands: commands)
+                            .padding(.top, 5)
+                            .padding(.trailing, MessageRowView.inset + 6)
+                            // For VoiceOver the row itself has the same actions.
+                            .accessibilityHidden(true)
+                            .transition(.opacity)
+                    }
+                }
+                .motion(Motion.quick, value: isHovered)
+            }
+            .onHover { isHovered = $0 }
+    }
+}
+
+/// Without the closure of `matches`: for the same row it does the same. Marked words are not compared, only searches have them.
+extension MessageRowView: Equatable {
+    nonisolated static func == (a: MessageRowView, b: MessageRowView) -> Bool {
+        a.row == b.row && a.showRecipients == b.showRecipients && a.isSelected == b.isSelected && a.session === b.session
+            && a.hasCursor == b.hasCursor && a.highlighter == nil && b.highlighter == nil && a.note == b.note && a.category == b.category
+            && a.matches?.count == b.matches?.count && a.matches?.isExpanded == b.matches?.isExpanded
+            && a.showsDivider == b.showsDivider && a.day == b.day
+    }
+}
+
+// MARK: - Actions
+
+/// What the quick actions and the menu of a row do. They depend on the mailbox and on everything that is selected, so they are
+/// views of their own: the row is not drawn again because of what is seen only under the pointer.
+@MainActor
+private struct RowCommands {
+    let session: MailSession
+    let row: MessageRow
+
+    var actions: RowActions { RowActions(session: session) }
+    var isUnread: Bool { !row.isRead }
+
+    /// The row is in the selection: its actions are about all of it.
+    var isPicked: Bool { session.isPicked(row.id) }
+
+    /// It is in Inbox only because nobody has replied.
+    var isOnlyReminder: Bool { !session.search.isActive && session.messageList.isInbox && session.schedule.isOnlyReminder(row) }
+
+    func act(_ action: ([MessageID], Int?) -> Void) {
+        let targets = session.targets(of: row.id)
+        action(targets.messages, targets.conversations)
+    }
+
+    func toggleFlagged() {
+        if isPicked { session.toggleFlaggedSelected() } else { session.toggleFlagged(row.id) }
+    }
+
+    func toggleRead() {
+        if isPicked { session.toggleReadSelected() } else { session.toggleRead(row.id) }
+    }
+
+    var flagTitle: String { (isPicked ? !session.marks.hasUnflagged : row.isFlagged) ? "Remove Flag" : "Flag" }
+    var readTitle: String { (isPicked ? session.marks.hasUnread : isUnread) ? "Mark as Read" : "Mark as Unread" }
+}
+
+private struct RowQuickActions: View {
+    let commands: RowCommands
+
+    var body: some View {
+        let session = commands.session, row = commands.row
         HStack(spacing: 0) {
-            if actions.canArchive {
+            if commands.actions.canArchive {
                 PlainIconButton(systemImage: "archivebox", help: ActionHint.text("Archive", key: "E")) {
-                    act { session.archive($0, conversations: $1) }
+                    commands.act { session.archive($0, conversations: $1) }
                 }
             }
-            if actions.canRestore {
+            if commands.actions.canRestore {
                 PlainIconButton(systemImage: "tray.and.arrow.down",
-                                help: actions.isJunk ? ActionHint.text("Not Spam", key: "!") : "Move to Inbox") {
-                    act { session.moveToInbox($0, conversations: $1) }
+                                help: commands.actions.isJunk ? ActionHint.text("Not Spam", key: "!") : "Move to Inbox") {
+                    commands.act { session.moveToInbox($0, conversations: $1) }
                 }
             }
-            if actions.canTrash {
+            if commands.actions.canTrash {
                 PlainIconButton(systemImage: "trash", help: ActionHint.text("Move to Trash", key: "#")) {
-                    act { session.trash($0, conversations: $1) }
+                    commands.act { session.trash($0, conversations: $1) }
                 }
             }
-            if actions.canDeletePermanently {
+            if commands.actions.canDeletePermanently {
                 PlainIconButton(systemImage: "trash", help: ActionHint.text("Delete Permanently…", key: "#")) {
-                    act { session.askToDeletePermanently($0, conversations: $1) }
+                    commands.act { session.askToDeletePermanently($0, conversations: $1) }
                 }
             }
             PlainIconButton(systemImage: row.isFlagged ? "flag.fill" : "flag",
-                            help: ActionHint.text(flagTitle, key: "S"),
+                            help: ActionHint.text(commands.flagTitle, key: "S"),
                             tint: row.isFlagged ? Theme.Palette.flag : Theme.Palette.textSecondary) {
-                toggleFlagged()
+                commands.toggleFlagged()
             }
-            PlainIconButton(systemImage: (isPicked ? session.marks.hasUnread : isUnread) ? "envelope.open" : "envelope.badge",
-                            help: ActionHint.text(readTitle, key: "U")) {
-                toggleRead()
+            PlainIconButton(systemImage: (commands.isPicked ? session.marks.hasUnread : commands.isUnread) ? "envelope.open" : "envelope.badge",
+                            help: ActionHint.text(commands.readTitle, key: "U")) {
+                commands.toggleRead()
             }
         }
         .padding(2)
@@ -294,67 +360,61 @@ struct MessageRowView: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.medium)
             .strokeBorder(Theme.Palette.hairline, lineWidth: 1))
     }
+}
 
-    @ViewBuilder
-    private var menu: some View {
-        if actions.canArchive {
-            Button("Archive") { act { session.archive($0, conversations: $1) } }
+private struct RowMenu: View {
+    let commands: RowCommands
+
+    var body: some View {
+        let session = commands.session, row = commands.row
+        if commands.actions.canArchive {
+            Button("Archive") { commands.act { session.archive($0, conversations: $1) } }
         }
-        if actions.canTrash {
-            Button("Move to Trash") { act { session.trash($0, conversations: $1) } }
+        if commands.actions.canTrash {
+            Button("Move to Trash") { commands.act { session.trash($0, conversations: $1) } }
         }
-        if actions.canRestore {
-            Button(actions.isJunk ? "Not Spam" : "Move to Inbox") { act { session.moveToInbox($0, conversations: $1) } }
+        if commands.actions.canRestore {
+            Button(commands.actions.isJunk ? "Not Spam" : "Move to Inbox") { commands.act { session.moveToInbox($0, conversations: $1) } }
         }
-        if actions.canMarkJunk {
-            Button("Mark as Spam") { act { session.markJunk($0, conversations: $1) } }
+        if commands.actions.canMarkJunk {
+            Button("Mark as Spam") { commands.act { session.markJunk($0, conversations: $1) } }
         }
-        if isPicked ? session.canSnoozeSelected : actions.canSnooze && !isOnlyReminder {
-            Button("Snooze…") { act { session.pickLater(.snooze, for: $0, conversations: $1, at: .row(row.id)) } }
+        if commands.isPicked ? session.canSnoozeSelected : commands.actions.canSnooze && !commands.isOnlyReminder {
+            Button("Snooze…") { commands.act { session.pickLater(.snooze, for: $0, conversations: $1, at: .row(row.id)) } }
         }
-        if isPicked ? session.canUnsnoozeSelected : session.schedule.waiting(.snooze, for: row) != nil {
-            Button("Unsnooze") { act { session.unsnooze($0, conversations: $1) } }
+        if commands.isPicked ? session.canUnsnoozeSelected : session.schedule.waiting(.snooze, for: row) != nil {
+            Button("Unsnooze") { commands.act { session.unsnooze($0, conversations: $1) } }
         }
-        if isPicked ? session.canRemindSelected : actions.role == .sent || isOnlyReminder {
-            Button("Remind If No Reply…") { act { session.pickLater(.remind, for: $0, conversations: $1, at: .row(row.id)) } }
+        if commands.isPicked ? session.canRemindSelected : commands.actions.role == .sent || commands.isOnlyReminder {
+            Button("Remind If No Reply…") { commands.act { session.pickLater(.remind, for: $0, conversations: $1, at: .row(row.id)) } }
         }
-        if actions.canMove {
-            Button("Move to…") { act { session.pickMailbox(.move, for: $0, conversations: $1, at: .row(row.id)) } }
+        if commands.actions.canMove {
+            Button("Move to…") { commands.act { session.pickMailbox(.move, for: $0, conversations: $1, at: .row(row.id)) } }
         }
-        if actions.canLabel {
-            Button("Labels…") { act { session.pickMailbox(.labels, for: $0, conversations: $1, at: .row(row.id)) } }
+        if commands.actions.canLabel {
+            Button("Labels…") { commands.act { session.pickMailbox(.labels, for: $0, conversations: $1, at: .row(row.id)) } }
         }
-        if actions.canDeletePermanently {
-            Button("Delete Permanently…", role: .destructive) { act { session.askToDeletePermanently($0, conversations: $1) } }
+        if commands.actions.canDeletePermanently {
+            Button("Delete Permanently…", role: .destructive) { commands.act { session.askToDeletePermanently($0, conversations: $1) } }
         }
         Divider()
-        Button(flagTitle) { toggleFlagged() }
-        Button(readTitle) { toggleRead() }
+        Button(commands.flagTitle) { commands.toggleFlagged() }
+        Button(commands.readTitle) { commands.toggleRead() }
         // Importance, VIPs and notifications are about one sender.
-        if isPicked { SelectionPolicyMenu(session: session) } else { PriorityMenu(session: session, row: row) }
+        if commands.isPicked { SelectionPolicyMenu(session: session) } else { PriorityMenu(session: session, row: row) }
     }
+}
 
-    /// The row is in the selection: its actions are about all of it.
-    private var isPicked: Bool { session.isPicked(row.id) }
+/// Where the popovers of a row come from: the size of the row, and nothing to see.
+private struct RowPopovers: View {
+    let session: MailSession
+    let message: MessageID
 
-    /// It is in Inbox only because nobody has replied.
-    private var isOnlyReminder: Bool { !session.search.isActive && session.messageList.isInbox && session.schedule.isOnlyReminder(row) }
-
-    private func act(_ action: ([MessageID], Int?) -> Void) {
-        let targets = session.targets(of: row.id)
-        action(targets.messages, targets.conversations)
+    var body: some View {
+        Color.clear
+            .mailboxPicker(session, at: .row(message), edge: .trailing)
+            .laterPicker(session, at: .row(message), edge: .trailing)
     }
-
-    private func toggleFlagged() {
-        if isPicked { session.toggleFlaggedSelected() } else { session.toggleFlagged(row.id) }
-    }
-
-    private func toggleRead() {
-        if isPicked { session.toggleReadSelected() } else { session.toggleRead(row.id) }
-    }
-
-    private var flagTitle: String { (isPicked ? !session.marks.hasUnflagged : row.isFlagged) ? "Remove Flag" : "Flag" }
-    private var readTitle: String { (isPicked ? session.marks.hasUnread : isUnread) ? "Mark as Read" : "Mark as Unread" }
 }
 
 /// Smart Inbox items: the message's importance, its section and a VIP sender. Shared by the list row and the reader.

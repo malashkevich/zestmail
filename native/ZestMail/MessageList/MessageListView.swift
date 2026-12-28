@@ -118,8 +118,18 @@ struct MessageListView: View {
 /// and appearing in another. In a mailbox it is the conversation: a new message in it moves the row it already has.
 private enum ListItemID: Hashable {
     case header(AnyHashable)
+    case section(InboxGroup)
     case conversation(ConversationKey)
     case row(MessageID)
+}
+
+private extension ListItem {
+    var id: ListItemID {
+        switch self {
+        case let .header(kind, _, _): .section(kind)
+        case let .row(row, _): .conversation(row.key)
+        }
+    }
 }
 
 private extension View {
@@ -129,6 +139,8 @@ private extension View {
     }
 }
 
+/// Every part below reads only what it draws, so a change draws again only what it is about: the list knows where the rows are
+/// (`MessageListModel.items`), a row what is in it (`ListRow`), and only the innermost view of a row what is selected.
 private struct MailboxRows: View {
     let session: MailSession
     let focus: FocusState<ListFocus?>.Binding
@@ -137,9 +149,30 @@ private struct MailboxRows: View {
         let list = session.messageList
         ScrollViewReader { proxy in
             ScrollView {
-                rows(list)
+                RowStack(session: session, focus: focus).equatable()
             }
             .scrollContentBackground(.hidden)
+            .background { SelectionFollower(session: session, proxy: proxy) }
+            // Back from another mailbox: the open message is in sight again.
+            .onAppear {
+                if let key = list.selectedKey { proxy.scrollTo(ListItemID.conversation(key), anchor: .center) }
+            }
+        }
+        // Another container is a new list, from the start.
+        .id(list.place)
+        .overlay { ListOverlay(session: session) }
+    }
+}
+
+/// Keeps the selected row in sight. Draws nothing: it is apart from the list so that the list does not have to know what is
+/// selected.
+private struct SelectionFollower: View {
+    let session: MailSession
+    let proxy: ScrollViewProxy
+
+    var body: some View {
+        let list = session.messageList
+        Color.clear
             .onChange(of: session.selectedMessageID) { _, id in
                 // Minimal scrolling: the row simply becomes visible.
                 if let key = id.flatMap(list.conversation(of:))?.id { proxy.scrollTo(ListItemID.conversation(key)) }
@@ -149,88 +182,108 @@ private struct MailboxRows: View {
                     proxy.scrollTo(ListItemID.conversation(key))
                 }
             }
-            // Back from another mailbox: the open message is in sight again.
-            .onAppear {
-                if let key = session.selectedMessageID.flatMap(list.conversation(of:))?.id { proxy.scrollTo(ListItemID.conversation(key), anchor: .center) }
+    }
+}
+
+private struct RowStack: View, Equatable {
+    let session: MailSession
+    let focus: FocusState<ListFocus?>.Binding
+    /// The rows say "Yesterday": they are drawn again when the day changes.
+    @State private var day = Calendar.current.startOfDay(for: Date())
+
+    /// The binding is always the one of the same column.
+    nonisolated static func == (a: RowStack, b: RowStack) -> Bool { a.session === b.session }
+
+    var body: some View {
+        rows(session.messageList)
+            .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
+                day = Calendar.current.startOfDay(for: Date())
             }
-        }
-        // Another container is a new list, from the start.
-        .id(list.place)
-        .overlay { overlay(list) }
     }
 
     private func rows(_ list: MessageListModel) -> some View {
-        // In Sent and Drafts it matters more who the message is to than who it is from.
         PerfCount.note(.listBody)
-        let role = session.selectedMailboxRole
-        let showRecipients = role == .sent || role == .drafts
-        let lastID = list.displayOrder.last, selectedID = session.selectedMessageID.flatMap(list.rowID(for:))
+        let showRecipients = list.showsRecipients
         return LazyVStack(spacing: 0) {
-            ForEach(items(list)) { item in
+            ForEach(list.items, id: \.id) { item in
                 switch item {
-                case let .header(section):
-                    InboxSectionHeader(section: section, session: session).travels()
-                case let .row(message, key, category, previous):
-                    row(message, category: category, previous: previous, showRecipients: showRecipients, lastID: lastID, selectedID: selectedID)
+                case let .header(kind, count, isCollapsed):
+                    InboxSectionHeader(kind: kind, count: count, isCollapsed: isCollapsed, session: session).travels()
+                case let .row(row, previous):
+                    MailboxRow(row: row, previous: previous, showRecipients: showRecipients, day: day, session: session, focus: focus)
+                        .equatable()
                         .travels()
-                        .zIndex(list.travellers.contains(key) ? 1 : 0)
+                        .zIndex(list.travellers.contains(row.key) ? 1 : 0)
                 }
             }
-            if list.state == .loaded && (list.hasMore || list.loadMoreError != nil) {
-                ListFooter(list: list)
-            }
+            MoreRows(list: list)
         }
         .padding(.bottom, Theme.Space.s)
     }
+}
 
-    private enum Item: Identifiable {
-        case header(ListSection)
-        /// `previous` is the row right above in the same section; nil for the first one.
-        case row(MessageRow, ConversationKey, InboxCategory?, previous: MessageID?)
-        var id: ListItemID {
-            switch self {
-            case let .header(section): .header(section.kind)
-            case let .row(_, key, _, _): .conversation(key)
-            }
-        }
+/// A row and what happens when it is clicked or comes into sight.
+private struct MailboxRow: View, Equatable {
+    let row: ListRow
+    let previous: ConversationKey?
+    let showRecipients: Bool
+    let day: Date
+    let session: MailSession
+    let focus: FocusState<ListFocus?>.Binding
+
+    nonisolated static func == (a: MailboxRow, b: MailboxRow) -> Bool {
+        a.row === b.row && a.previous == b.previous && a.showRecipients == b.showRecipients && a.day == b.day && a.session === b.session
     }
 
-    private func items(_ list: MessageListModel) -> [Item] {
-        list.sections.flatMap { section -> [Item] in
-            var items: [Item] = [.header(section)]
-            guard section.isCollapsed != true else { return items }
-            var previous: MessageID?
-            for row in section.rows {
-                // Everywhere else the section says it.
-                let category = section.kind == .seen ? list.classifications[row.id]?.category : nil
-                items.append(.row(row, list.key(of: row), category, previous: previous))
-                previous = row.id
-            }
-            return items
-        }
-    }
-
-    /// When the conversation returns or why it is back; otherwise why the message is important, not needed in Seen.
-    private func note(_ row: MessageRow) -> String? {
-        let list = session.messageList
-        if let note = session.schedule.note(for: row, isInbox: list.isInbox) { return note }
-        return list.isInImportant(row.id) ? list.classifications[row.id]?.reason?.label : nil
-    }
-
-    private func row(_ row: MessageRow, category: InboxCategory?, previous: MessageID?, showRecipients: Bool, lastID: MessageID?,
-                     selectedID: MessageID?) -> some View {
-        MessageRowView(row: row, showRecipients: showRecipients, isSelected: selectedID == row.id || session.isPicked(row.id),
-                       session: session, note: note(row), category: category,
-                       showsDivider: previous.map { $0 != selectedID && !session.isPicked($0) } ?? false)
+    var body: some View {
+        MailboxRowContent(row: row, previous: previous, showRecipients: showRecipients, day: day, session: session)
             .onTapGesture {
                 focus.wrappedValue = .list
-                if !session.selectWithClick(row.id) { session.openConversation(row.id) }
+                if !session.selectWithClick(row.message.id) { session.openConversation(row.message.id) }
             }
             .onAppear {
                 // The last row is on the screen: load the next page.
-                if row.id == lastID, session.messageList.loadsMoreByItself { session.messageList.loadMore() }
+                let list = session.messageList
+                if row.message.id == list.displayOrder.last, list.loadsMoreByItself { list.loadMore() }
             }
     }
+}
+
+/// Finds out how the row looks now. Every change of the selection comes here for every row on the screen, so there is nothing
+/// here but the question; `MessageRowView` is drawn again only if the answer is another one.
+private struct MailboxRowContent: View {
+    let row: ListRow
+    let previous: ConversationKey?
+    let showRecipients: Bool
+    let day: Date
+    let session: MailSession
+
+    var body: some View {
+        let list = session.messageList, message = row.message, selected = list.selectedKey
+        let selection = session.selection, hasSelection = !selection.isEmpty
+        MessageRowView(row: message, showRecipients: showRecipients,
+                       isSelected: selected == row.key || selection.contains(row.key), session: session,
+                       hasCursor: hasSelection && selection.focus == row.key,
+                       // When the conversation returns or why it is back; otherwise why the message is important.
+                       note: session.schedule.note(for: message, isInbox: list.isInbox) ?? row.reason?.label, category: row.category,
+                       showsDivider: previous.map { $0 != selected && !selection.contains($0) } ?? false, day: day)
+            .equatable()
+    }
+}
+
+/// The end of the list: older mail, while there is any.
+private struct MoreRows: View {
+    let list: MessageListModel
+
+    var body: some View {
+        if list.state == .loaded && (list.hasMore || list.loadMoreError != nil) { ListFooter(list: list) }
+    }
+}
+
+private struct ListOverlay: View {
+    let session: MailSession
+
+    var body: some View { overlay(session.messageList) }
 
     @ViewBuilder
     private func overlay(_ list: MessageListModel) -> some View {
@@ -247,7 +300,7 @@ private struct MailboxRows: View {
                          message: message, actionTitle: "Try Again") { list.retry() }
         case .loaded:
             // If the server has more messages, an empty list will load them itself (see ListFooter).
-            if list.sections.isEmpty, !list.hasMore {
+            if list.items.isEmpty, !list.hasMore {
                 if session.isShowingSplits {
                     StateMessage(systemImage: "tray", title: "No Messages", message: "Nothing in Inbox belongs to “\(session.splits.title(of: session.splits.selected))”.")
                 } else {
@@ -360,9 +413,10 @@ private struct SearchRows: View {
     private func row(_ row: MessageRow, previous: MessageID?, note: String? = nil, highlighter: SearchHighlighter?,
                      matches: MessageRowView.Matches? = nil) -> some View {
         MessageRowView(row: row, showRecipients: row.from.first.map(session.isOwn) ?? false,
-                       isSelected: session.selectedMessageID == row.id || session.isPicked(row.id), session: session, highlighter: highlighter,
-                       note: note, matches: matches,
-                       showsDivider: previous.map { $0 != session.selectedMessageID && !session.isPicked($0) } ?? false)
+                       isSelected: session.selectedMessageID == row.id || session.isPicked(row.id), session: session,
+                       hasCursor: session.hasCursor(row.id), highlighter: highlighter, note: note, matches: matches,
+                       showsDivider: previous.map { $0 != session.selectedMessageID && !session.isPicked($0) } ?? false,
+                       day: Calendar.current.startOfDay(for: Date()))
             .onTapGesture {
                 focus.wrappedValue = .list
                 if session.selectWithClick(row.id) { return }
@@ -523,7 +577,7 @@ private struct EmptyMailboxBar: View {
 
     var body: some View {
         if !session.search.isActive, let node = session.selectedMailboxID.flatMap(session.sidebar.node(for:)),
-           session.canEmpty(node), !session.messageList.rows.isEmpty {
+           session.canEmpty(node), !session.messageList.isEmpty {
             HStack(spacing: Theme.Space.s) {
                 if session.emptying.contains(node.id) {
                     ProgressView().controlSize(.mini)

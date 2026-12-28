@@ -193,10 +193,13 @@ extension MailSession {
         let list = messageList
         let end = list.isCutOff ? list.rows.last?.date : nil
         let known = old.filter { conversation in returned.contains(conversation.id) || end.map { conversation.messages[0].date > $0 } ?? true }
-        selection.listChanged(from: Set(known.map(\.id)), to: Set(list.conversations.map(\.id))) { key in
+        var changed = selection
+        changed.listChanged(from: Set(known.map(\.id)), to: Set(list.conversations.map(\.id))) { key in
             // The message has become part of a conversation.
             if case let .message(id) = key { list.conversation(of: id)?.id } else { nil }
         }
+        // Every row on the screen asks about the selection, and most changes of the list do not touch it.
+        if changed != selection { selection = changed }
         if !hasSelection { everything = nil }
     }
 
