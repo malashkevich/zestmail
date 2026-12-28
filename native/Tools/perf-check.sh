@@ -18,6 +18,8 @@ APP=$DERIVED/Build/Products/Release/ZestMail.app
 LOG=$(getconf DARWIN_USER_TEMP_DIR)zestmail-perf-$$.log
 
 xcodegen generate >/dev/null
+# A fresh checkout has no folder for the build yet, and the build log goes next to it.
+mkdir -p "$DERIVED"
 # Optimized as a release is, with the scenarios of a debug build; outside the sandbox, under a name of its own and
 # signed for this Mac only, whatever Local.xcconfig says: it touches nothing of the installed app.
 if ! xcodebuild -project ZestMail.xcodeproj -scheme ZestMail -configuration Release -derivedDataPath "$DERIVED" \
