@@ -9,7 +9,12 @@ protocol MailHandlerService: AnyObject {
     var appName: String? { get }
     /// macOS asks the user itself, and may refuse.
     func makeDefault() async throws
+    /// Opens the place where the user chooses the app by hand: the settings of Mail.
+    func openChooser()
 }
+
+/// macOS does not let the app change which app opens the links: the App Sandbox forbids it. The user chooses by hand.
+struct MailHandlerForbidden: Error {}
 
 @MainActor
 final class SystemMailHandler: MailHandlerService {
@@ -20,7 +25,30 @@ final class SystemMailHandler: MailHandlerService {
     var appName: String? { app.map { FileManager.default.displayName(atPath: $0.path(percentEncoded: false)) } }
 
     func makeDefault() async throws {
-        try await NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpenURLsWithScheme: "mailto")
+        do {
+            try await NSWorkspace.shared.setDefaultApplication(at: Bundle.main.bundleURL, toOpenURLsWithScheme: "mailto")
+        } catch {
+            // Launch Services says "permission denied" with the old code of a file that cannot be opened, and AppKit words it so.
+            throw Self.isForbidden(error) ? MailHandlerForbidden() : error
+        }
+    }
+
+    private static let permissionDenied = -54
+
+    private static func isForbidden(_ error: any Error) -> Bool {
+        var next: NSError? = error as NSError
+        while let error = next {
+            if error.domain == NSOSStatusErrorDomain, error.code == permissionDenied { return true }
+            // The same refusal as AppKit hands it over, should it come without the code under it.
+            if error.domain == NSCocoaErrorDomain, error.code == NSFileReadUnknownError { return true }
+            next = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    func openChooser() {
+        guard let mail = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.mail") else { return }
+        NSWorkspace.shared.openApplication(at: mail, configuration: NSWorkspace.OpenConfiguration())
     }
 }
 
@@ -29,11 +57,13 @@ final class SystemMailHandler: MailHandlerService {
 final class FakeMailHandler: MailHandlerService {
     var isThisApp = false
     var failure: (any Error)?
+    private(set) var chooserOpenings = 0
     var appName: String? { isThisApp ? Brand.name : "Mail" }
     func makeDefault() async throws {
         if let failure { throw failure }
         isThisApp = true
     }
+    func openChooser() { chooserOpenings += 1 }
 }
 
 /// The state behind the button in the settings. macOS keeps it and does not tell about changes, so it is asked again when
@@ -44,6 +74,8 @@ final class MailHandler {
     private(set) var appName: String?
     private(set) var isChanging = false
     private(set) var error: String?
+    /// macOS has refused to let the app change it: the user is shown where to choose it.
+    private(set) var isChosenByHand = false
     let service: any MailHandlerService
 
     init(service: any MailHandlerService) {
@@ -58,11 +90,16 @@ final class MailHandler {
         if isThisApp { error = nil }
     }
 
+    func openChooser() { service.openChooser() }
+
     func makeDefault() async {
         guard !isChanging else { return }
         isChanging = true
         error = nil
-        do { try await service.makeDefault() } catch { self.error = ErrorText.describe(error) }
+        do { try await service.makeDefault() } catch is MailHandlerForbidden {
+            isChosenByHand = true
+            service.openChooser()
+        } catch { self.error = ErrorText.describe(error) }
         isChanging = false
         let problem = error
         refresh()

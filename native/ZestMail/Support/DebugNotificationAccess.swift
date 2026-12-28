@@ -2,8 +2,9 @@
 import AppKit
 import SwiftUI
 
-// `-debug-notification-access`: the row of the settings that says what macOS allows, in each state, drawn off the screen.
-// Meant for the demo (`-fake`): nothing is asked of macOS and nothing is shown.
+// `-debug-notification-access`: the rows of the settings that depend on what macOS allows, drawn off the screen: the
+// notifications in each state, and the default email app when macOS refuses to change it. Meant for the demo (`-fake`): nothing
+// is asked of macOS and nothing is shown.
 extension DebugSupport {
     static func notificationAccessScenario(model: AppModel) async {
         try? FileManager.default.removeItem(at: outputFolder)
@@ -46,6 +47,34 @@ extension DebugSupport {
         await access.ask()
         check("access: a refusal of macOS is shown", access.permission == .notAsked && access.error != nil && access.isProblem, access.detail)
         picture("refused")
+
+        // macOS refuses a sandboxed app that asks to open the email links: the user is shown where to choose it by hand.
+        let stand = FakeMailHandler()
+        let handler = MailHandler(service: stand)
+        func handlerPicture(_ name: String) {
+            let size = CGSize(width: 700, height: 760)
+            let host = NSHostingView(rootView: GeneralSettingsView(preferences: model.preferences, loginItem: model.loginItem,
+                                                                     mailHandler: handler, access: access)
+                .frame(width: size.width, height: size.height).background(Theme.Palette.canvas))
+            host.frame = NSRect(origin: .zero, size: size)
+            host.layoutSubtreeIfNeeded()
+            guard let rep = host.bitmapImageRepForCachingDisplay(in: host.bounds) else { return }
+            host.cacheDisplay(in: host.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?.write(to: outputFolder.appendingPathComponent("mailto-\(name).png"))
+        }
+        stand.failure = MailHandlerForbidden()
+        await handler.makeDefault()
+        check("mailto: a refusal of macOS leads to the settings of Mail",
+              handler.isChosenByHand && handler.error == nil && !handler.isThisApp && stand.chooserOpenings == 1)
+        handlerPicture("by-hand")
+        stand.failure = NSError(domain: "debug", code: 2, userInfo: [NSLocalizedDescriptionKey: "Something else went wrong"])
+        let other = MailHandler(service: stand)
+        await other.makeDefault()
+        check("mailto: another failure is told as it is", !other.isChosenByHand && other.error?.contains("Something else") == true)
+        stand.failure = nil
+        stand.isThisApp = true
+        handler.refresh()
+        check("mailto: chosen in Mail, the row says so", handler.isThisApp && handler.error == nil)
 
         // The same in the main window, above the list: the user who wants notifications is told that macOS will not show them.
         _ = await wait(seconds: 20) { model.session != nil }
