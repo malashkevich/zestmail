@@ -95,6 +95,12 @@ final class MailSession: Identifiable {
             // jump between sections.
             messageList.selectionChanged(to: selectedMessageID)
             if isWalking { showSelectionLater() } else { showSelection() }
+            // The next step is most likely to a row beside this one: their bodies are asked for now, also in the middle of a
+            // walk, when the reader itself waits.
+            if let selectedMessageID {
+                let engine = engine, order = displayOrder
+                Task { await engine.prefetch(around: selectedMessageID, in: order) }
+            }
         }
     }
 
