@@ -9,8 +9,8 @@ public struct HubspotConfig: Sendable, Equatable {
 
     public init(clientID: String, clientSecret: String) { self.clientID = clientID; self.clientSecret = clientSecret }
 
-    /// Registered in the HubSpot app.
-    static let redirect = LoopbackRedirect(port: 3000, path: "/api/hubspot/callback")
+    /// Registered in the HubSpot app. The port is an uncommon one on purpose: development servers take 3000.
+    static let redirect = LoopbackRedirect(port: 47813, path: "/api/hubspot/callback")
 
     /// What the app asks for. They have to match requiredScopes in the HubSpot app's config, or HubSpot refuses the
     /// connection. Writing contacts is for "Create Contact" only.
@@ -52,7 +52,7 @@ public enum HubspotError: Error, Sendable, Equatable, LocalizedError {
         // HubSpot's own refusals explain themselves; its outages don't.
         case let .api(status, message, _): status == 429 || status >= 500 ? "HubSpot isn’t answering right now. Try again in a moment." : message
         case .timedOut: "HubSpot didn’t answer in time. Try again."
-        case .portBusy: "Couldn’t wait for HubSpot’s answer: another app is using port 3000. Quit it and try again."
+        case .portBusy: "Couldn’t wait for HubSpot’s answer: another app is using port \(HubspotConfig.redirect.port). Quit it and try again."
         case let .refused(reason): "HubSpot said: \(reason)"
         }
     }

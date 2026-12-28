@@ -44,10 +44,10 @@ struct ClientTests {
     private func tokens(_ script: Script) -> [String?] { script.requests.map { $0.value(forHTTPHeaderField: "Authorization") } }
 
     @Test func authorizeURL() throws {
-        let url = HubspotAuthorizer.url(clientID: "client", redirectURI: "http://localhost:3000/api/hubspot/callback", state: "xyz")
+        let url = HubspotAuthorizer.url(clientID: "client", redirectURI: "http://localhost:47813/api/hubspot/callback", state: "xyz")
         let items = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems)
         #expect(url.absoluteString.hasPrefix("https://app.hubspot.com/oauth/authorize?"))
-        #expect(items.first { $0.name == "redirect_uri" }?.value == "http://localhost:3000/api/hubspot/callback")
+        #expect(items.first { $0.name == "redirect_uri" }?.value == "http://localhost:47813/api/hubspot/callback")
         #expect(items.first { $0.name == "state" }?.value == "xyz")
         #expect(items.first { $0.name == "scope" }?.value == HubspotConfig.scopes.joined(separator: " "))
     }

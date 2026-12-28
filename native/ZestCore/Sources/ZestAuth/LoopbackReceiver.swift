@@ -60,7 +60,7 @@ package final class LoopbackReceiver: @unchecked Sendable {
     /// Starts a listener on a free port and waits until it is ready.
     ///
     /// `fixed` is the exact redirect address registered in advance for a Web application client (for example,
-    /// `http://localhost:3000/api/oauth/google/callback`). A Desktop client does not need it.
+    /// `http://localhost:47813/api/oauth/google/callback`). A Desktop client does not need it.
     ///
     /// `onStaleCallback` is told about a callback with a wrong state (for the log).
     package static func start(expectedState: String, fixed: LoopbackRedirect? = nil, pages: LoopbackPages,
