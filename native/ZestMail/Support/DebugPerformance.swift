@@ -21,17 +21,121 @@ enum PerfCount {
     }
 }
 
-#if DEBUG
-import AppKit
 import SwiftUI
 import ZestCore
 import ZestStore
+
+extension View {
+    /// Marks the header of the open message, so that `-debug-perf` can tell when it is on the screen and whether it stays in its
+    /// place. Nothing in a release build.
+    @ViewBuilder func perfHeader(_ id: MessageID) -> some View {
+        #if DEBUG
+        background(PerfHeaderMark(id: id).allowsHitTesting(false))
+        #else
+        self
+        #endif
+    }
+}
+
+#if DEBUG
+import AppKit
+
+/// An empty view behind the header: it is drawn and moved together with it.
+private struct PerfHeaderMark: NSViewRepresentable {
+    let id: MessageID
+
+    func makeNSView(context: Context) -> PerfHeaderView { PerfHeaderView() }
+
+    func updateNSView(_ view: PerfHeaderView, context: Context) {
+        guard view.id != id else { return }
+        view.id = id
+        view.needsDisplay = true
+    }
+}
+
+private final class PerfHeaderView: NSView {
+    var id: MessageID?
+    private(set) var drawnID: MessageID?
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawnID = id
+        let watch = PerfHeaderWatch.current
+        watch?.view = self
+        // The run loop may have more work before it sleeps, although this drawing is already on the screen.
+        DispatchQueue.main.async { watch?.look() }
+    }
+
+    /// The top of the header in its window, if the message is drawn, inside the visible part of the column and not hidden with
+    /// something around it.
+    func place(of wanted: MessageID) -> CGFloat? {
+        guard drawnID == wanted, let window, visibleRect.height >= min(bounds.height, 20) else { return nil }
+        var opacity: Float = 1, next = layer
+        // Up to the window's content: the window itself is all but transparent during the check.
+        while let layer = next, layer !== window.contentView?.layer {
+            opacity *= layer.isHidden ? 0 : (layer.presentation() ?? layer).opacity
+            next = layer.superlayer
+        }
+        return opacity > 0.5 ? convert(bounds, to: nil).maxY : nil
+    }
+}
+
+/// Looks at the header after it is drawn and after every update of the window: this is what the person sees, whatever the model says.
+@MainActor
+private final class PerfHeaderWatch {
+    static var current: PerfHeaderWatch?
+    weak var view: PerfHeaderView?
+    private let id: MessageID
+    private let started = ContinuousClock.now
+    private(set) var shownAfter: Duration?
+    /// How many times the header changed its place after it had appeared, how far at most, and where it ended up.
+    private(set) var moves = 0, farthest: CGFloat = 0, drift: CGFloat = 0
+    /// It was on the screen and went away.
+    private(set) var isLost = false
+    private var first: CGFloat = 0, last: CGFloat = 0
+    private var observer: CFRunLoopObserver?
+
+    init(_ id: MessageID, view: PerfHeaderView?) {
+        self.id = id
+        self.view = view
+        // The last one before the run loop sleeps: the layers have been handed over to the screen by then.
+        observer = CFRunLoopObserverCreateWithHandler(nil, CFRunLoopActivity.beforeWaiting.rawValue, true, .max) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.look() }
+        }
+        CFRunLoopAddObserver(CFRunLoopGetMain(), observer, .commonModes)
+    }
+
+    func stop() { if let observer { CFRunLoopRemoveObserver(CFRunLoopGetMain(), observer, .commonModes) } }
+
+    func look() {
+        guard let place = view?.place(of: id) else {
+            if shownAfter != nil { isLost = true }
+            return
+        }
+        if shownAfter == nil {
+            shownAfter = ContinuousClock.now - started
+            first = place
+        } else if abs(place - last) >= 1 {
+            moves += 1
+            farthest = max(farthest, abs(place - first))
+        }
+        last = place
+        drift = first - place
+    }
+
+    var text: String {
+        moves == 0 && !isLost ? "it stays" : String(format: "it moves %d times, %.0f pt at most, %.0f pt down in the end", moves, farthest, drift) + (isLost ? ", it goes away for a while" : "")
+    }
+}
 
 // `-debug-perf`: how long the usual things take in a mailbox of a real size, and for how long each of them holds the main
 // thread. Meant for the demo with `-fake -fake-large 3000`, in a build with optimization: a debug build is several times slower
 // and says little. The lines start with `PERF`.
 
 extension FakeDataset {
+    static let longThreads = (0..<10).map { "Perf thread \($0) with a \($0 % 2 == 0 ? "short" : "long") end" }
+
     /// The same mailbox with `count` more messages in Inbox: people, mailing lists with long HTML, conversations.
     func enlarged(by count: Int, now: Date = Date()) -> FakeDataset {
         var result = self
@@ -64,6 +168,17 @@ extension FakeDataset {
                     key: key, from: people[index % people.count], to: [owner], subject: parent == nil ? "Topic \(index): plans and dates" : "Re: plans and dates",
                     text: text, date: date, isRead: index % 5 != 0, replyTo: parent))
                 previous = key
+            }
+        }
+        // Longer conversations among the read mail: the last message of every other one is a line, of the rest a few screens.
+        for place in Self.longThreads.indices {
+            let last = place % 2 == 0 ? "Thanks, that works for me." : String(repeating: text, count: 4)
+            for index in 0..<5 {
+                let key = 900_000 + place * 10 + index
+                result.messages.append(FakeMessage(
+                    key: key, from: people[index % 3], to: [owner], subject: (index == 0 ? "" : "Re: ") + Self.longThreads[place],
+                    text: index == 4 ? last : String(repeating: text, count: index % 2 + 1),
+                    date: now.addingTimeInterval(TimeInterval(-(30 * 3600 + place * 3600 - index * 60))), isRead: true, replyTo: index == 0 ? nil : key - 1))
             }
         }
         return result
@@ -229,11 +344,16 @@ private struct PerformanceScene {
         await open(order[3], "\(mode): open the next one, body on this Mac")
         await open(order[55], "\(mode): open, body on the server")
         await open(order[2], "\(mode): open the first one again")
-        if let thread = list.conversations.first(where: { $0.messages.count >= 3 })?.messages[0].id {
-            await open(thread, "\(mode): open a conversation of \(list.conversation(of: thread)?.messages.count ?? 0), bodies on the server")
+        let threads = FakeDataset.longThreads.compactMap { subject in list.conversations.first { $0.row.subject.hasSuffix(subject) }?.messages[0].id }
+        guard threads.count == FakeDataset.longThreads.count else { return Debug.log("PERF \(mode): the long conversations are not in the list") }
+        for (thread, end) in zip(threads, ["a short", "a long"]) {
+            await open(thread, "\(mode): open a conversation of \(list.conversation(of: thread)?.messages.count ?? 0) with \(end) end, bodies on the server")
             await open(order[2], "\(mode): leave it")
-            await open(thread, "\(mode): open the conversation again")
+            await open(thread, "\(mode): open the conversation with \(end) end again")
+            await open(order[2], "\(mode): leave it")
         }
+
+        await openMany(Array(threads.dropFirst(2)), then: order[2], mode)
 
         // The arrow key held down.
         session.selectedMessageID = order[5]
@@ -292,26 +412,54 @@ private struct PerformanceScene {
         await measure("\(mode): clear the search", { session.search.clear() }, until: { !session.search.isActive })
     }
 
-    /// The page of the message is on the screen with its own height, and the column is not hidden.
-    private func isShown(_ id: MessageID) -> Bool {
-        session.conversation.drawnForDebug.contains(id) && session.conversation.isSettled
-    }
+    /// The page of the message is on the screen with its own height. The messages around it may come later.
+    private func isShown(_ id: MessageID) -> Bool { session.conversation.drawnForDebug.contains(id) }
 
     private func open(_ id: MessageID, _ name: String) async {
         guard session.selectedMessageID != id else { return }
         _ = monitor.take(); PerfCount.reset()
+        let watch = PerfHeaderWatch(id, view: PerfHeaderWatch.current?.view)
+        PerfHeaderWatch.current = watch
+        defer { watch.stop() }
         let started = ContinuousClock.now, cpu = threadCPU()
         session.selectedMessageID = id
         let sync = ms(ContinuousClock.now - started)
-        var prepared: Double?, shown: Double?
-        while shown == nil, ContinuousClock.now - started < .seconds(5) {
+        var prepared: Double?, shown: Double?, settled: Double?
+        while shown == nil || settled == nil, ContinuousClock.now - started < .seconds(5) {
             if prepared == nil, session.reader.header?.id == id, session.reader.content != nil { prepared = ms(ContinuousClock.now - started) }
-            if isShown(id) { shown = ms(ContinuousClock.now - started) }
+            if shown == nil, isShown(id) { shown = ms(ContinuousClock.now - started) }
+            if session.conversation.isSettled { settled = ms(ContinuousClock.now - started) }
             try? await Task.sleep(for: .milliseconds(4))
         }
+        let around = session.conversation.isConversation ? String(format: ", the messages around it=%.0fms", settled ?? -1) : ""
         try? await Task.sleep(for: .milliseconds(700))
-        Debug.log(String(format: "PERF \(name): click=%.1fms html ready=%.0fms on screen=%.0fms (+120 ms of fade); main cpu=%.0fms; \(monitor.take().text); \(PerfCount.text)",
-                         sync, prepared ?? -1, shown ?? -1, threadCPU() - cpu))
+        Debug.log(String(format: "PERF \(name): click=%.1fms header on screen=%.0fms (\(watch.text)) html ready=%.0fms on screen=%.0fms (+120 ms of fade)\(around); main cpu=%.0fms; \(monitor.take().text); \(PerfCount.text)",
+                         sync, watch.shownAfter.map(ms) ?? -1, prepared ?? -1, shown ?? -1, threadCPU() - cpu))
+    }
+
+    /// Whether the open message keeps its place is a matter of luck: it depends on what comes in which frame. So many are opened, each
+    /// after a column that was scrolled down, first with the bodies on the server, then with everything on this Mac.
+    private func openMany(_ threads: [MessageID], then single: MessageID, _ mode: String) async {
+        for round in ["bodies on the server", "everything on this Mac"] {
+            var times: [Double] = [], moved: [String] = []
+            for id in threads.flatMap({ [$0, single] }) {
+                if let view = PerfHeaderWatch.current?.view?.enclosingScrollView, let document = view.documentView {
+                    view.contentView.scroll(to: NSPoint(x: 0, y: document.frame.height - view.contentView.bounds.height))
+                    view.reflectScrolledClipView(view.contentView)
+                    try? await Task.sleep(for: .milliseconds(100))
+                }
+                let watch = PerfHeaderWatch(id, view: PerfHeaderWatch.current?.view)
+                PerfHeaderWatch.current = watch
+                session.selectedMessageID = id
+                try? await Task.sleep(for: .milliseconds(900))
+                watch.stop()
+                times.append(watch.shownAfter.map(ms) ?? -1)
+                if watch.text != "it stays" { moved.append((id == single ? "single: " : "conversation: ") + watch.text) }
+            }
+            Debug.log(String(format: "PERF \(mode): \(times.count) opens after a scrolled column, \(round): header on screen avg=%.0fms max=%.0fms; ",
+                             times.reduce(0, +) / Double(times.count), times.max() ?? 0)
+                      + (times.contains(-1) ? "NOT SHOWN in some; " : "") + (moved.isEmpty ? "it stays in all" : "it does not stay in \(moved.count): \(moved.joined(separator: "; "))"))
+        }
     }
 
     private func measure(_ name: String, _ action: () -> Void, until isDone: () -> Bool, settle: Duration = .milliseconds(600)) async {

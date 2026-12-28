@@ -19,9 +19,17 @@ final class ConversationModel {
     /// The open message stays in sight while the messages around it are still getting their height. Until the user
     /// scrolls or changes something in the thread.
     private(set) var isPinned = true
-    /// The messages on the screen have been drawn, or it has taken too long. Before that the column is not shown:
-    /// it would jump with every message that gets its height.
+    /// The messages on the screen have been drawn, or it has taken too long. Before that only the open message is shown: the
+    /// cards around it would grow one after another as they get their height, so they come all at once.
     private(set) var isSettled = true
+    /// The cards around the open message are in the column, seen or not. They come a frame after it: each of them is a page of its
+    /// own to build, and the click must not wait for what is not visible yet.
+    private(set) var hasCards = true
+    @ObservationIgnored private var joining: Task<Void, Never>?
+    /// Finishes the layout of the column before the screen is updated. Set by the view. Not to be called while a view is updated.
+    @ObservationIgnored var layoutNow: (() -> Void)?
+    /// The user has scrolled already, but the cards above are not in their place yet.
+    @ObservationIgnored private var unpinsWhenSettled = false
     @ObservationIgnored private var drawn: Set<MessageID> = []
     #if DEBUG
     /// For the performance check: the pages that are on the screen with their real height.
@@ -29,6 +37,10 @@ final class ConversationModel {
     #endif
     @ObservationIgnored private var settling: Task<Void, Never>?
     private static let settleLimit: Duration = .milliseconds(500)
+    /// Going through the list with the arrow keys must not send requests for every message: a message opened this soon after
+    /// another one asks the server only if it stays open for as long. One opened by itself asks at once.
+    private static let walkPace: Duration = .milliseconds(300)
+    @ObservationIgnored private var lastShown: ContinuousClock.Instant?
     /// Few at first: every open message is a page of its own to load and draw.
     private static let firstEarlier = 3, moreEarlier = 10, openLater = 5
     private var shownEarlier = ConversationModel.firstEarlier
@@ -77,15 +89,25 @@ final class ConversationModel {
         openID = row?.id
         threadID = row?.threadID
         messages = []; readers = [:]; expanded = []; focusedID = nil
-        isPinned = true; shownEarlier = Self.firstEarlier
-        drawn = []; settling?.cancel(); isSettled = true
-        guard let row, let thread = row.threadID else { return }
+        isPinned = true; unpinsWhenSettled = false; shownEarlier = Self.firstEarlier
+        drawn = []; settling?.cancel(); isSettled = true; joining?.cancel(); hasCards = true
+        guard let row else { return }
+        let now = ContinuousClock.now
+        let pause: Duration = lastShown.map { now - $0 < Self.walkPace } == true ? Self.walkPace : .zero
+        lastShown = now
+        guard let thread = row.threadID else { return }
         let query = store.conversation(thread, including: row.id)
-        // The first read is immediate: the cards appear in the same frame as the message.
-        receive((try? query.fetchNow()) ?? [])
+        // The first read is immediate: whether the message is alone decides how the column looks.
+        receive((try? query.fetchNow()) ?? [], loadDelay: pause)
         if isConversation {
             isSettled = false
             settle(after: Self.settleLimit)
+            hasCards = false
+            joining = Task { [weak self] in
+                // Longer than the pause between two steps of a walk: the cards of what is passed by are not built at all.
+                try? await Task.sleep(for: pause > .zero ? .milliseconds(100) : .milliseconds(16))
+                if !Task.isCancelled { self?.hasCards = true }
+            }
         }
         observation = Task { [weak self] in
             // After an error the cards stay as they are: the open message reports the database itself.
@@ -97,17 +119,18 @@ final class ConversationModel {
                 }
             } catch {}
         }
-        retry()
+        loadThread(after: pause)
     }
 
     /// Asks the server for the rest of the thread. Called again when the network is back.
-    func retry() {
+    func retry() { loadThread() }
+
+    private func loadThread(after delay: Duration = .zero) {
         guard let threadID, !complete.contains(threadID) else { return }
         loading?.cancel()
         let engine = self.engine
         loading = Task { [weak self] in
-            // Going through the list with the arrow keys must not send a request for every message.
-            try? await Task.sleep(for: .milliseconds(300))
+            if delay > .zero { try? await Task.sleep(for: delay) }
             guard !Task.isCancelled else { return }
             do {
                 try await engine.loadThread(threadID)
@@ -118,21 +141,23 @@ final class ConversationModel {
         }
     }
 
-    private func receive(_ new: [ConversationMessage]) {
+    private func receive(_ new: [ConversationMessage], loadDelay: Duration = .zero) {
         guard new != messages else { return }
         let before = Set(messages.map(\.id)), known = Set(new.map(\.id))
         messages = new
         for id in readers.keys where !known.contains(id) { close(id) }
         for (id, reader) in readers { reader.followsEarlier = id != messages.first?.id }
         onOpenFollowsEarlier?(!earlier.isEmpty)
-        open((visibleEarlier + later.prefix(Self.openLater)).filter { !before.contains($0.id) })
+        open((visibleEarlier + later.prefix(Self.openLater)).filter { !before.contains($0.id) }, loadDelay: loadDelay)
     }
 
     /// The message's page is on the screen with its real height.
     func wasDrawn(_ id: MessageID) {
         drawn.insert(id)
+        // A body that came late: its height is already in the view.
+        if isSettled, isPinned, id != openID { layoutNow?() }
         guard !isSettled, let openID, expanded.union([openID]).isSubset(of: drawn) else { return }
-        // One more frame for the column to scroll to the open message.
+        // One more frame for the last height to get into the layout.
         settle(after: .milliseconds(30))
     }
 
@@ -140,13 +165,16 @@ final class ConversationModel {
         settling?.cancel()
         settling = Task { [weak self] in
             try? await Task.sleep(for: delay)
-            if !Task.isCancelled { self?.isSettled = true }
+            guard let self, !Task.isCancelled else { return }
+            self.isSettled = true
+            self.layoutNow?()
+            if self.unpinsWhenSettled { self.isPinned = false }
         }
     }
 
-    private func open(_ messages: [ConversationMessage]) {
+    private func open(_ messages: [ConversationMessage], loadDelay: Duration = .zero) {
         for message in messages where !message.row.isDraft {
-            load(message.id)
+            load(message.id, loadDelay: loadDelay)
             expanded.insert(message.id)
         }
     }
@@ -155,12 +183,13 @@ final class ConversationModel {
         observation?.cancel(); observation = nil
         loading?.cancel(); loading = nil
         settling?.cancel(); isSettled = true
+        joining?.cancel(); hasCards = true
         for reader in readers.values { reader.cancel() }
     }
 
     // MARK: - Cards
 
-    func unpin() { isPinned = false }
+    func unpin() { if isSettled { isPinned = false } else { unpinsWhenSettled = true } }
 
     func showEarlier() {
         unpin()
@@ -190,9 +219,10 @@ final class ConversationModel {
         if let previous, previous != focusedID, !expanded.contains(previous) { close(previous) }
     }
 
-    private func load(_ id: MessageID) {
+    /// `loadDelay` is about the server only: a body from the database is shown without it.
+    private func load(_ id: MessageID, loadDelay: Duration = .zero) {
         guard readers[id] == nil else { return }
-        let reader = ReaderModel(store: store, engine: engine, images: images, calendar: calendar, loadDelay: .milliseconds(300))
+        let reader = ReaderModel(store: store, engine: engine, images: images, calendar: calendar, loadDelay: loadDelay)
         reader.darkMode = darkMode
         reader.onMessageGone = { [weak self] in self?.close($0) }
         readers[id] = reader
