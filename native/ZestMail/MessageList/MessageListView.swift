@@ -161,6 +161,7 @@ private struct MailboxRows: View {
 
     private func rows(_ list: MessageListModel) -> some View {
         // In Sent and Drafts it matters more who the message is to than who it is from.
+        PerfCount.note(.listBody)
         let role = session.selectedMailboxRole
         let showRecipients = role == .sent || role == .drafts
         let lastID = list.displayOrder.last, selectedID = session.selectedMessageID.flatMap(list.rowID(for:))

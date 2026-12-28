@@ -461,7 +461,9 @@ final class MessageListModel {
     /// Everything that the rows on the screen are drawn from changes in one animation, or none of it does: a part changed
     /// outside would draw the list anew at once, and nothing would be left to move.
     private func change(animated: Bool, _ body: () -> Void) {
+        PerfCount.note(.listChange)
         guard animated else { return body() }
+        PerfCount.note(.listMotion)
         #if DEBUG
         movements += 1
         #endif

@@ -23,6 +23,10 @@ final class ConversationModel {
     /// it would jump with every message that gets its height.
     private(set) var isSettled = true
     @ObservationIgnored private var drawn: Set<MessageID> = []
+    #if DEBUG
+    /// For the performance check: the pages that are on the screen with their real height.
+    var drawnForDebug: Set<MessageID> { drawn }
+    #endif
     @ObservationIgnored private var settling: Task<Void, Never>?
     private static let settleLimit: Duration = .milliseconds(500)
     /// Few at first: every open message is a page of its own to load and draw.

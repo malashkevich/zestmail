@@ -33,6 +33,7 @@ struct ReaderView: View {
     }
 
     var body: some View {
+        let _ = PerfCount.note(.readerBody)
         GeometryReader { geometry in
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
@@ -163,6 +164,7 @@ private struct ReaderToolbar: View {
     let header: ReaderModel.Header?
 
     var body: some View {
+        let _ = PerfCount.note(.toolbarBody)
         // In the narrowest column the labels are left to the L key and the menu, then HubSpot to its own key.
         ViewThatFits(in: .horizontal) {
             bar(hasLabels: true, hasHubspot: true)
@@ -580,6 +582,7 @@ private struct MessagePage: View {
     private var shownHeight: CGFloat { max(height ?? rendered.flatMap { PageHeights.shared[id, $0.html] } ?? 100, 40) }
 
     var body: some View {
+        let _ = PerfCount.note(.pageBody)
         ZStack(alignment: .topLeading) {
             MessageWebView(html: rendered?.html, allowRemoteImages: allowRemoteImages, openMailLink: { session?.compose($0) }) { new, html in
                 // A page the user has just unfolded grows to its height. Anything later (a wider window, pictures) is not an answer to a click.
@@ -754,6 +757,7 @@ struct MessageHeaderView: View {
     private var sender: EmailAddress? { header.row.from.first }
 
     var body: some View {
+        let _ = PerfCount.note(.headerBody)
         HStack(alignment: .top, spacing: Theme.Space.m) {
             PersonLink(address: sender) { SenderAvatar(address: sender) }
             VStack(alignment: .leading, spacing: 2) {

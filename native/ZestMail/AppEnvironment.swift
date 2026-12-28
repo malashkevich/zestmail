@@ -54,6 +54,13 @@ struct AppEnvironment {
                 // Every launch of the demo starts from the same state.
                 fake.settings.removePersistentDomain(forName: demoSettings)
             }
+            #if DEBUG
+            // `-debug-perf`: the database is on disk, as the real one is, and is this launch's own: several checks may run at once.
+            if arguments.contains("-debug-perf") {
+                fake.storeDirectory = FileManager.default.temporaryDirectory
+                    .appending(path: "zestmail-perf-store-\(ProcessInfo.processInfo.processIdentifier)", directoryHint: .isDirectory)
+            }
+            #endif
             return fake
         }
         return real(info: info)
@@ -71,7 +78,13 @@ struct AppEnvironment {
 
     private static func fake(mode: ContainerKind, connected: Int) -> AppEnvironment {
         // A small delay so that loading states are visible in the demo.
-        let datasets = FakeDataset.demoMailboxes()
+        var datasets = FakeDataset.demoMailboxes()
+        #if DEBUG
+        // `-fake-large 3000`: a mailbox of a real size, for `-debug-perf`.
+        if let count = ProcessInfo.processInfo.arguments.drop(while: { $0 != "-fake-large" }).dropFirst().first.flatMap({ Int($0) }) {
+            datasets[0] = datasets[0].enlarged(by: count)
+        }
+        #endif
         let hubspot = FakeHubspot.demo(datasets[0])
         let connector = FakeConnector(mode: mode, datasets: datasets, backendDelay: .milliseconds(150),
                                       connected: connected, signInDelay: .seconds(1))

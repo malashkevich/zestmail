@@ -48,6 +48,7 @@ struct MessageRowView: View {
     static let gutter: CGFloat = 20
 
     var body: some View {
+        let _ = PerfCount.note(.rowBody)
         HStack(alignment: .top, spacing: 0) {
             mark
             VStack(alignment: .leading, spacing: 2) {

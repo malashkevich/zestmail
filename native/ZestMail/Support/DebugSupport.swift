@@ -47,6 +47,7 @@ enum DebugSupport {
         if arguments.contains("-debug-splits") { Task { await splitsScenario(model: model) } }
         if arguments.contains("-debug-recipients") { Task { await recipientsScenario(model: model) } }
         if arguments.contains("-debug-people") { Task { await peopleScenario(model: model) } }
+        if arguments.contains("-debug-perf") { Task { await performanceScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
     }

@@ -19,6 +19,7 @@ private struct ConversationCard: View {
     @State private var isHovered = false
 
     var body: some View {
+        let _ = PerfCount.note(.cardBody)
         let reader = session.conversation.expanded.contains(message.id) ? session.conversation.reader(for: message.id) : nil
         ZStack(alignment: .top) {
             if let reader, let header = reader.header {
