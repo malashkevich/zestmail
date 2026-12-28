@@ -29,6 +29,16 @@ if ! xcodebuild -project ZestMail.xcodeproj -scheme ZestMail -configuration Rele
     exit 1
 fi
 
+# One check at a time on this Mac: the demos share their settings, and two of them would also measure each other.
+LOCK=$(getconf DARWIN_USER_TEMP_DIR)zestmail-perf.lock
+until mkdir "$LOCK" 2>/dev/null; do
+    # Left by a check that was killed.
+    kill -0 "$(cat "$LOCK/pid" 2>/dev/null)" 2>/dev/null || { rm -rf "$LOCK"; continue; }
+    sleep 5
+done
+echo $$ >"$LOCK/pid"
+trap 'rm -rf "$LOCK"' EXIT
+
 rm -f "$LOG"
 open -g -n "$APP" --stderr "$LOG" --args -fake -fake-large "$COUNT" -debug-perf -perf-mode "$MODE" "$@"
 sleep 2
