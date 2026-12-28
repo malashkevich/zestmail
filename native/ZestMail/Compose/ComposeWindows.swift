@@ -61,6 +61,7 @@ final class ComposeWindows {
     /// Save everything and close the windows.
     func closeAll() async {
         for controller in Array(controllers.values) {
+            controller.commitFields()
             _ = await controller.model.close()
             controller.closeNow()
         }
@@ -119,7 +120,26 @@ final class ComposeWindowController: NSObject, NSWindowDelegate {
 
     func show() {
         window.makeKeyAndOrderFront(nil)
-        if model.startsWithBody { model.editor.focus() }
+        if model.startsWithBody {
+            model.editor.focus()
+        } else {
+            window.contentView?.layoutSubtreeIfNeeded()
+            focusRecipients()
+            // SwiftUI may not have made the field yet, or have taken the cursor away while it was finishing the window.
+            DispatchQueue.main.async { [weak self] in self?.focusRecipients() }
+        }
+    }
+
+    /// Unless the cursor is in some text already.
+    private func focusRecipients() {
+        guard !(window.firstResponder is NSText), let field = firstRecipients(in: window.contentView) else { return }
+        window.makeFirstResponder(field)
+    }
+
+    /// The field "To": it is above the other ones.
+    private func firstRecipients(in view: NSView?) -> RecipientInput? {
+        guard let view else { return nil }
+        return view as? RecipientInput ?? view.subviews.lazy.compactMap { self.firstRecipients(in: $0) }.first
     }
 
     /// Close without questions and saving: everything is already done.
@@ -136,8 +156,8 @@ final class ComposeWindowController: NSObject, NSWindowDelegate {
         return false
     }
 
-    /// An unfinished address becomes a token when the field loses the cursor.
-    private func commitFields() {
+    /// An unfinished address becomes a chip when the field loses the cursor.
+    func commitFields() {
         if window.firstResponder is NSText { window.makeFirstResponder(nil) }
     }
 

@@ -1,4 +1,5 @@
 import SwiftUI
+import ZestCore
 import ZestStore
 
 struct ComposeActions {
@@ -31,7 +32,7 @@ struct ComposeView: View {
                 Spacer(minLength: 0)
             }
             row("To") {
-                RecipientField(addresses: $model.to, label: "To", suggest: model.suggest)
+                RecipientField(addresses: $model.to, label: "To", moves: [move("Cc", \.cc), move("Bcc", \.bcc)], suggest: model.suggest)
                 if !model.showsCopies {
                     Button("Cc Bcc") { withMotion(Motion.standard) { model.showsCopies = true } }
                         .buttonStyle(TextButtonStyle())
@@ -40,8 +41,8 @@ struct ComposeView: View {
                 }
             }
             if model.showsCopies {
-                row("Cc") { RecipientField(addresses: $model.cc, label: "Cc", suggest: model.suggest) }.transition(.reveal)
-                row("Bcc") { RecipientField(addresses: $model.bcc, label: "Bcc", suggest: model.suggest) }.transition(.reveal)
+                row("Cc") { RecipientField(addresses: $model.cc, label: "Cc", moves: [move("To", \.to), move("Bcc", \.bcc)], suggest: model.suggest) }.transition(.reveal)
+                row("Bcc") { RecipientField(addresses: $model.bcc, label: "Bcc", moves: [move("To", \.to), move("Cc", \.cc)], suggest: model.suggest) }.transition(.reveal)
             }
             row("Subject") {
                 TextField("Subject", text: $model.subject, prompt: Text(""))
@@ -88,9 +89,16 @@ struct ComposeView: View {
             content()
         }
         .padding(.horizontal, Theme.Space.xl)
-        .padding(.vertical, 8)
+        .padding(.vertical, 7)
         .frame(minHeight: 38)
         .overlay(alignment: .bottom) { Hairline() }
+    }
+
+    private func move(_ title: String, _ field: ReferenceWritableKeyPath<ComposeModel, [EmailAddress]>) -> RecipientField.Move {
+        .init(title: title) { address in
+            if field != \.to { withMotion(Motion.standard) { model.showsCopies = true } }
+            if !model[keyPath: field].contains(where: { $0.email.lowercased() == address.email.lowercased() }) { model[keyPath: field].append(address) }
+        }
     }
 
     private var attachments: some View {

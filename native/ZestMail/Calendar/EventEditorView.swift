@@ -45,8 +45,6 @@ struct EventEditorView: View {
                     row("Location") { field("Location", "Room or address", text: $form.location) }
                     row("Guests") {
                         RecipientField(addresses: $form.guests, label: "Guests, separated by commas") { calendar.editor.suggestPeople(account, $0) }
-                            // The tokens sit at the top of their field.
-                            .offset(y: 2)
                             .modifier(FieldFrame())
                     }
                     if let times = calendar.editor.guestTimes, times.isShown {

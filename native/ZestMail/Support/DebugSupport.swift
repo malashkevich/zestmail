@@ -18,6 +18,10 @@ import WebKit
 enum DebugSupport {
     static var outputFolder: URL {
         let arguments = ProcessInfo.processInfo.arguments
+        // `-debug-output <name>`: a folder of its own, for several self-checks at the same time.
+        if let index = arguments.firstIndex(of: "-debug-output"), index + 1 < arguments.count {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("zestmail-debug-" + arguments[index + 1], isDirectory: true)
+        }
         return FileManager.default.temporaryDirectory.appendingPathComponent(
             "zestmail-debug" + (arguments.contains("-fake-folders") ? "-folders" : "") + (arguments.contains("-fake-accounts") ? "-accounts" : ""),
             isDirectory: true)
@@ -41,6 +45,7 @@ enum DebugSupport {
         if arguments.contains("-debug-scheduler") { Task { await schedulerScenario(model: model) } }
         if arguments.contains("-debug-smart-inbox") { Task { await smartInboxScenario(model: model) } }
         if arguments.contains("-debug-splits") { Task { await splitsScenario(model: model) } }
+        if arguments.contains("-debug-recipients") { Task { await recipientsScenario(model: model) } }
         if arguments.contains("-debug-people") { Task { await peopleScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
@@ -1538,8 +1543,8 @@ enum DebugSupport {
         session.compose()
         _ = await wait(seconds: 5) { composer("")?.model.editor.isReady == true }
         guard let draft = composer("") else { return check("new message opens", false) }
-        // Type the addresses: the tokens are checked, not only the model.
-        if let field = find(GrowingTokenField.self, in: draft.window.contentView) {
+        // Type the addresses: the chips are checked, not only the model.
+        if let field = find(RecipientInput.self, in: draft.window.contentView) {
             draft.window.makeFirstResponder(field)
             (field.currentEditor() as? NSTextView)?.insertText("Ann <ann@example.com>, bob@example.com,", replacementRange: NSRange(location: 0, length: 0))
             draft.window.makeFirstResponder(nil)
