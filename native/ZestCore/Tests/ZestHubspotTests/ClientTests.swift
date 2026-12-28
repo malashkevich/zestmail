@@ -52,13 +52,15 @@ struct ClientTests {
         #expect(items.first { $0.name == "scope" }?.value == HubspotConfig.scopes.joined(separator: " "))
     }
 
-    /// The config of the HubSpot app lists the scopes and the redirect address. Fixtures/hubspot-app.json is a copy of it.
+    /// The config of the HubSpot app lists the scopes and the redirect address: hubspot/ in the root of the repository.
     @Test func matchesTheHubspotApp() throws {
         struct App: Decodable {
             struct Config: Decodable { struct Auth: Decodable { var redirectUrls: [String]; var requiredScopes: [String] }; var auth: Auth }
             var config: Config
         }
-        let url = try #require(Bundle.module.url(forResource: "hubspot-app", withExtension: "json", subdirectory: "Fixtures"))
+        // native/ZestCore/Tests/ZestHubspotTests/ClientTests.swift
+        let root = (1...5).reduce(URL(filePath: #filePath)) { url, _ in url.deletingLastPathComponent() }
+        let url = root.appending(path: "hubspot/src/app/app-hsmeta.json")
         let app = try JSONDecoder().decode(App.self, from: Data(contentsOf: url))
         #expect(app.config.auth.requiredScopes.sorted() == HubspotConfig.scopes.sorted())
         let redirect = HubspotConfig.redirect
@@ -87,8 +89,8 @@ struct ClientTests {
 
     @Test func sendsTheToken() async throws {
         let (client, script, calls) = setup([(200, #"{"results":[]}"#, [:])])
-        #expect(try await client.send(.post, "/crm/v3/x", query: [("a", "1")], body: Data("{}".utf8)) == Data(#"{"results":[]}"#.utf8))
-        #expect(script.requests.first?.url?.absoluteString == "https://api.hubapi.com/crm/v3/x?a=1")
+        #expect(try await client.send(.post, "/crm/objects/2026-09/x", query: [("a", "1")], body: Data("{}".utf8)) == Data(#"{"results":[]}"#.utf8))
+        #expect(script.requests.first?.url?.absoluteString == "https://api.hubapi.com/crm/objects/2026-09/x?a=1")
         #expect(tokens(script) == ["Bearer old"] && calls.renewals.withLock { $0 } == 0)
     }
 
@@ -130,6 +132,6 @@ struct ClientTests {
     }
 
     @Test func logHasNoAddresses() {
-        #expect(HubspotLog.redacted("/crm/v3/objects/contacts/ada%40x.example") == "/crm/v3/objects/contacts/…")
+        #expect(HubspotLog.redacted("/crm/objects/2026-09/contacts/ada%40x.example") == "/crm/objects/2026-09/contacts/…")
     }
 }

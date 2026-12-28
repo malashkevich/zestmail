@@ -38,10 +38,24 @@ swift test
 
 `Local.xcconfig` holds the OAuth client secrets, and they end up inside the built app. Do not hand a build to anyone it isn't meant for.
 
+### HubSpot (optional)
+
+The HubSpot panel needs an app of your own in HubSpot. Its config is in `hubspot/`:
+
+```sh
+npm install -g @hubspot/cli
+hs account auth
+cd hubspot && hs project upload
+hs project open
+```
+
+On the page that opens, click the app under Project Components. Copy the client ID and secret from its **Auth** tab to `Local.xcconfig` and rebuild. To connect another HubSpot account, add it on the **Distribution** tab.
+
 ## Layout
 
 - `native/ZestCore` — the Swift package: models, MIME parsing, the database, the sync engine, the Gmail and IMAP backends, search, Smart Inbox, HubSpot.
 - `native/ZestMail` — the SwiftUI and AppKit application.
+- `hubspot` — the config of the HubSpot app: its scopes and redirect address.
 - `native/editor` — the message editor (TipTap in a web view). The built bundle is kept in the repository; `npm install && npm run editor` in the root rebuilds it.
 
 ## License

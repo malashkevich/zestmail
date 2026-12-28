@@ -60,7 +60,7 @@ struct ServiceTests {
         let forms = script.requests.map { String(decoding: $0.httpBody ?? Data(), as: UTF8.self) }
         #expect(forms[0] == "client_id=id&client_secret=secret&grant_type=authorization_code&code=code&redirect_uri=http%3A%2F%2Flocalhost")
         #expect(forms[1] == "client_id=id&client_secret=secret&token_type_hint=access_token&token=a")
-        #expect(script.requests.map { $0.url?.absoluteString } == ["https://api.hubspot.com/oauth/v3/token", "https://api.hubspot.com/oauth/v3/token/introspect"])
+        #expect(script.requests.map { $0.url?.absoluteString } == ["https://api.hubapi.com/oauth/2026-09/token", "https://api.hubapi.com/oauth/2026-09/token/introspect"])
         #expect(try store.load()?.refreshToken == "r")
     }
 
@@ -107,7 +107,7 @@ struct ServiceTests {
 
     @Test func requestsShareOneRenewal() async throws {
         let transport = Gate { request in
-            if request.url!.host() == "api.hubspot.com" {
+            if request.url == HubspotEndpoints.token {
                 try await Task.sleep(for: .milliseconds(30))
                 return (200, #"{"access_token":"new","expires_in":1800}"#)
             }
@@ -118,8 +118,8 @@ struct ServiceTests {
         async let a = service.person("a@y.example")
         async let b = service.person("b@y.example")
         _ = try await (a, b)
-        #expect(transport.requests.count { $0.url!.host() == "api.hubspot.com" } == 1)
-        #expect(transport.requests.filter { $0.url!.host() == "api.hubapi.com" }.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer new" })
+        #expect(transport.requests.count { $0.url == HubspotEndpoints.token } == 1)
+        #expect(transport.requests.filter { $0.url != HubspotEndpoints.token }.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer new" })
         #expect(try store.load()?.accessToken == "new" && store.load()?.refreshToken == "refresh")
     }
 

@@ -29,9 +29,15 @@ public struct HubspotConfig: Sendable, Equatable {
 
 enum HubspotEndpoints {
     static let authorize = "https://app.hubspot.com/oauth/authorize"
-    static let token = URL(string: "https://api.hubspot.com/oauth/v3/token")!
-    static let introspect = URL(string: "https://api.hubspot.com/oauth/v3/token/introspect")!
     static let api = "https://api.hubapi.com"
+    /// HubSpot names the versions of its API by date and supports each for 18 months. The numbered ones (v3, v4) end in 2027.
+    static let version = "2026-09"
+    static let token = URL(string: "\(api)/oauth/\(version)/token")!
+    static let introspect = URL(string: "\(api)/oauth/\(version)/token/introspect")!
+    /// Paths under `api`.
+    static let objects = "/crm/objects/\(version)"
+    static let owners = "/crm/owners/\(version)"
+    static let pipelines = "/crm/pipelines/\(version)"
 }
 
 public enum HubspotError: Error, Sendable, Equatable, LocalizedError {

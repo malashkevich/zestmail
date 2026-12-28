@@ -9,8 +9,7 @@
     "auth": {
       "type": "oauth",
       "redirectUrls": [
-        "http://localhost:47813/api/hubspot/callback",
-        "http://localhost:3000/api/hubspot/callback"
+        "http://localhost:47813/api/hubspot/callback"
       ],
       "requiredScopes": [
         "oauth",

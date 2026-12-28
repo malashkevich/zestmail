@@ -94,7 +94,7 @@ private final class Replay: HTTPTransport {
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer a")
         let query = Dictionary(uniqueKeysWithValues: (URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") })
         var body = try request.httpBody.map { try JSONDecoder().decode(JSON.self, from: $0) } ?? .null
-        if url.path().hasPrefix("/crm/v3/objects/companies/"), case var .object(fields) = body, case let .array(names) = fields["properties"] {
+        if url.path().hasPrefix("/crm/objects/2026-09/companies/"), case var .object(fields) = body, case let .array(names) = fields["properties"] {
             fields["properties"] = .array(names.filter { $0 != .string("hs_logo_url") })
             body = .object(fields)
         }

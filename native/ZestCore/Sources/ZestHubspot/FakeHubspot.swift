@@ -137,9 +137,9 @@ extension FakeHubspot: HTTPTransport {
         }
         let (status, json): (Int, [String: Any])
         switch url.host() {
-        case "api.hubspot.com" where url.path() == "/oauth/v3/token":
+        case "api.hubapi.com" where url.path() == HubspotEndpoints.token.path():
             (status, json) = (200, ["access_token": "demo", "refresh_token": "demo", "expires_in": 1800])
-        case "api.hubspot.com" where url.path() == "/oauth/v3/token/introspect":
+        case "api.hubapi.com" where url.path() == HubspotEndpoints.introspect.path():
             (status, json) = (200, ["active": true, "hub_id": Self.portal, "hub_domain": "demo.hubspot.example", "user": Self.user,
                                     "scopes": HubspotConfig.scopes])
         case "api.hubapi.com":
@@ -167,16 +167,16 @@ extension FakeHubspot: HTTPTransport {
                 (state.objects[type] ?? [:]).filter { matches($0.value) }.keys.sorted().compactMap { object(type, $0) }
             }
             switch (method, parts.count) {
-            case ("GET", 4) where parts[2] == "pipelines":
+            case ("GET", 4) where parts[1] == "pipelines":
                 return (200, ["results": state.pipelines.map { pipeline in
                     ["id": pipeline.id, "stages": pipeline.stages.map { ["id": $0.id, "label": $0.label] }] as [String: Any]
                 }])
-            case ("GET", 3) where parts[2] == "owners":
+            case ("GET", 3) where parts[1] == "owners":
                 return (200, ["results": state.owners.filter { $0.value["email"] == query["email"] }.map { $0.value.merging(["id": $0.key]) { $1 } }])
-            case ("GET", 4) where parts[2] == "owners":
+            case ("GET", 4) where parts[1] == "owners":
                 return state.owners[parts[3]].map { (200, $0.merging(["id": parts[3]]) { $1 }) } ?? (404, ["message": "No owner"])
 
-            // /crm/v3/objects/{type}/search
+            // /crm/objects/{version}/{type}/search
             case ("POST", 5) where parts[4] == "search":
                 let limit = body["limit"] as? Int ?? 10
                 if let text = (body["query"] as? String)?.lowercased() {
@@ -192,11 +192,11 @@ extension FakeHubspot: HTTPTransport {
                         return (low...high).contains(time)
                     }
                 }.prefix(limit))])
-            // /crm/v3/objects/{type}/batch/read
+            // /crm/objects/{version}/{type}/batch/read
             case ("POST", 6) where parts[4] == "batch":
                 let ids = (body["inputs"] as? [[String: String]] ?? []).compactMap { $0["id"] }
                 return (200, ["results": ids.compactMap { object(parts[3], $0) }])
-            // /crm/v4/objects/contacts/{id}/associations/{type}
+            // /crm/objects/{version}/contacts/{id}/associations/{type}
             case ("GET", 7) where parts[3] == "contacts":
                 return (200, ["results": (state.contactLinks[parts[4]] ?? []).filter { $0.type.rawValue == parts[6] }
                     .map { ["toObjectId": Int($0.id) ?? 0] }])
@@ -231,7 +231,7 @@ extension FakeHubspot: HTTPTransport {
                 state.emailLinks[id] = links
                 state.writes.append(.createEmail(id: id, records: Set(links)))
                 return (201, ["id": id])
-            // /crm/v4/objects/emails/{id}/associations/default/{type}/{id}, without "default" to delete
+            // /crm/objects/{version}/emails/{id}/associations/default/{type}/{id}, without "default" to delete
             case ("PUT", 9), ("DELETE", 8):
                 guard parts[3] == "emails", object("emails", parts[4]) != nil, let type = CrmRecordType(rawValue: parts[parts.count - 2]),
                       let id = parts.last, method == "DELETE" || object(type.rawValue, id) != nil else { return (404, ["message": "Not found"]) }

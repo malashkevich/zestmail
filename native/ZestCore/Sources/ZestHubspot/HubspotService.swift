@@ -218,13 +218,13 @@ public actor HubspotService {
     }
 
     private func search(_ type: String, _ search: Search) async throws -> [HubspotRecord] {
-        try await fetch(Results<HubspotRecord>.self, .post, "/crm/v3/objects/\(type)/search", body: search).results ?? []
+        try await fetch(Results<HubspotRecord>.self, .post, "\(HubspotEndpoints.objects)/\(type)/search", body: search).results ?? []
     }
 
     private func read(_ type: CrmRecordType, _ ids: [String]) async throws -> [HubspotRecord] {
         struct Batch: Encodable { var properties: [String], inputs: [RecordID] }
         guard !ids.isEmpty else { return [] }
-        return try await fetch(Results<HubspotRecord>.self, .post, "/crm/v3/objects/\(type.rawValue)/batch/read",
+        return try await fetch(Results<HubspotRecord>.self, .post, "\(HubspotEndpoints.objects)/\(type.rawValue)/batch/read",
                                body: Batch(properties: type.properties, inputs: ids.map(RecordID.init))).results ?? []
     }
 
@@ -265,13 +265,13 @@ public actor HubspotService {
             properties["firstname"] = first
             properties["lastname"] = last
             do {
-                try await send(.post, "/crm/v3/objects/contacts", body: New(properties: properties))
+                try await send(.post, "\(HubspotEndpoints.objects)/contacts", body: New(properties: properties))
             } catch HubspotError.api(status: 409, _, _) {
                 // Created a moment ago and not yet in search: HubSpot says it exists, which is fine.
             }
             people[email] = nil
             // HubSpot's search takes a moment to see a new contact: read it back by email directly.
-            record = try await fetch(HubspotRecord.self, .get, "/crm/v3/objects/contacts/\(URLEncoding.escape(email))",
+            record = try await fetch(HubspotRecord.self, .get, "\(HubspotEndpoints.objects)/contacts/\(URLEncoding.escape(email))",
                                      query: [("idProperty", "email"), ("properties", CrmRecordType.contacts.properties.joined(separator: ","))])
         }
         lookups[email] = nil
@@ -313,13 +313,13 @@ public actor HubspotService {
                 id = try (try? values.decode(Int64.self, forKey: .toObjectId)).map(String.init) ?? values.decode(String.self, forKey: .toObjectId)
             }
         }
-        return try await fetch(Results<Link>.self, .get, "/crm/v4/objects/contacts/\(contact)/associations/\(type.rawValue)",
+        return try await fetch(Results<Link>.self, .get, "\(HubspotEndpoints.objects)/contacts/\(contact)/associations/\(type.rawValue)",
                                query: [("limit", "20")]).results?.map(\.id) ?? []
     }
 
     private func stageLabels() async throws -> [String: String] {
         if let known = stages[""] { return known }
-        let labels = CrmMapping.stageLabels(try await fetch(Results<Pipeline>.self, .get, "/crm/v3/pipelines/deals").results ?? [])
+        let labels = CrmMapping.stageLabels(try await fetch(Results<Pipeline>.self, .get, "\(HubspotEndpoints.pipelines)/deals").results ?? [])
         stages[""] = labels
         return labels
     }
@@ -330,7 +330,7 @@ public actor HubspotService {
         guard let id else { return nil }
         if let known = ownerNames[id] { return known }
         do {
-            let owner = try await fetch(Owner.self, .get, "/crm/v3/owners/\(URLEncoding.escape(id))")
+            let owner = try await fetch(Owner.self, .get, "\(HubspotEndpoints.owners)/\(URLEncoding.escape(id))")
             let name = [owner.firstName, owner.lastName].compactMap(CrmMapping.text).joined(separator: " ")
             let known = name.isEmpty ? CrmMapping.text(owner.email) : name
             ownerNames[id] = .some(known)
@@ -377,7 +377,7 @@ public actor HubspotService {
             var types: [Kind]
         }
         struct New: Encodable { var properties: [String: String], associations: [Association] }
-        let created = try await fetch(RecordID.self, .post, "/crm/v3/objects/emails", body: New(
+        let created = try await fetch(RecordID.self, .post, "\(HubspotEndpoints.objects)/emails", body: New(
             properties: CrmMapping.emailProperties(message, ownerID: await ownerID()),
             associations: wanted.map { Association(to: .init(id: $0.id), types: [.init(associationTypeId: $0.type.emailAssociationType)]) }))
         // The record exists from here on: a failure to remember or to describe it must not look like a failure to log.
@@ -444,7 +444,7 @@ public actor HubspotService {
     private func readLogged(_ emailID: String) async throws -> CrmLogged? {
         struct Email: Decodable, Sendable { var associations: [String: Results<RecordID>]? }
         do {
-            let email = try await fetch(Email.self, .get, "/crm/v3/objects/emails/\(URLEncoding.escape(emailID))",
+            let email = try await fetch(Email.self, .get, "\(HubspotEndpoints.objects)/emails/\(URLEncoding.escape(emailID))",
                                         query: [("associations", "contacts,companies,deals")])
             let linked = CrmRecordType.allCases.flatMap { type in
                 (email.associations?[type.rawValue]?.results ?? []).map { CrmRecord.Key(type, $0.id) }
@@ -459,7 +459,7 @@ public actor HubspotService {
     private func setAssociations(_ emailID: String, _ wanted: [CrmRecord.Key]) async throws -> CrmLogged? {
         guard let current = try await readLogged(emailID) else { return nil }
         let (add, remove) = CrmMapping.difference(from: current.records.map(\.id), to: wanted)
-        let path = "/crm/v4/objects/emails/\(URLEncoding.escape(emailID))/associations"
+        let path = "\(HubspotEndpoints.objects)/emails/\(URLEncoding.escape(emailID))/associations"
         let changes: [(HubspotClient.Method, String)] =
             add.map { (.put, "\(path)/default/\($0.type.rawValue)/\(URLEncoding.escape($0.id))") }
             + remove.map { (.delete, "\(path)/\($0.type.rawValue)/\(URLEncoding.escape($0.id))") }
@@ -494,7 +494,7 @@ public actor HubspotService {
     private func ownerID() async -> String? {
         guard let user = connection?.user else { return nil }
         if let known = ownerIDs[user] { return known }
-        guard let found = try? await fetch(Results<Owner>.self, .get, "/crm/v3/owners/", query: [("email", user), ("limit", "1")]) else { return nil }
+        guard let found = try? await fetch(Results<Owner>.self, .get, HubspotEndpoints.owners, query: [("email", user), ("limit", "1")]) else { return nil }
         let id = found.results?.first?.id
         ownerIDs[user] = .some(id)
         return id

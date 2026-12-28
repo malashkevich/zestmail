@@ -133,7 +133,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/search",
+     "path": "/crm/objects/2026-09/contacts/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -186,7 +186,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/owners/72",
+     "path": "/crm/owners/2026-09/72",
      "query": {},
      "body": null,
      "status": 200,
@@ -198,7 +198,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/501/associations/companies",
+     "path": "/crm/objects/2026-09/contacts/501/associations/companies",
      "query": {
       "limit": "20"
      },
@@ -220,7 +220,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/501/associations/deals",
+     "path": "/crm/objects/2026-09/contacts/501/associations/deals",
      "query": {
       "limit": "20"
      },
@@ -245,7 +245,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/batch/read",
+     "path": "/crm/objects/2026-09/companies/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -293,7 +293,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/deals/batch/read",
+     "path": "/crm/objects/2026-09/deals/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -378,7 +378,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/pipelines/deals",
+     "path": "/crm/pipelines/2026-09/deals",
      "query": {},
      "body": null,
      "status": 200,
@@ -433,7 +433,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/search",
+     "path": "/crm/objects/2026-09/contacts/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -479,7 +479,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/502/associations/companies",
+     "path": "/crm/objects/2026-09/contacts/502/associations/companies",
      "query": {
       "limit": "20"
      },
@@ -495,7 +495,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/502/associations/deals",
+     "path": "/crm/objects/2026-09/contacts/502/associations/deals",
      "query": {
       "limit": "20"
      },
@@ -507,7 +507,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/batch/read",
+     "path": "/crm/objects/2026-09/companies/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -544,7 +544,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/search",
+     "path": "/crm/objects/2026-09/contacts/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -595,7 +595,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/search",
+     "path": "/crm/objects/2026-09/contacts/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -631,7 +631,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts",
+     "path": "/crm/objects/2026-09/contacts",
      "query": {},
      "body": {
       "properties": {
@@ -652,7 +652,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/objects/contacts/new%40engines.example",
+     "path": "/crm/objects/2026-09/contacts/new%40engines.example",
      "query": {
       "idProperty": "email",
       "properties": "firstname,lastname,email,jobtitle,company,phone,mobilephone,lifecyclestage,hs_lead_status,hubspot_owner_id,notes_last_contacted"
@@ -670,7 +670,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/9001/associations/companies",
+     "path": "/crm/objects/2026-09/contacts/9001/associations/companies",
      "query": {
       "limit": "20"
      },
@@ -682,7 +682,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/9001/associations/deals",
+     "path": "/crm/objects/2026-09/contacts/9001/associations/deals",
      "query": {
       "limit": "20"
      },
@@ -716,7 +716,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/search",
+     "path": "/crm/objects/2026-09/contacts/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -762,7 +762,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/502/associations/companies",
+     "path": "/crm/objects/2026-09/contacts/502/associations/companies",
      "query": {
       "limit": "20"
      },
@@ -778,7 +778,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/502/associations/deals",
+     "path": "/crm/objects/2026-09/contacts/502/associations/deals",
      "query": {
       "limit": "20"
      },
@@ -790,7 +790,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/batch/read",
+     "path": "/crm/objects/2026-09/companies/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -841,7 +841,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/search",
+     "path": "/crm/objects/2026-09/contacts/search",
      "query": {},
      "body": {
       "query": "engines",
@@ -893,7 +893,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/search",
+     "path": "/crm/objects/2026-09/companies/search",
      "query": {},
      "body": {
       "query": "engines",
@@ -918,7 +918,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/deals/search",
+     "path": "/crm/objects/2026-09/deals/search",
      "query": {},
      "body": {
       "query": "engines",
@@ -990,7 +990,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/search",
+     "path": "/crm/objects/2026-09/contacts/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -1043,7 +1043,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/search",
+     "path": "/crm/objects/2026-09/contacts/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -1089,7 +1089,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/emails/search",
+     "path": "/crm/objects/2026-09/emails/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -1118,7 +1118,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/owners/72",
+     "path": "/crm/owners/2026-09/72",
      "query": {},
      "body": null,
      "status": 200,
@@ -1130,7 +1130,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/501/associations/companies",
+     "path": "/crm/objects/2026-09/contacts/501/associations/companies",
      "query": {
       "limit": "20"
      },
@@ -1152,7 +1152,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/501/associations/deals",
+     "path": "/crm/objects/2026-09/contacts/501/associations/deals",
      "query": {
       "limit": "20"
      },
@@ -1177,7 +1177,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/502/associations/companies",
+     "path": "/crm/objects/2026-09/contacts/502/associations/companies",
      "query": {
       "limit": "20"
      },
@@ -1193,7 +1193,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/502/associations/deals",
+     "path": "/crm/objects/2026-09/contacts/502/associations/deals",
      "query": {
       "limit": "20"
      },
@@ -1205,7 +1205,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/batch/read",
+     "path": "/crm/objects/2026-09/companies/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -1233,7 +1233,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/batch/read",
+     "path": "/crm/objects/2026-09/companies/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -1281,7 +1281,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/deals/batch/read",
+     "path": "/crm/objects/2026-09/deals/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -1366,7 +1366,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/pipelines/deals",
+     "path": "/crm/pipelines/2026-09/deals",
      "query": {},
      "body": null,
      "status": 200,
@@ -1441,7 +1441,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/search",
+     "path": "/crm/objects/2026-09/contacts/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -1494,7 +1494,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/search",
+     "path": "/crm/objects/2026-09/contacts/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -1540,7 +1540,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/emails/search",
+     "path": "/crm/objects/2026-09/emails/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -1594,7 +1594,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/owners/72",
+     "path": "/crm/owners/2026-09/72",
      "query": {},
      "body": null,
      "status": 200,
@@ -1606,7 +1606,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/501/associations/companies",
+     "path": "/crm/objects/2026-09/contacts/501/associations/companies",
      "query": {
       "limit": "20"
      },
@@ -1628,7 +1628,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/501/associations/deals",
+     "path": "/crm/objects/2026-09/contacts/501/associations/deals",
      "query": {
       "limit": "20"
      },
@@ -1653,7 +1653,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/502/associations/companies",
+     "path": "/crm/objects/2026-09/contacts/502/associations/companies",
      "query": {
       "limit": "20"
      },
@@ -1669,7 +1669,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v4/objects/contacts/502/associations/deals",
+     "path": "/crm/objects/2026-09/contacts/502/associations/deals",
      "query": {
       "limit": "20"
      },
@@ -1681,7 +1681,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/objects/emails/801",
+     "path": "/crm/objects/2026-09/emails/801",
      "query": {
       "associations": "contacts,companies,deals"
      },
@@ -1736,7 +1736,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/batch/read",
+     "path": "/crm/objects/2026-09/companies/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -1764,7 +1764,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/batch/read",
+     "path": "/crm/objects/2026-09/companies/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -1812,7 +1812,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/deals/batch/read",
+     "path": "/crm/objects/2026-09/deals/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -1897,7 +1897,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/pipelines/deals",
+     "path": "/crm/pipelines/2026-09/deals",
      "query": {},
      "body": null,
      "status": 200,
@@ -1930,7 +1930,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/batch/read",
+     "path": "/crm/objects/2026-09/contacts/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -1987,7 +1987,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/batch/read",
+     "path": "/crm/objects/2026-09/companies/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -2025,7 +2025,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/deals/batch/read",
+     "path": "/crm/objects/2026-09/deals/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -2095,7 +2095,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/emails/search",
+     "path": "/crm/objects/2026-09/emails/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -2124,7 +2124,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/owners/",
+     "path": "/crm/owners/2026-09",
      "query": {
       "email": "alex.m@alder.example",
       "limit": "1"
@@ -2142,7 +2142,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/emails",
+     "path": "/crm/objects/2026-09/emails",
      "query": {},
      "body": {
       "properties": {
@@ -2208,7 +2208,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/batch/read",
+     "path": "/crm/objects/2026-09/contacts/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -2254,7 +2254,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/batch/read",
+     "path": "/crm/objects/2026-09/companies/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -2282,7 +2282,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/deals/batch/read",
+     "path": "/crm/objects/2026-09/deals/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -2337,7 +2337,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/emails/search",
+     "path": "/crm/objects/2026-09/emails/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -2366,7 +2366,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/owners/",
+     "path": "/crm/owners/2026-09",
      "query": {
       "email": "alex.m@alder.example",
       "limit": "1"
@@ -2384,7 +2384,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/emails",
+     "path": "/crm/objects/2026-09/emails",
      "query": {},
      "body": {
       "properties": {
@@ -2426,7 +2426,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/batch/read",
+     "path": "/crm/objects/2026-09/contacts/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -2481,7 +2481,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/emails/search",
+     "path": "/crm/objects/2026-09/emails/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -2510,7 +2510,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/owners/",
+     "path": "/crm/owners/2026-09",
      "query": {
       "email": "alex.m@alder.example",
       "limit": "1"
@@ -2528,7 +2528,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/emails",
+     "path": "/crm/objects/2026-09/emails",
      "query": {},
      "body": {
       "properties": {
@@ -2586,7 +2586,7 @@
    "exchanges": [
     {
      "method": "POST",
-     "path": "/crm/v3/objects/emails/search",
+     "path": "/crm/objects/2026-09/emails/search",
      "query": {},
      "body": {
       "filterGroups": [
@@ -2640,7 +2640,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/objects/emails/801",
+     "path": "/crm/objects/2026-09/emails/801",
      "query": {
       "associations": "contacts,companies,deals"
      },
@@ -2695,7 +2695,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/batch/read",
+     "path": "/crm/objects/2026-09/contacts/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -2752,7 +2752,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/companies/batch/read",
+     "path": "/crm/objects/2026-09/companies/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -2790,7 +2790,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/deals/batch/read",
+     "path": "/crm/objects/2026-09/deals/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -2833,7 +2833,7 @@
     },
     {
      "method": "PUT",
-     "path": "/crm/v4/objects/emails/801/associations/default/contacts/502",
+     "path": "/crm/objects/2026-09/emails/801/associations/default/contacts/502",
      "query": {},
      "body": null,
      "status": 200,
@@ -2841,7 +2841,7 @@
     },
     {
      "method": "PUT",
-     "path": "/crm/v4/objects/emails/801/associations/default/deals/403",
+     "path": "/crm/objects/2026-09/emails/801/associations/default/deals/403",
      "query": {},
      "body": null,
      "status": 200,
@@ -2849,7 +2849,7 @@
     },
     {
      "method": "DELETE",
-     "path": "/crm/v4/objects/emails/801/associations/companies/301",
+     "path": "/crm/objects/2026-09/emails/801/associations/companies/301",
      "query": {},
      "body": null,
      "status": 204,
@@ -2857,7 +2857,7 @@
     },
     {
      "method": "DELETE",
-     "path": "/crm/v4/objects/emails/801/associations/deals/401",
+     "path": "/crm/objects/2026-09/emails/801/associations/deals/401",
      "query": {},
      "body": null,
      "status": 204,
@@ -2865,7 +2865,7 @@
     },
     {
      "method": "DELETE",
-     "path": "/crm/v4/objects/emails/801/associations/contacts/503",
+     "path": "/crm/objects/2026-09/emails/801/associations/contacts/503",
      "query": {},
      "body": null,
      "status": 204,
@@ -2873,7 +2873,7 @@
     },
     {
      "method": "DELETE",
-     "path": "/crm/v4/objects/emails/801/associations/companies/302",
+     "path": "/crm/objects/2026-09/emails/801/associations/companies/302",
      "query": {},
      "body": null,
      "status": 204,
@@ -2881,7 +2881,7 @@
     },
     {
      "method": "GET",
-     "path": "/crm/v3/objects/emails/801",
+     "path": "/crm/objects/2026-09/emails/801",
      "query": {
       "associations": "contacts,companies,deals"
      },
@@ -2924,7 +2924,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/contacts/batch/read",
+     "path": "/crm/objects/2026-09/contacts/batch/read",
      "query": {},
      "body": {
       "properties": [
@@ -2982,7 +2982,7 @@
     },
     {
      "method": "POST",
-     "path": "/crm/v3/objects/deals/batch/read",
+     "path": "/crm/objects/2026-09/deals/batch/read",
      "query": {},
      "body": {
       "properties": [
