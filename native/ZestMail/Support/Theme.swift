@@ -141,8 +141,9 @@ enum Theme {
     enum Font {
         static let sidebarRow = SwiftUI.Font.system(size: 13, weight: .medium)
         static let sidebarSection = SwiftUI.Font.system(size: 11, weight: .semibold)
-        static let rowSender = SwiftUI.Font.system(size: 13, weight: .bold)
-        static let rowSenderRead = SwiftUI.Font.system(size: 13, weight: .medium)
+        // A row has three levels: who, about what, and how it starts. Unread mail is a step heavier in the first two.
+        static let rowSender = SwiftUI.Font.system(size: 13.5, weight: .bold)
+        static let rowSenderRead = SwiftUI.Font.system(size: 13.5, weight: .semibold)
         static let rowSubject = SwiftUI.Font.system(size: 13, weight: .medium)
         static let rowSubjectRead = SwiftUI.Font.system(size: 13, weight: .regular)
         static let rowPreview = SwiftUI.Font.system(size: 12.5, weight: .regular)

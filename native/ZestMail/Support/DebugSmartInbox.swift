@@ -14,8 +14,11 @@ import ZestStore
 // What moves on the screen is checked as a state: the order of rows before, during and after. For the eye there are series of
 // pictures of the list, `film-*`.
 extension DebugSupport {
-    /// The middle of the first conversation in Inbox, from the top of the window: under the search, the switch and the header.
-    static let firstRowY: CGFloat = 148
+    /// The middle of the first conversation in Inbox, from the top of the window: under the search, the switch and the header
+    /// of the first card.
+    static let firstRowY: CGFloat = 163
+    /// How far apart the rows of the list are.
+    static let rowHeight: CGFloat = 73
 
     static func smartInboxScenario(model: AppModel) async {
         try? FileManager.default.removeItem(at: outputFolder)
@@ -184,7 +187,7 @@ private struct SmartInboxScene {
         await settled()
 
         // The round button itself, of the first section.
-        await click(CGPoint(x: 555, y: 98))
+        await click(CGPoint(x: 547, y: 108))
         await film("button")
         let isClicked = await Debug.wait(seconds: 5) { list.section(.important) == nil && session.lastUndoTitle == "Mark Important as Read" }
         await settled()

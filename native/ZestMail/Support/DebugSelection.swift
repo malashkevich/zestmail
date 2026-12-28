@@ -117,15 +117,16 @@ private struct SelectionScene {
         await click(CGPoint(x: window.contentView!.bounds.width / 2 + 60, y: window.contentView!.bounds.height - 60))
         await click(CGPoint(x: x, y: Debug.firstRowY))
         let isOpen = session.selectedMessageID != nil && !session.hasSelection
-        await click(CGPoint(x: x, y: Debug.firstRowY + 140), .command)
+        await click(CGPoint(x: x, y: Debug.firstRowY + 2 * Debug.rowHeight), .command)
         Debug.check("selection: ⌘-click adds to the open conversation, and none is open", isOpen && count == 2 && session.selectedMessageID == nil, "open=\(isOpen) \(count)")
-        await click(CGPoint(x: x, y: Debug.firstRowY + 310), .shift)
+        await click(CGPoint(x: x, y: Debug.firstRowY + 4.5 * Debug.rowHeight), .shift)
         let range = count
         _ = await Debug.wait(seconds: 3) { session.reader.header == nil }
         await Debug.pause()
         Debug.snapshotWindows(named: "selection-mouse")
         await Debug.snapshotDark(named: "selection-mouse-dark")
-        await click(CGPoint(x: x, y: Debug.firstRowY + 140), .command)
+        // A chosen row of the second card, whether or not the conversation that was open has left the first one by now.
+        await click(CGPoint(x: x, y: Debug.firstRowY + 3.6 * Debug.rowHeight), .command)
         Debug.check("selection: ⇧-click takes a range, ⌘-click removes one", range >= 3 && count == range - 1, "\(range) → \(count)")
         await click(CGPoint(x: x, y: Debug.firstRowY))
         Debug.check("selection: a plain click ends it and opens", !session.hasSelection && session.selectedMessageID != nil)

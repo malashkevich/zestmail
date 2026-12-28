@@ -127,7 +127,7 @@ private extension ListItem {
     var id: ListItemID {
         switch self {
         case let .header(kind, _, _): .section(kind)
-        case let .row(row, _): .conversation(row.key)
+        case let .row(row, _, _, _): .conversation(row.key)
         }
     }
 }
@@ -208,10 +208,13 @@ private struct RowStack: View, Equatable {
             ForEach(list.items, id: \.id) { item in
                 switch item {
                 case let .header(kind, count, isCollapsed):
-                    InboxSectionHeader(kind: kind, count: count, isCollapsed: isCollapsed, session: session).travels()
-                case let .row(row, previous):
+                    InboxSectionHeader(kind: kind, count: count, isCollapsed: isCollapsed, session: session)
+                        .cardSlice(top: true, bottom: isCollapsed == true)
+                        .travels()
+                case let .row(row, previous, opensCard, closesCard):
                     MailboxRow(row: row, previous: previous, showRecipients: showRecipients, day: day, session: session, focus: focus)
                         .equatable()
+                        .cardSlice(top: opensCard, bottom: closesCard)
                         .travels()
                         .zIndex(list.travellers.contains(row.key) ? 1 : 0)
                 }
@@ -249,6 +252,11 @@ private struct MailboxRow: View, Equatable {
     }
 }
 
+private extension ListRow {
+    /// Why the conversation is important, unless the flag on the row says it already.
+    var shownReason: String? { reason == .flagged && message.isFlagged ? nil : reason?.label }
+}
+
 /// Finds out how the row looks now. Every change of the selection comes here for every row on the screen, so there is nothing
 /// here but the question; `MessageRowView` is drawn again only if the answer is another one.
 private struct MailboxRowContent: View {
@@ -265,7 +273,7 @@ private struct MailboxRowContent: View {
                        isSelected: selected == row.key || selection.contains(row.key), session: session,
                        hasCursor: hasSelection && selection.focus == row.key,
                        // When the conversation returns or why it is back; otherwise why the message is important.
-                       note: session.schedule.note(for: message, isInbox: list.isInbox) ?? row.reason?.label, category: row.category,
+                       note: session.schedule.note(for: message, isInbox: list.isInbox) ?? row.shownReason, category: row.category,
                        showsDivider: previous.map { $0 != selected && !selection.contains($0) } ?? false, day: day)
             .equatable()
     }
@@ -327,32 +335,36 @@ private struct SearchRows: View {
             ScrollView {
                 LazyVStack(spacing: 0) {
                     if !search.completions.isEmpty {
-                        SectionBar(title: "Filters")
+                        SectionBar(title: "Filters").cardSlice(top: true)
                         ForEach(Array(search.completions.enumerated()), id: \.element.id) { index, completion in
                             SearchCompletionRow(completion: completion, isHighlighted: search.highlightedSuggestion == index) {
                                 search.choose(completion)
                                 focus.wrappedValue = .search
                             }
+                            .cardSlice(bottom: index == search.completions.count - 1)
                         }
                     }
                     if !search.suggestions.isEmpty {
-                        SectionBar(title: "People")
+                        SectionBar(title: "People").cardSlice(top: true)
                         ForEach(Array(search.suggestions.enumerated()), id: \.element.id) { index, suggestion in
                             SuggestionRow(suggestion: suggestion, isHighlighted: search.highlightedSuggestion == index + search.completions.count,
                                           choose: { search.choose(suggestion); focus.wrappedValue = .search },
                                           write: { session.compose(to: suggestion.person) })
+                                .cardSlice(bottom: index == search.suggestions.count - 1)
                         }
                     }
                     ForEach(items(search)) { item in
                         switch item {
-                        case let .header(section): header(section)
-                        case let .hit(hit, previous):
+                        case let .header(section): header(section).cardSlice(top: true)
+                        case let .hit(hit, previous, edges):
                             row(hit.row, previous: previous, note: note(hit), highlighter: highlighter,
                                 matches: hit.others.isEmpty ? nil : .init(
                                     count: hit.others.count, isExpanded: search.expanded.contains(hit.id),
                                     toggle: { search.toggleExpanded(hit.id) }))
-                        case let .other(message, previous):
+                                .cardSlice(top: edges.top, bottom: edges.bottom)
+                        case let .other(message, previous, edges):
                             row(message, previous: previous, highlighter: highlighter).padding(.leading, Theme.Space.l)
+                                .cardSlice(top: edges.top, bottom: edges.bottom)
                         }
                     }
                     if !search.results.isEmpty { ServerFooter(search: search) }
@@ -375,15 +387,30 @@ private struct SearchRows: View {
 
     private enum Item: Identifiable {
         case header(SearchResultRow.Section)
-        /// `previous` is the row right above in the same section; nil for the first one.
-        case hit(SearchHit, previous: MessageID?)
+        /// `previous` is the row right above in the same section; nil for the first one. `edges` says whether the card of the
+        /// section starts or ends with the row.
+        case hit(SearchHit, previous: MessageID?, edges: Edges)
         /// One more found message of the same conversation.
-        case other(MessageRow, previous: MessageID?)
+        case other(MessageRow, previous: MessageID?, edges: Edges)
         var id: ListItemID {
             switch self {
             case let .header(section): .header(section)
-            case let .hit(hit, _): .row(hit.id)
-            case let .other(row, _): .row(row.id)
+            case let .hit(hit, _, _): .row(hit.id)
+            case let .other(row, _, _): .row(row.id)
+            }
+        }
+
+        struct Edges {
+            var top = false
+            var bottom = false
+        }
+
+        /// The same row at the end of its card.
+        var closing: Item {
+            switch self {
+            case .header: self
+            case let .hit(hit, previous, edges): .hit(hit, previous: previous, edges: .init(top: edges.top, bottom: true))
+            case let .other(row, previous, edges): .other(row, previous: previous, edges: .init(top: edges.top, bottom: true))
             }
         }
     }
@@ -398,14 +425,16 @@ private struct SearchRows: View {
             if hasHeaders { items.append(.header(section)) }
             var previous: MessageID?
             for hit in hits {
-                items.append(.hit(hit, previous: previous))
+                // Without a header the first row opens the card.
+                items.append(.hit(hit, previous: previous, edges: .init(top: !hasHeaders && previous == nil)))
                 previous = hit.id
                 guard search.expanded.contains(hit.id) else { continue }
                 for other in hit.others {
-                    items.append(.other(other, previous: previous))
+                    items.append(.other(other, previous: previous, edges: .init()))
                     previous = other.id
                 }
             }
+            if let last = items.popLast() { items.append(last.closing) }
         }
         return items
     }
@@ -497,7 +526,7 @@ private struct SuggestionRow: View {
         .frame(height: 44)
         .background(RoundedRectangle(cornerRadius: MessageRowView.cornerRadius)
             .fill(isHighlighted ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : .clear)))
-        .padding(.horizontal, MessageRowView.inset)
+        .padding(.horizontal, MessageRowView.cardInset)
         .contentShape(Rectangle())
         .onTapGesture(perform: choose)
         .onHover { isHovered = $0 }
@@ -542,16 +571,18 @@ private struct ServerFooter: View {
 
 // MARK: - List parts
 
-/// The title of a section: plain text on the list background, aligned with the text of the rows.
+/// The title of a section, at the top of its card: aligned with the text of the rows, a hairline under it.
 struct SectionBar: View {
     let title: String
     var count: Int?
 
+    static let height: CGFloat = 36
+
     var body: some View {
         HStack(spacing: 6) {
             Text(title)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Theme.Palette.textSecondary)
+                .font(Theme.Font.sectionTitle)
+                .foregroundStyle(Theme.Palette.textPrimary)
             if let count {
                 Text("\(count)")
                     .font(Theme.Font.meta)
@@ -560,14 +591,72 @@ struct SectionBar: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(.leading, MessageRowView.inset + MessageRowView.gutter)
-        .padding(.trailing, MessageRowView.inset + Theme.Space.m)
-        .frame(height: 30)
+        .padding(.leading, MessageRowView.cardInset + MessageRowView.gutter)
+        .padding(.trailing, MessageRowView.cardInset + Theme.Space.m)
+        .frame(height: Self.height)
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
-        .background(Theme.Palette.listBackground)
+        .overlay(alignment: .bottom) { Hairline() }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+// MARK: - Cards
+
+extension View {
+    /// A part of the card of a section. The list is flat, so every header and row draws its own piece: the first one rounds
+    /// the top and stands apart from the card above, the last one rounds the bottom.
+    func cardSlice(top: Bool = false, bottom: Bool = false) -> some View {
+        modifier(CardSlice(top: top, bottom: bottom))
+    }
+}
+
+private struct CardSlice: ViewModifier {
+    let top: Bool
+    let bottom: Bool
+
+    func body(content: Content) -> some View {
+        let radius = MessageRowView.cardRadius
+        content
+            .background {
+                UnevenRoundedRectangle(topLeadingRadius: top ? radius : 0, bottomLeadingRadius: bottom ? radius : 0,
+                                       bottomTrailingRadius: bottom ? radius : 0, topTrailingRadius: top ? radius : 0)
+                    .fill(Theme.Palette.card)
+                CardEdge(top: top, bottom: bottom).stroke(Theme.Palette.hairline, lineWidth: 1)
+            }
+            .padding(.horizontal, MessageRowView.cardMargin)
+            .padding(.top, top ? Theme.Space.s : 0)
+    }
+}
+
+/// The outline of a piece of a card: its sides, and the top or the bottom where the card starts or ends there.
+private struct CardEdge: Shape {
+    let top: Bool
+    let bottom: Bool
+
+    func path(in rect: CGRect) -> Path {
+        // Half a point in, so that the line is inside the card and sharp.
+        let minX = rect.minX + 0.5, maxX = rect.maxX - 0.5
+        let minY = rect.minY + (top ? 0.5 : 0), maxY = rect.maxY - (bottom ? 0.5 : 0)
+        let radius = MessageRowView.cardRadius - 0.5
+        var path = Path()
+        path.move(to: CGPoint(x: minX, y: bottom ? maxY - radius : maxY))
+        path.addLine(to: CGPoint(x: minX, y: top ? minY + radius : minY))
+        if top {
+            path.addArc(tangent1End: CGPoint(x: minX, y: minY), tangent2End: CGPoint(x: minX + radius, y: minY), radius: radius)
+            path.addLine(to: CGPoint(x: maxX - radius, y: minY))
+            path.addArc(tangent1End: CGPoint(x: maxX, y: minY), tangent2End: CGPoint(x: maxX, y: minY + radius), radius: radius)
+        } else {
+            path.move(to: CGPoint(x: maxX, y: minY))
+        }
+        path.addLine(to: CGPoint(x: maxX, y: bottom ? maxY - radius : maxY))
+        if bottom {
+            path.addArc(tangent1End: CGPoint(x: maxX, y: maxY), tangent2End: CGPoint(x: maxX - radius, y: maxY), radius: radius)
+            path.addLine(to: CGPoint(x: minX + radius, y: maxY))
+            path.addArc(tangent1End: CGPoint(x: minX, y: maxY), tangent2End: CGPoint(x: minX, y: maxY - radius), radius: radius)
+        }
+        return path
     }
 }
 

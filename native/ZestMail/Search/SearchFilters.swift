@@ -146,15 +146,17 @@ struct RecentSearches: View {
         ScrollView {
             VStack(spacing: 0) {
                 HStack {
-                    Text("Recent Searches").font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.Palette.textSecondary)
+                    Text("Recent Searches").font(Theme.Font.sectionTitle).foregroundStyle(Theme.Palette.textPrimary)
                     Spacer(minLength: 0)
                     Button("Clear", action: search.clearRecents)
                         .buttonStyle(TextButtonStyle(text: Theme.Palette.accentText))
                         .font(Theme.Font.small)
                 }
-                .padding(.leading, MessageRowView.inset + MessageRowView.gutter)
-                .padding(.trailing, MessageRowView.inset + Theme.Space.m)
-                .frame(height: 30)
+                .padding(.leading, MessageRowView.cardInset + MessageRowView.gutter)
+                .padding(.trailing, MessageRowView.cardInset + Theme.Space.m)
+                .frame(height: SectionBar.height)
+                .overlay(alignment: .bottom) { Hairline() }
+                .cardSlice(top: true)
                 ForEach(Array(search.recents.enumerated()), id: \.element) { index, text in
                     SearchLineRow(systemImage: "clock", isHighlighted: search.highlightedSuggestion == index,
                                   choose: { search.choose(recent: text); focus.wrappedValue = .search }) {
@@ -170,6 +172,7 @@ struct RecentSearches: View {
                         .help("Remove from Recent Searches")
                         .accessibilityLabel("Remove from Recent Searches")
                     }
+                    .cardSlice(bottom: index == search.recents.count - 1)
                 }
             }
             .padding(.bottom, Theme.Space.s)
@@ -205,7 +208,7 @@ private struct SearchLineRow<Content: View, Trailing: View>: View {
         .frame(height: 30)
         .background(RoundedRectangle(cornerRadius: MessageRowView.cornerRadius)
             .fill(isHighlighted ? Theme.Palette.accentSoft : (isHovered ? Theme.Palette.hover : .clear)))
-        .padding(.horizontal, MessageRowView.inset)
+        .padding(.horizontal, MessageRowView.cardInset)
         .contentShape(Rectangle())
         .onTapGesture(perform: choose)
         .trackingHover($isHovered)

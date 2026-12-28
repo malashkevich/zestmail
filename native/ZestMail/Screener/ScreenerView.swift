@@ -34,9 +34,11 @@ struct ScreenerView: View {
                                 .fixedSize(horizontal: false, vertical: true)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, Theme.Space.l)
-                                .padding(.bottom, Theme.Space.m)
+                                .padding(.bottom, Theme.Space.xs)
                             ForEach(waiting) { sender in
+                                // Each sender is a decision of its own, and a card of its own.
                                 ScreenedSenderRow(session: session, sender: sender, isSelected: session.selectedMessageID == sender.latest.id)
+                                    .cardSlice(top: true, bottom: true)
                                     .id(sender.latest.id)
                             }
                         }
@@ -108,7 +110,7 @@ private struct ScreenedSenderRow: View {
         .background(RoundedRectangle(cornerRadius: MessageRowView.cornerRadius)
             .fill(isSelected ? Theme.Palette.accentSoft : isHovered ? Theme.Palette.hover : .clear)
             .pointerMotion(Motion.quick, value: isSelected))
-        .padding(.horizontal, MessageRowView.inset)
+        .padding(MessageRowView.cardInset)
         .contentShape(Rectangle())
         .onTapGesture { session.openConversation(sender.latest.id) }
         .trackingHover($isHovered)

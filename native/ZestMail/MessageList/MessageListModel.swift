@@ -37,13 +37,15 @@ final class ListRow {
 /// same, nothing in the list moves.
 enum ListItem: Equatable {
     case header(ListSection.Kind, count: Int, isCollapsed: Bool?)
-    /// `previous` is the row right above in the same section; nil for the first one.
-    case row(ListRow, previous: ConversationKey?)
+    /// `previous` is the row right above in the same section; nil for the first one. A section is a card: its header opens
+    /// it, or the first row where there is no header, and the last row closes it.
+    case row(ListRow, previous: ConversationKey?, opensCard: Bool, closesCard: Bool)
 
     static func == (a: ListItem, b: ListItem) -> Bool {
         switch (a, b) {
         case let (.header(kind, count, isCollapsed), .header(kind2, count2, isCollapsed2)): kind == kind2 && count == count2 && isCollapsed == isCollapsed2
-        case let (.row(row, previous), .row(row2, previous2)): row === row2 && previous == previous2
+        case let (.row(row, previous, opens, closes), .row(row2, previous2, opens2, closes2)):
+            row === row2 && previous == previous2 && opens == opens2 && closes == closes2
         default: false
         }
     }
@@ -669,8 +671,10 @@ final class MessageListModel {
         }.map { ListSection(kind: $0.group, rows: $0.rows.map(\.row), isCollapsed: isSmart ? collapsed.contains($0.group) : nil) }
         self.classified = classified
 
+        // One plain section needs no title: there is nothing to tell it from.
+        let hasHeaders = isSmart || next.sections.count > 1
         for section in next.sections {
-            next.items.append(.header(section.kind, count: section.rows.count, isCollapsed: section.isCollapsed))
+            if hasHeaders { next.items.append(.header(section.kind, count: section.rows.count, isCollapsed: section.isCollapsed)) }
             guard section.isCollapsed != true else { continue }
             var previous: ConversationKey?
             for message in section.rows {
@@ -685,7 +689,8 @@ final class MessageListModel {
                     row = ListRow(key: key, message: message, category: category, reason: reason)
                 }
                 next.itemRows[key] = row
-                next.items.append(.row(row, previous: previous))
+                next.items.append(.row(row, previous: previous, opensCard: !hasHeaders && previous == nil,
+                                       closesCard: message.id == section.rows.last?.id))
                 next.displayOrder.append(message.id)
                 previous = key
             }

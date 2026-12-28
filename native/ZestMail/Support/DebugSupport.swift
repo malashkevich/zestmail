@@ -33,6 +33,9 @@ enum DebugSupport {
     static func run(model: AppModel, arguments: [String] = ProcessInfo.processInfo.arguments) {
         guard !hasRun else { return }
         hasRun = true
+        // `-debug-unseen`: the check takes neither the screen nor the pointer from the person at the Mac. Its own clicks and
+        // keys still arrive, and `cacheDisplay` draws the window as it is.
+        if arguments.contains("-debug-unseen") { for window in NSApp.windows { window.alphaValue = 0.02; window.ignoresMouseEvents = true } }
         if arguments.contains("-debug-keychain-selftest") { keychainSelfTest() }
         if arguments.contains("-debug-live-send") { Task { await liveSend(model: model) } }
         if arguments.contains("-debug-calendar") { Task { await calendarSnapshots(model: model) } }
@@ -48,6 +51,7 @@ enum DebugSupport {
         if arguments.contains("-debug-recipients") { Task { await recipientsScenario(model: model) } }
         if arguments.contains("-debug-people") { Task { await peopleScenario(model: model) } }
         if arguments.contains("-debug-perf") { Task { await performanceScenario(model: model) } }
+        if arguments.contains("-debug-list-look") { Task { await listLookScenario(model: model) } }
         if arguments.contains("-debug-snapshot") { watchOutsideInput() }
         if arguments.contains("-debug-snapshot") { Task { await snapshots(model: model, arguments: arguments) } }
     }

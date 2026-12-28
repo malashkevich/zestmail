@@ -43,17 +43,22 @@ struct MessageRowView: View {
     private var isCompact: Bool { session.preferences.value.listDensity == .compact }
     private var commands: RowCommands { RowCommands(session: session, row: row) }
 
-    /// The selected and hovered background is a rounded rectangle set in from the column edges.
-    static let inset: CGFloat = 8
-    static let cornerRadius: CGFloat = 9
+    /// A section of the list is a card, set in from the column edges as far as the search field above it.
+    static let cardMargin: CGFloat = 12
+    static let cardRadius: CGFloat = 12
+    /// The selected and hovered background is a rounded rectangle set in from the edges of the card.
+    static let cardInset: CGFloat = 4
+    /// The same background, from the column edges: bars above the list line up with it.
+    static let inset: CGFloat = cardMargin + cardInset
+    static let cornerRadius: CGFloat = cardRadius - cardInset
     /// The left gutter of a row, where the unread dot is. Section titles line up with the text after it.
-    static let gutter: CGFloat = 20
+    static let gutter: CGFloat = 18
 
     var body: some View {
         let _ = PerfCount.note(.rowBody)
         HStack(alignment: .top, spacing: 0) {
             mark
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: isCompact ? 2 : 3) {
                 titleLine
                 subjectLine
                 if !isCompact {
@@ -62,14 +67,14 @@ struct MessageRowView: View {
                             .font(Theme.Font.rowPreview)
                             .foregroundStyle(Theme.Palette.textTertiary)
                             .lineLimit(1)
+                        Spacer(minLength: 0)
                         noteLabel
                     }
                 }
             }
         }
         .padding(.trailing, Theme.Space.m)
-        .padding(.top, isCompact ? 6 : 9)
-        .padding(.bottom, isCompact ? 7 : 10)
+        .padding(.vertical, isCompact ? 6 : 10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(RowFrame(isSelected: isSelected, isUnread: isUnread, hasCursor: hasCursor, showsDivider: showsDivider, commands: commands))
         .contextMenu { RowMenu(commands: commands) }
@@ -83,8 +88,8 @@ struct MessageRowView: View {
             Circle()
                 .fill(Theme.Palette.accent)
                 .frame(width: 7, height: 7)
-                .padding(.leading, 8)
-                .padding(.top, 5)
+                .padding(.leading, 6)
+                .padding(.top, 6)
                 .frame(width: Self.gutter, alignment: .leading)
                 .scaleEffect(isUnread ? 1 : 0.4)
                 .opacity(isUnread ? 1 : 0)
@@ -92,7 +97,7 @@ struct MessageRowView: View {
                 Image(systemName: category.symbol)
                     .font(.system(size: 9.5, weight: .semibold))
                     .foregroundStyle(Theme.Palette.textTertiary)
-                    .frame(width: Self.gutter, height: 16)
+                    .frame(width: Self.gutter, height: 18)
                     .transition(.opacity)
                     .help(category.title)
             }
@@ -146,9 +151,10 @@ struct MessageRowView: View {
                     .foregroundStyle(Theme.Palette.flag)
                     .accessibilityLabel("Flagged")
             }
+            // The dot and the weight of the sender say that it is unread; the date stays quiet.
             Text(MailFormat.listDate(row.date))
-                .font(isUnread ? Self.unreadTimeFont : Theme.Font.meta)
-                .foregroundStyle(isUnread ? Theme.Palette.accentText : Theme.Palette.textTertiary)
+                .font(Theme.Font.meta)
+                .foregroundStyle(Theme.Palette.textTertiary)
                 .lineLimit(1)
                 .fixedSize()
         }
@@ -159,8 +165,12 @@ struct MessageRowView: View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             text(row.subject.isEmpty ? "(No Subject)" : row.subject)
                 .font(isUnread ? Theme.Font.rowSubject : Theme.Font.rowSubjectRead)
-                .foregroundStyle(isUnread ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
+                .foregroundStyle(Theme.Palette.textPrimary)
                 .lineLimit(1)
+            // What follows ends where the dates do.
+            Spacer(minLength: 0)
+            // A compact row has no third line for it.
+            if isCompact { noteLabel }
             if matches == nil, row.threadMessageCount > 1, highlighter == nil {
                 Text("\(row.threadMessageCount)")
                     .font(Self.chipFont)
@@ -180,14 +190,11 @@ struct MessageRowView: View {
                     .background(RoundedRectangle(cornerRadius: Self.chipRadius).fill(Theme.Palette.pressed))
                     .fixedSize()
             }
-            // A compact row has no third line for it.
-            if isCompact { noteLabel }
         }
     }
 
     @ViewBuilder private var noteLabel: some View {
         if let note {
-            Spacer(minLength: 0)
             Text(note)
                 .font(.system(size: 11, weight: .regular))
                 .foregroundStyle(Theme.Palette.textTertiary)
@@ -198,7 +205,6 @@ struct MessageRowView: View {
 
     private static let chipFont = SwiftUI.Font.system(size: 10.5, weight: .semibold).monospacedDigit()
     private static let chipRadius: CGFloat = 5
-    private static let unreadTimeFont = SwiftUI.Font.system(size: 11.5, weight: .semibold).monospacedDigit()
 
     /// Text with marked matches.
     private func text(_ string: String) -> Text {
@@ -249,7 +255,7 @@ private struct RowFrame: ViewModifier {
                     Hairline().padding(.leading, MessageRowView.gutter).padding(.trailing, Theme.Space.m)
                 }
             }
-            .padding(.horizontal, MessageRowView.inset)
+            .padding(.horizontal, MessageRowView.cardInset)
             .contentShape(Rectangle())
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
@@ -259,8 +265,8 @@ private struct RowFrame: ViewModifier {
                 ZStack {
                     if isHovered {
                         RowQuickActions(commands: commands)
-                            .padding(.top, 5)
-                            .padding(.trailing, MessageRowView.inset + 6)
+                            .padding(.top, 6)
+                            .padding(.trailing, MessageRowView.cardInset + 6)
                             // For VoiceOver the row itself has the same actions.
                             .accessibilityHidden(true)
                             .transition(.opacity)

@@ -35,8 +35,8 @@ extension InboxCategory {
     }
 }
 
-/// Over a section of the inbox. A click folds the section; the round button at the end marks all of it as read. In Classic
-/// mode it is only a title, as in every other mailbox.
+/// The top of the card of an inbox section. A click folds the section; the round button at the end marks all of it as read.
+/// In Classic mode it is only a title, as in every other mailbox.
 struct InboxSectionHeader: View {
     let kind: ListSection.Kind
     let count: Int
@@ -45,8 +45,6 @@ struct InboxSectionHeader: View {
     let session: MailSession
 
     @State private var isHovered = false
-
-    static let height: CGFloat = 32
 
     var body: some View {
         if let isCollapsed {
@@ -61,33 +59,40 @@ struct InboxSectionHeader: View {
                     MarkSectionButton(title: kind.title, isEnabled: session.canMarkRead(kind)) { session.markRead(kind) }
                 }
             }
-            .padding(.leading, MessageRowView.inset)
+            .padding(.leading, MessageRowView.cardInset)
             // The button is as wide as it is easy to hit; its circle ends where the dates of the rows do.
-            .padding(.trailing, MessageRowView.inset + Theme.Space.m - MarkSectionButton.slack)
-            .frame(height: Self.height)
+            .padding(.trailing, MessageRowView.cardInset + Theme.Space.m - MarkSectionButton.slack)
+            .frame(height: SectionBar.height)
             .contentShape(Rectangle())
+            .overlay(alignment: .bottom) { if !isCollapsed { Hairline() } }
             .onHover { isHovered = $0 }
         } else {
-            SectionBar(title: kind.title, count: count)
+            SectionBar(title: kind.title, count: shownCount)
         }
     }
 
+    /// How much there is to read. Seen has no number: it grows as older mail is loaded, and nothing is done about it.
+    private var shownCount: Int? { kind == .seen ? nil : count }
+
     private func label(_ isCollapsed: Bool) -> some View {
         HStack(spacing: 0) {
-            // In the place of the unread dot of the rows, so the titles line up with the senders.
+            // In the place of the unread dot of the rows, so the titles line up with the senders. The same symbol marks the
+            // rows of the kind once they are in Seen.
             Image(systemName: kind.symbol)
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(kind == .seen ? Theme.Palette.textTertiary : Theme.Palette.accent)
+                .font(Theme.Font.smallIcon)
+                .foregroundStyle(Theme.Palette.textTertiary)
                 .frame(width: MessageRowView.gutter)
                 .accessibilityHidden(true)
             Text(kind.title)
-                .font(.system(size: 11.5, weight: .semibold))
-                .foregroundStyle(Theme.Palette.textSecondary)
-            Text("\(count)")
-                .font(Theme.Font.meta)
-                .foregroundStyle(Theme.Palette.textTertiary)
-                .contentTransition(.numericText(value: Double(count)))
-                .padding(.leading, 6)
+                .font(Theme.Font.sectionTitle)
+                .foregroundStyle(Theme.Palette.textPrimary)
+            if let shownCount {
+                Text("\(shownCount)")
+                    .font(Theme.Font.meta)
+                    .foregroundStyle(Theme.Palette.textTertiary)
+                    .contentTransition(.numericText(value: Double(shownCount)))
+                    .padding(.leading, 6)
+            }
             Image(systemName: "chevron.right")
                 .font(.system(size: 8, weight: .bold))
                 .foregroundStyle(Theme.Palette.textTertiary)
@@ -151,15 +156,15 @@ struct InboxModeBar: View {
 
     @Namespace private var thumb
 
-    private static let choices: [(mode: InboxState.Mode, title: String, symbol: String, help: String)] = [
-        (.smart, "Smart", "sparkles", "People, Notifications and Newsletters apart"),
-        (.newest, "Classic", "tray", "New mail, then what you have seen"),
+    private static let choices: [(mode: InboxState.Mode, title: String, help: String)] = [
+        (.smart, "Smart", "People, Notifications and Newsletters apart"),
+        (.newest, "Classic", "New mail, then what you have seen"),
     ]
 
     var body: some View {
         HStack(spacing: Theme.Space.s) {
             HStack(spacing: 0) {
-                ForEach(Self.choices, id: \.mode) { choice in segment(choice.mode, choice.title, choice.symbol, choice.help) }
+                ForEach(Self.choices, id: \.mode) { choice in segment(choice.mode, choice.title, choice.help) }
             }
             .padding(2)
             .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.field))
@@ -181,28 +186,23 @@ struct InboxModeBar: View {
 
     private var mode: InboxState.Mode { session.messageList.inbox.mode }
 
-    private func segment(_ choice: InboxState.Mode, _ title: String, _ symbol: String, _ help: String) -> some View {
+    private func segment(_ choice: InboxState.Mode, _ title: String, _ help: String) -> some View {
         let isSelected = choice == mode
         return Button { if !isSelected { session.setInboxMode(choice) } } label: {
-            HStack(spacing: 5) {
-                Image(systemName: symbol)
-                    .font(Theme.Font.smallIcon)
-                    .foregroundStyle(isSelected ? Theme.Palette.accent : Theme.Palette.textTertiary)
-                Text(title)
-                    .font(Theme.Font.smallMedium)
-                    .foregroundStyle(isSelected ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 22)
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: Theme.Radius.small)
-                        .fill(Theme.Palette.segment)
-                        .shadow(color: Theme.Palette.shadow, radius: 1, y: 1)
-                        .matchedGeometryEffect(id: "thumb", in: thumb)
+            Text(title)
+                .font(Theme.Font.smallMedium)
+                .foregroundStyle(isSelected ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
+                .padding(.horizontal, Theme.Space.m)
+                .frame(height: 22)
+                .background {
+                    if isSelected {
+                        RoundedRectangle(cornerRadius: Theme.Radius.small)
+                            .fill(Theme.Palette.segment)
+                            .shadow(color: Theme.Palette.shadow, radius: 1, y: 1)
+                            .matchedGeometryEffect(id: "thumb", in: thumb)
+                    }
                 }
-            }
-            .contentShape(Rectangle())
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(help)
