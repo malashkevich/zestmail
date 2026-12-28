@@ -24,6 +24,8 @@ struct HubspotAuthorizer: Sendable {
                     onStaleCallback: { HubspotLog.event("connect: callback with a wrong state ignored") })
             } catch let LoopbackError.listenerFailed(reason) {
                 throw HubspotError.portBusy(reason)
+            } catch let LoopbackError.portInUse(port) {
+                throw HubspotError.portBusy("port \(port) is in use")
             }
             defer { receiver.stop() }
             let redirectURI = receiver.redirectURI

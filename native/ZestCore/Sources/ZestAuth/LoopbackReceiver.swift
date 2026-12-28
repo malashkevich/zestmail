@@ -2,8 +2,10 @@ import Foundation
 import Network
 
 package enum LoopbackError: Error, Sendable, Equatable {
-    /// Could not start the listener: usually the port is taken.
+    /// Could not start the listener for a reason other than a taken port.
     case listenerFailed(String)
+    /// Another program already listens on the registered redirect port.
+    case portInUse(UInt16)
     /// The service returned `error` to the redirect address. The user's refusal is `CancellationError` instead.
     case refused(code: String, description: String?)
 }
@@ -71,10 +73,10 @@ package final class LoopbackReceiver: @unchecked Sendable {
         do {
             listener = try NWListener(using: parameters)
         } catch {
-            throw LoopbackError.listenerFailed(String(describing: error))
+            throw LoopbackError.starting(error, fixedPort: fixed?.port)
         }
         let queue = DispatchQueue(label: "app.zestmail.oauth-loopback")
-        let starter = ListenerStarter(listener: listener, queue: queue)
+        let starter = ListenerStarter(listener: listener, queue: queue, fixedPort: fixed?.port)
         let port = try await starter.start()
         let receiver = LoopbackReceiver(listener: listener, queue: queue, expectedState: expectedState, port: port,
                                         host: fixed == nil ? "127.0.0.1" : "localhost", path: fixed?.path ?? "/",
@@ -214,13 +216,24 @@ package final class LoopbackReceiver: @unchecked Sendable {
     }
 }
 
+extension LoopbackError {
+    /// A taken port is told apart from the rest: the user can free it, and only a fixed port can be taken.
+    fileprivate static func starting(_ error: any Error, fixedPort: UInt16?) -> LoopbackError {
+        if let fixedPort, case .posix(.EADDRINUSE)? = error as? NWError { return .portInUse(fixedPort) }
+        return .listenerFailed(String(describing: error))
+    }
+}
+
 /// Waits for the .ready state of NWListener and returns the chosen port.
 private final class ListenerStarter: @unchecked Sendable {
     private let listener: NWListener
     private let queue: DispatchQueue
+    private let fixedPort: UInt16?
     private var continuation: CheckedContinuation<UInt16, any Error>?
 
-    init(listener: NWListener, queue: DispatchQueue) { self.listener = listener; self.queue = queue }
+    init(listener: NWListener, queue: DispatchQueue, fixedPort: UInt16?) {
+        self.listener = listener; self.queue = queue; self.fixedPort = fixedPort
+    }
 
     func start() async throws -> UInt16 {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<UInt16, any Error>) in
@@ -231,10 +244,10 @@ private final class ListenerStarter: @unchecked Sendable {
                     case .ready:
                         self.resume(.success(self.listener.port?.rawValue ?? 0))
                     case .failed(let error):
-                        self.resume(.failure(LoopbackError.listenerFailed(String(describing: error))))
+                        self.resume(.failure(LoopbackError.starting(error, fixedPort: self.fixedPort)))
                     case .waiting(let error):
                         self.listener.cancel()
-                        self.resume(.failure(LoopbackError.listenerFailed(String(describing: error))))
+                        self.resume(.failure(LoopbackError.starting(error, fixedPort: self.fixedPort)))
                     default:
                         break
                     }

@@ -151,6 +151,7 @@ public final class GoogleConnector: BrowserSignInConnector {
     private static func signInError(_ error: any Error) -> any Error {
         switch error {
         case let LoopbackError.listenerFailed(reason): return GoogleSignInError.listenerFailed(reason)
+        case let LoopbackError.portInUse(port): return GoogleSignInError.portInUse(port)
         case let LoopbackError.refused(code, _):
             GmailLog.failure("sign-in: Google returned error=\(code)")
             return GoogleSignInError.authorizationFailed(code)

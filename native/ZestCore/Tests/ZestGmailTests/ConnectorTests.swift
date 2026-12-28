@@ -163,6 +163,19 @@ private let idTokenWithEmail = "eyJhbGciOiJSUzI1NiJ9.eyJpc3MiOiJodHRwczovL2FjY29
         await #expect(throws: GoogleSignInError.timedOut) { _ = try await connector.signIn() }
     }
 
+    /// A Web application client answers to a fixed port, and another program can hold it.
+    @Test func takenRedirectPortIsNamed() async throws {
+        let pages = LoopbackPages(success: "", cancelled: "")
+        let holder = try await LoopbackReceiver.start(expectedState: "a", pages: pages)
+        defer { holder.stop() }
+        await #expect(throws: LoopbackError.portInUse(holder.port)) {
+            _ = try await LoopbackReceiver.start(
+                expectedState: "b", fixed: LoopbackRedirect(port: holder.port, path: "/"), pages: pages)
+        }
+        #expect(GoogleSignInError.portInUse(3000).errorDescription
+            == "Couldn’t wait for Google to answer: another app is using port 3000. Quit it and try again.")
+    }
+
     @Test func restoreAndSignOut() async throws {
         let transport = StubTransport { _ in .init() }
         let store = InMemoryTokenStore()

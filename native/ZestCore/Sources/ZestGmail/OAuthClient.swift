@@ -19,6 +19,8 @@ public enum GoogleSignInError: Error, Sendable, Equatable, LocalizedError {
     case missingEmail
     /// Could not start the local listener for the redirect address.
     case listenerFailed(String)
+    /// Another program on this Mac listens on the port Google answers to.
+    case portInUse(UInt16)
     /// Sign-in succeeded but Gmail itself refuses: the API is not enabled in the project, a domain ban, no
     /// Gmail.
     case gmailUnavailable(String)
@@ -32,6 +34,7 @@ public enum GoogleSignInError: Error, Sendable, Equatable, LocalizedError {
         case .missingRefreshToken: "Google let you in only for an hour. Sign in again to stay connected."
         case .missingEmail: "Google didn’t say which mailbox was signed in."
         case .listenerFailed(let reason): "Couldn’t wait for Google to answer: \(reason)"
+        case .portInUse(let port): "Couldn’t wait for Google to answer: another app is using port \(port). Quit it and try again."
         case .gmailUnavailable(let reason): "You’re signed in, but Gmail refused access: \(reason)"
         }
     }
