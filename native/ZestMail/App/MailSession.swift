@@ -94,11 +94,19 @@ final class MailSession: Identifiable {
             // The list learns about the selection before the message is marked read: an open message must not
             // jump between sections.
             messageList.selectionChanged(to: selectedMessageID)
-            reader.show(selectedMessageID)
-            conversation.show(reader.currentRow)
-            openConversationWasSeen()
+            if isWalking { showSelectionLater() } else { showSelection() }
         }
     }
+
+    /// The reader has not got to the selected message yet: the user is going through the list with the keys.
+    @ObservationIgnored private var passing: Task<Void, Never>?
+    /// When the key was pressed, in seconds since the system started.
+    @ObservationIgnored private var lastStep: TimeInterval?
+    @ObservationIgnored private var isWalking = false
+    /// Steps closer to each other than this are a walk. A held key repeats every 30 to 90 ms with the usual settings.
+    private static let walkPace: TimeInterval = 0.15
+    /// How long after the last step of a walk the message is shown.
+    private static let walkEnd: Duration = .milliseconds(120)
 
     /// Conversations chosen together; see `MailSession+Selection`. While there are any, no message is open.
     var selection = ListSelection<ConversationKey>()
@@ -118,6 +126,7 @@ final class MailSession: Identifiable {
             if !isActive { resetSelection(to: selectedMessageID.map(key(of:))) }
             guard isActive, !oldValue else { return }
             if notice != nil { hideNoticeLater() }
+            catchUpWithSelection()
             // The time runs only while the message is in front of the user.
             if preferences.value.markAsRead == .delayed { openConversationWasSeen() }
         }
@@ -350,8 +359,37 @@ final class MailSession: Identifiable {
         selectedMailboxID.flatMap(sidebar.node(for:))?.role
     }
 
+    /// Shows the selected message in the reader. Commands about the message in the reader call it first: they may come right after
+    /// a step of a walk, before the message is there.
+    func showSelection() {
+        passing?.cancel(); passing = nil
+        // A walk may end where it began.
+        if reader.header == nil || reader.header?.id != selectedMessageID {
+            reader.show(selectedMessageID)
+            conversation.show(reader.currentRow)
+        }
+        openConversationWasSeen()
+    }
+
+    /// Drawing every message on the way would hold up the walk, and nobody has seen them: they stay unread.
+    private func showSelectionLater() {
+        readTask?.cancel()
+        passing?.cancel()
+        passing = Task { [weak self] in
+            try? await Task.sleep(for: Self.walkEnd)
+            // In another mailbox's window nobody would see it. It is shown when the user is back.
+            guard !Task.isCancelled, let self, isActive else { return }
+            showSelection()
+        }
+    }
+
+    /// The same for what is about the message in the reader, which may be one the user has left.
+    func catchUpWithSelection() { if passing != nil { showSelection() } }
+
     /// The user has opened a conversation. When that makes it read is up to the settings.
     private func openConversationWasSeen() {
+        // The reader still has the message where the walk began.
+        if passing != nil { return showSelection() }
         returnedWasSeen()
         readTask?.cancel()
         // Looking at somebody in the Screener is not reading their mail: once allowed, it is new.
@@ -412,7 +450,12 @@ final class MailSession: Identifiable {
             return
         }
         let next = min(max(index + offset, 0), order.count - 1)
+        // The time of the press, not of its turn: a busy main thread must not make a walk look like separate steps, each of them drawn.
+        let now = NSApp.currentEvent.flatMap { $0.type == .keyDown ? $0.timestamp : nil } ?? ProcessInfo.processInfo.systemUptime
+        isWalking = lastStep.map { abs(now - $0) < Self.walkPace } ?? false
+        lastStep = now
         selectedMessageID = order[next]
+        isWalking = false
         if next == order.count - 1, !search.isActive, messageList.loadsMoreByItself { messageList.loadMore() }
     }
 
@@ -512,6 +555,7 @@ final class MailSession: Identifiable {
 
     /// Reply to the open message or forward it. The draft opens for editing.
     func reply(_ kind: ReplyKind) {
+        catchUpWithSelection()
         guard let row = reader.currentRow ?? selectedMessageID.flatMap(row(for:)) else { return }
         let signed = preferences.value.signsReplies
         openComposer { try await row.isDraft ? $0.editDraft(row.id) : $0.createDraft(kind, to: row.id, signed: signed) }
@@ -546,6 +590,7 @@ final class MailSession: Identifiable {
     /// Answers the invitation of the open message.
     /// - Returns: false if there is nothing to answer.
     private func answerInvitation(_ response: AttendeeResponse) -> Bool {
+        catchUpWithSelection()
         guard reader.invitation.state(isOwn: { isOwn($0) }) == .canAnswer else { return false }
         reader.invitation.respond(response)
         return true
@@ -573,6 +618,7 @@ final class MailSession: Identifiable {
 
     /// "Create Event…": opens the editor in the calendar section, filled in from the open message.
     func createEvent() {
+        catchUpWithSelection()
         switch eventCommand {
         case .available:
             if let header = reader.header { calendar?.createEvent(about: header, own: [email] + messageList.inbox.aliases) }
@@ -1031,6 +1077,7 @@ final class MailSession: Identifiable {
     /// M: "maybe" to the invitation of the open message, otherwise mutes.
     /// - Returns: false if there is nothing to answer.
     func maybeOrMute() -> Bool {
+        catchUpWithSelection()
         if !hasSelection, reader.invitation.invitation != nil { return answerInvitation(.tentative) }
         toggleMuteSelected()
         return true
@@ -1277,6 +1324,7 @@ final class MailSession: Identifiable {
         toastTask?.cancel()
         actionToastTask?.cancel()
         readTask?.cancel()
+        passing?.cancel()
         notifier.stop()
         sidebar.cancel()
         messageList.cancel()

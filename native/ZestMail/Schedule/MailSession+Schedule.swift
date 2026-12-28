@@ -89,6 +89,7 @@ extension MailSession {
 
     /// H: snoozes the chosen conversations or the open one; for a message of the user's own, offers a reminder.
     func pickLaterForSelected() {
+        catchUpWithSelection()
         if canSnoozeSelected { pickLaterForSelected(.snooze) } else if canRemindSelected { pickLaterForSelected(.remind) }
     }
 
