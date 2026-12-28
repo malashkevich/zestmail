@@ -226,8 +226,12 @@ private struct SmartInboxScene {
         let time = ContinuousClock.now - clock
         Debug.check("smart: the keys never wait for the list", isFollowing && keys(.people) == start && list.movements == moves, "3 steps in \(time)")
         await close()
-        _ = await Debug.wait(seconds: 2) { keys(.people).count <= start.count - 3 }
-        Debug.check("smart: then all of them leave together", keys(.people) == Array(start.dropFirst(min(4, start.count))), summary)
+        // The reader shows the first step of a quick walk and the message it stops on, and here the walk ends with nothing
+        // open. So two have been seen: the one that was open and the first step. The ones passed on the way stay unread.
+        _ = await Debug.wait(seconds: 2) { keys(.people).count <= start.count - 2 }
+        try? await Task.sleep(for: Motion.settleDelay)
+        Debug.check("smart: then those that were shown leave together, and those passed by stay",
+                    keys(.people) == Array(start.dropFirst(min(2, start.count))), summary)
     }
 
     /// Archiving takes a row out of the list without showing it in Seen on the way.
