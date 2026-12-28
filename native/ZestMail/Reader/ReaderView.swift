@@ -458,6 +458,8 @@ private struct MoreMenuItems: View {
 
 /// The scrollable column, centred and limited in width: the subject with its chips, then the message. In a
 /// conversation the column starts at the open message, so the subject stays above it.
+///
+/// The open message is on the screen from the first frame and does not move. The messages around it join when they have been drawn.
 private struct MessageScroll<Card: View>: View {
     let session: MailSession
     let header: ReaderModel.Header
@@ -475,35 +477,57 @@ private struct MessageScroll<Card: View>: View {
             }
             ScrollViewReader { proxy in
                 ScrollView {
-                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                    VStack(alignment: .leading, spacing: 0) {
                         if !isConversation {
                             SubjectBlock(header: header, mailboxes: mailboxes)
-                                .padding(.bottom, 14)
+                                .padding(.bottom, 14 + Theme.Space.s)
                                 // In line with the text inside the cards.
                                 .padding(.horizontal, Theme.Space.m)
                         }
-                        if conversation.hiddenCount > 0 {
-                            EarlierButton(count: conversation.hiddenCount) { withMotion(Motion.layout) { conversation.showEarlier() } }
+                        if conversation.hasCards, !conversation.earlier.isEmpty {
+                            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                                if conversation.hiddenCount > 0 {
+                                    EarlierButton(count: conversation.hiddenCount) { withMotion(Motion.layout) { conversation.showEarlier() } }
+                                }
+                                ConversationCards(session: session, messages: conversation.visibleEarlier)
+                            }
+                            .padding(.bottom, Theme.Space.s)
+                            .fixedSize(horizontal: false, vertical: true)
+                            // Until they are drawn they take no place: every new height would move the open message.
+                            .frame(height: conversation.isSettled ? nil : 0, alignment: .bottom)
+                            .fadesIn(when: conversation.isSettled)
                         }
-                        ConversationCards(session: session, messages: conversation.visibleEarlier)
-                        // Above the card, for some air between it and the edge.
-                        Color.clear.frame(height: 0).id(ReaderMetrics.openAnchor)
-                            .padding(.bottom, -Theme.Space.s)
-                        card()
-                        ConversationCards(session: session, messages: conversation.later)
+                        ZStack(alignment: .top) {
+                            // With a short message and little below it the column could not be scrolled far enough for the message to
+                            // start at the top: its place would depend on the heights of the cards above, which come later.
+                            if !conversation.earlier.isEmpty {
+                                Color.clear.frame(width: 0).containerRelativeFrame(.vertical)
+                            }
+                            VStack(alignment: .leading, spacing: Theme.Space.s) {
+                                card()
+                                if conversation.hasCards, !conversation.later.isEmpty {
+                                    VStack(alignment: .leading, spacing: Theme.Space.s) {
+                                        ConversationCards(session: session, messages: conversation.later)
+                                    }
+                                    .fadesIn(when: conversation.isSettled)
+                                }
+                            }
+                            // Some air between the card and the edge.
+                            .padding(.top, Theme.Space.s)
+                            // Room for the floating reply dock.
+                            .padding(.bottom, 96)
+                        }
+                        .id(ReaderMetrics.openAnchor)
                     }
                     .modifier(MessageColumn())
                     .padding(.top, isConversation ? Theme.Space.m : Theme.Space.xxl)
-                    // Room for the floating reply dock.
-                    .padding(.bottom, 96)
                     .id(ReaderMetrics.topAnchor)
-                    // The bodies come one by one and push the open message down.
+                    // Bodies that come late push the open message down.
                     .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { _ in
                         if conversation.isPinned { scroll(proxy) }
                     }
                 }
                 .scrollContentBackground(.hidden)
-                .fadesIn(when: conversation.isSettled)
                 .onScrollPhaseChange { _, phase in
                     if phase == .interacting || phase == .tracking { conversation.unpin() }
                 }
@@ -511,11 +535,30 @@ private struct MessageScroll<Card: View>: View {
             }
         }
         .background(Theme.Palette.desk)
+        .background(ColumnLayout(conversation: conversation))
     }
 
     private func scroll(_ proxy: ScrollViewProxy) {
         proxy.scrollTo(session.conversation.earlier.isEmpty ? ReaderMetrics.topAnchor : ReaderMetrics.openAnchor, anchor: .top)
     }
+}
+
+/// Lets the conversation finish the layout of its column at once. When something above the open message changes its height, the
+/// scroll view moves first and what is in it a pass later. If the screen is updated between the two, the message is thrown away
+/// for a frame.
+private struct ColumnLayout: NSViewRepresentable {
+    let conversation: ConversationModel
+
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        conversation.layoutNow = { [weak view] in
+            // The first pass finds the new height and scrolls, the second one moves the messages.
+            for _ in 0..<2 { view?.window?.contentView?.layoutSubtreeIfNeeded() }
+        }
+        return view
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {}
 }
 
 private struct MessageColumn: ViewModifier {
@@ -706,7 +749,8 @@ private struct MessagePage: View, Equatable {
         // A message from the database is drawn before the placeholder would appear.
         .task(id: Waiting(message: id, isReady: isReady)) {
             isWaiting = false
-            guard !isReady else { return }
+            // Two messages may have the same text: then the page is already on the screen, and the web view has nothing to report.
+            guard !isReady else { return onDrawn() }
             try? await Task.sleep(for: .milliseconds(350))
             if !Task.isCancelled { withMotion(Motion.standard) { isWaiting = true } }
         }
@@ -823,7 +867,11 @@ private struct MessageCard<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // The details opened in one message are not open in the next one.
             MessageHeaderView(header: header)
+                .id(header.id)
+                .transition(.identity)
+                .perfHeader(header.id)
             content()
         }
         .padding(.horizontal, Theme.Space.m)
