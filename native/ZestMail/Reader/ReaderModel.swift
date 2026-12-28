@@ -24,6 +24,13 @@ final class ReaderModel {
             cc = detail.cc
             mailboxIDs = detail.mailboxIDs
         }
+
+        /// For the views that do not show whether the message is read: opening it changes that a moment later.
+        var withoutReadMark: Header {
+            var header = self
+            header.row.isRead = true
+            return header
+        }
     }
 
     /// Content ready for display.
@@ -63,9 +70,34 @@ final class ReaderModel {
         case loaded(Header, Content)
         /// There is no header if even that could not be read.
         case failed(Header?, Problem)
+
+        fileprivate var header: Header? {
+            switch self {
+            case .empty: nil
+            case let .loading(header), let .loaded(header, _): header
+            case let .failed(header, _): header
+            }
+        }
+
+        fileprivate var content: Content? { if case let .loaded(_, content) = self { content } else { nil } }
+
+        fileprivate var problem: Problem? { if case let .failed(_, problem) = self { problem } else { nil } }
     }
 
-    private(set) var state: State = .empty
+    private(set) var state: State = .empty {
+        didSet {
+            let header = state.header, content = state.content, problem = state.problem
+            if header != self.header { self.header = header }
+            if content != self.content { self.content = content }
+            if problem != self.problem { self.problem = problem }
+        }
+    }
+
+    // The parts of the state, each changing only by itself: a view that shows the header is not drawn again when the text is ready.
+    private(set) var header: Header?
+    /// nil until it is ready for display.
+    private(set) var content: Content?
+    private(set) var problem: Problem?
 
     /// The dark theme affects how HTML is prepared. The view changes it.
     var darkMode = false {
@@ -111,18 +143,6 @@ final class ReaderModel {
         self.images = images
         invitation = InvitationModel(store: store, link: calendar)
         unsubscribe = UnsubscribeModel(store: store, engine: engine)
-    }
-
-    var header: Header? {
-        switch state {
-        case .empty: nil
-        case let .loading(header), let .loaded(header, _): header
-        case let .failed(header, _): header
-        }
-    }
-
-    var content: Content? {
-        if case let .loaded(_, content) = state { content } else { nil }
     }
 
     /// The row of the open message with the current flags.

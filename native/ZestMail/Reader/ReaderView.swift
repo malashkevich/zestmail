@@ -14,32 +14,14 @@ struct ReaderView: View {
 
     @AppStorage("layout.crmWidth") private var crmWidth = Theme.Layout.crmDefaultWidth
 
-    private var reader: ReaderModel { session.reader }
-
-    /// The cards that show whether they are in HubSpot; nil when the panel is hidden or not connected. The message in
-    /// the panel is asked about by the panel.
-    private var conversationToCheck: [ConversationMessage]? {
-        guard let hubspot = session.hubspot, hubspot.isPanelShown, hubspot.status?.isReady == true,
-              session.conversation.isConversation else { return nil }
-        let inPanel = session.conversation.focusedID ?? session.conversation.openID
-        return session.conversation.messages.filter { $0.id != inPanel }
-    }
-
-    /// Everyone in the open conversation: HubSpot is not shown for some of them.
-    private var correspondents: [EmailAddress] {
-        guard let header = reader.header else { return [] }
-        let around = session.conversation.openID == header.id ? session.conversation.messages : []
-        return header.row.from + header.row.to + header.cc + around.flatMap { $0.row.from + $0.row.to + $0.cc }
-    }
-
     var body: some View {
         let _ = PerfCount.note(.readerBody)
         GeometryReader { geometry in
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    ReaderToolbar(session: session, header: reader.header)
+                    ReaderToolbar(session: session)
                     Hairline()
-                    content
+                    ReaderContent(model: model, session: session)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 .frame(maxWidth: .infinity)
@@ -50,7 +32,7 @@ struct ReaderView: View {
                     let range = Theme.Layout.crmWidth.lowerBound...max(Theme.Layout.crmWidth.lowerBound, min(room, Theme.Layout.crmWidth.upperBound))
                     ColumnResizer(width: $crmWidth, range: range, isTrailing: true)
                     // A click on a card's HubSpot badge brings that message here.
-                    let shown = session.conversation.focusedID.flatMap(session.conversation.reader(for:)) ?? reader
+                    let shown = session.conversation.focusedID.flatMap(session.conversation.reader(for:)) ?? session.reader
                     Group {
                         if let hubspot {
                             HubspotPanel(session: session, hubspot: hubspot, header: shown.header, content: shown.content)
@@ -69,56 +51,102 @@ struct ReaderView: View {
         }
         .background(Theme.Palette.desk)
         .environment(\.mailSession, session)
+        .background(ConversationWatch(session: session))
         .onChange(of: colorScheme, initial: true) { _, scheme in
-            reader.darkMode = scheme == .dark
+            session.reader.darkMode = scheme == .dark
             session.conversation.darkMode = scheme == .dark
         }
-        .onChange(of: correspondents, initial: true) { _, people in session.hubspot?.conversationChanged(people) }
-        .onChange(of: conversationToCheck, initial: true) { _, messages in session.hubspot?.check(messages ?? []) }
+        .onAppear { MessageWebView.prepare() }
+    }
+}
+
+/// Tells HubSpot about the open conversation. Apart from the reader, which is not drawn again for this.
+private struct ConversationWatch: View {
+    let session: MailSession
+
+    /// The cards that show whether they are in HubSpot; nil when the panel is hidden or not connected. The message in
+    /// the panel is asked about by the panel.
+    private var conversationToCheck: [ConversationMessage]? {
+        guard let hubspot = session.hubspot, hubspot.isPanelShown, hubspot.status?.isReady == true,
+              session.conversation.isConversation else { return nil }
+        let inPanel = session.conversation.focusedID ?? session.conversation.openID
+        return session.conversation.messages.filter { $0.id != inPanel }
     }
 
-    @ViewBuilder
-    private var content: some View {
-        switch reader.state {
-        case .empty where session.hasSelection: SelectionSummary(model: model, session: session)
-        case .empty:
+    /// Everyone in the open conversation: HubSpot is not shown for some of them.
+    private var correspondents: [EmailAddress] {
+        guard let header = session.reader.header else { return [] }
+        let around = session.conversation.openID == header.id ? session.conversation.messages : []
+        return header.row.from + header.row.to + header.cc + around.flatMap { $0.row.from + $0.row.to + $0.cc }
+    }
+
+    var body: some View {
+        Color.clear
+            .onChange(of: correspondents, initial: true) { _, people in session.hubspot?.conversationChanged(people) }
+            .onChange(of: conversationToCheck, initial: true) { _, messages in session.hubspot?.check(messages ?? []) }
+    }
+}
+
+/// What is under the toolbar: the open message, or why there is none.
+private struct ReaderContent: View {
+    let model: AppModel
+    let session: MailSession
+
+    var body: some View {
+        let _ = PerfCount.note(.readerBody)
+        let reader = session.reader
+        if let problem = reader.problem {
+            if let header = reader.header {
+                MessageScroll(session: session, header: header, mailboxes: session.chips(for: header)) {
+                    MessageCard(header: header) {
+                        problemMessage(problem)
+                            .frame(height: 220)
+                    }
+                }
+            } else {
+                problemMessage(problem)
+            }
+        } else if let header = reader.header {
+            // One view for all messages, being loaded or ready: the sheet and the web view survive a change of message, so there is no
+            // "spinner → empty → text" flicker, and nothing is made anew.
+            OpenMessage(session: session, header: header.withoutReadMark)
+        } else if session.hasSelection {
+            SelectionSummary(model: model, session: session)
+        } else {
             StateMessage(systemImage: "envelope", title: "No Message Selected",
                          message: "Choose a message from the list. Use ↑ and ↓ to move between messages.")
-        case let .loading(header):
-            // The same view branch as for a loaded message: the sheet and the web view survive a change of
-            // message, so there is no "spinner → empty → text" flicker.
-            activeMessage(header: header, content: nil)
-        case let .failed(header?, problem):
-            MessageScroll(session: session, header: header, mailboxes: mailboxes(for: header)) {
-                MessageCard(header: header) {
-                    problemMessage(problem)
-                        .frame(height: 220)
-                }
-            }
-        case let .failed(nil, problem):
-            problemMessage(problem)
-        case let .loaded(header, content):
-            activeMessage(header: header, content: content)
         }
-    }
-
-    private func activeMessage(header: ReaderModel.Header, content: ReaderModel.Content?) -> some View {
-        ActiveMessage(session: session, header: header, content: content, mailboxes: mailboxes(for: header))
     }
 
     private func problemMessage(_ problem: ReaderModel.Problem) -> some View {
-        MessageProblem(problem: problem) { reader.retry() }
+        MessageProblem(problem: problem) { session.reader.retry() }
     }
+}
 
+/// Finds the chips of the message. The sidebar changes with every message that is read, the chips almost never.
+private struct OpenMessage: View {
+    let session: MailSession
+    let header: ReaderModel.Header
+
+    var body: some View { ActiveMessage(session: session, header: header, mailboxes: session.chips(for: header)) }
+}
+
+private extension MailSession {
     /// The message's containers for the chips under the subject. "All Mail" and "Flagged" are not
     /// shown: the first contains almost everything, and the flag in the header tells about the second.
-    private func mailboxes(for header: ReaderModel.Header) -> [MailboxNode] {
-        header.mailboxIDs.compactMap(session.sidebar.node(for:))
+    func chips(for header: ReaderModel.Header) -> [MailboxNode] {
+        header.mailboxIDs.compactMap(sidebar.node(for:))
             .filter { $0.role != .all && $0.role != .flagged }
             // The set is unordered: system ones first, then alphabetically.
             .sorted { a, b in
                 if (a.role == nil) != (b.role == nil) { return a.role != nil }
                 return a.title.localizedStandardCompare(b.title) == .orderedAscending
+            }
+            // A chip shows no counter, so it does not change with one.
+            .map { node in
+                var node = node
+                node.unreadCount = 0; node.children = nil
+                return node
             }
     }
 }
@@ -154,14 +182,57 @@ enum ReaderMetrics {
     static let avatar: CGFloat = 36
     /// The horizontal padding the mail renderer puts inside the web view (DocumentBuilder: `padding: 16px 20px`).
     static let webInset: CGFloat = 20
+    /// Whether the last header that was laid out had room for little.
+    @MainActor static var isHeaderNarrow = true
     static let topAnchor = "reader-top", openAnchor = "reader-open"
 }
 
 // MARK: - Action bar
 
+/// Finds what the buttons show. The list and the sidebar change much more often than the buttons do.
 private struct ReaderToolbar: View {
     let session: MailSession
-    let header: ReaderModel.Header?
+
+    var body: some View { ToolbarButtons(session: session, state: ToolbarState(session)) }
+}
+
+/// Everything that the buttons depend on.
+private struct ToolbarState: Equatable {
+    /// The message whose marks the icons show.
+    var subject: MessageID?
+    /// With several conversations chosen no message is open, and the buttons are about all of them.
+    var hasMessage: Bool
+    var isFlagged, isUnread: Bool
+    var canRestore, isJunk, canArchive, canTrash, canDeletePermanently, canMarkJunk, canMove, canLabel: Bool
+    var hasLabels: Bool
+    /// The open panel has its own button to close it, in the same corner of the window.
+    var offersPerson, offersHubspot: Bool
+
+    @MainActor init(_ session: MailSession) {
+        let header = session.reader.header, hasSelection = session.hasSelection
+        let actions = header.map { RowActions(session: session, header: $0) } ?? RowActions(session: session)
+        subject = hasSelection ? nil : header?.id
+        hasMessage = header != nil || hasSelection
+        // The buttons act on the whole conversation.
+        if hasSelection {
+            let marks = session.marks
+            isFlagged = !marks.hasUnflagged; isUnread = marks.hasUnread
+        } else {
+            let row = header.map { session.listedRow($0.row) }
+            isFlagged = row?.isFlagged == true; isUnread = row?.isRead == false
+        }
+        canRestore = actions.canRestore; isJunk = actions.isJunk; canArchive = actions.canArchive; canTrash = actions.canTrash
+        canDeletePermanently = actions.canDeletePermanently; canMarkJunk = actions.canMarkJunk
+        canMove = actions.canMove; canLabel = actions.canLabel
+        hasLabels = session.capabilities.customLabels
+        offersPerson = !session.person.isShown && session.hubspot?.isPanelShown != true
+        offersHubspot = !session.person.isShown && session.hubspot.map { $0.isOffered && !$0.isPanelShown } == true
+    }
+}
+
+private struct ToolbarButtons: View {
+    let session: MailSession
+    let state: ToolbarState
 
     var body: some View {
         let _ = PerfCount.note(.toolbarBody)
@@ -176,15 +247,8 @@ private struct ReaderToolbar: View {
     }
 
     private func bar(hasLabels: Bool, hasHubspot: Bool) -> some View {
-        // With several conversations chosen no message is open, and the buttons are about all of them.
-        let hasMessage = header != nil || session.hasSelection
-        let actions = header.map { RowActions(session: session, header: $0) } ?? RowActions(session: session)
-        let hasLabels = hasLabels && session.capabilities.customLabels
-        // The buttons act on the whole conversation.
-        let row = header.map { session.listedRow($0.row) }, marks = session.marks
-        let isFlagged = session.hasSelection ? !marks.hasUnflagged : row?.isFlagged == true
-        let isUnread = session.hasSelection ? marks.hasUnread : row?.isRead == false
-        let subject = session.hasSelection ? nil : header?.id
+        let actions = state, hasMessage = state.hasMessage, hasLabels = hasLabels && state.hasLabels
+        let isFlagged = state.isFlagged, isUnread = state.isUnread, subject = state.subject
         return HStack(spacing: Theme.Space.xxs) {
             ToolButton(systemImage: "xmark", help: ActionHint.text("Close", key: "Esc"),
                        isEnabled: hasMessage) { session.closeMessage() }
@@ -240,14 +304,13 @@ private struct ReaderToolbar: View {
             }
             MoreMenu(session: session, reader: session.reader)
             Spacer(minLength: 0)
-            // The open panel has its own button to close it, in the same corner of the window.
-            if hasHubspot, !session.person.isShown, session.hubspot?.isPanelShown != true {
+            if hasHubspot, state.offersPerson {
                 ToolButton(systemImage: "person.crop.circle", help: ActionHint.text("Show Person", key: "⇧P"),
                            tint: Theme.Palette.textTertiary) { session.person.toggle() }
             }
-            if hasHubspot, !session.person.isShown, let hubspot = session.hubspot, hubspot.isOffered, !hubspot.isPanelShown {
+            if hasHubspot, state.offersHubspot {
                 ToolButton(systemImage: HubspotModel.icon, help: ActionHint.text("Show HubSpot", key: "⇧H"),
-                           tint: Theme.Palette.textTertiary) { hubspot.toggle() }
+                           tint: Theme.Palette.textTertiary) { session.hubspot?.toggle() }
             }
         }
         .padding(.horizontal, 10)
@@ -277,7 +340,9 @@ private struct LaterButton: View {
 }
 
 /// A flat toolbar button: no circle and no border, a hover fill only.
-private struct ToolButton: View {
+///
+/// Drawn again only when it looks different, so the action must not depend on anything but the session and `subject`.
+private struct ToolButton: View, Equatable {
     let systemImage: String
     let help: String
     var isEnabled = true
@@ -289,6 +354,11 @@ private struct ToolButton: View {
     /// with a small movement; another message brings its own icon at once.
     var subject: MessageID?
     let action: () -> Void
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.systemImage == b.systemImage && a.help == b.help && a.isEnabled == b.isEnabled && a.isActive == b.isActive
+            && a.tint == b.tint && a.activeTint == b.activeTint && a.subject == b.subject
+    }
 
     var body: some View {
         Button(action: action) {
@@ -335,26 +405,13 @@ private struct ToolSplit: View {
 /// The "…" menu as the same kind of flat button.
 private struct MoreMenu: View {
     let session: MailSession
-    @Bindable var reader: ReaderModel
+    let reader: ReaderModel
     @State private var isHovered = false
 
     var body: some View {
-        let sender = reader.remoteImagesSender
         let isEnabled = reader.header != nil
         Menu {
-            switch session.eventCommand {
-            case .available: Button("Create Event…") { session.createEvent() }
-            case .hasInvitation: EmptyView()
-            case let .unavailable(reason): Button("Create Event…") {}.disabled(true).help(reason)
-            }
-            if session.canRemindSelected, let id = session.selectedMessageID {
-                Button("Remind If No Reply…") { session.pickLater(.remind, for: [id], at: .toolbar) }
-            }
-            if let sender, !reader.showsAllRemoteImages { Toggle("Always Show Images from \(sender)", isOn: $reader.alwaysShowsImagesFromSender) }
-            if let row = reader.currentRow { PriorityMenu(session: session, row: row) }
-            if reader.unsubscribe.isUnsubscribed { Button("Offer to Unsubscribe Again") { reader.unsubscribe.offerAgain() } }
-            Divider()
-            DocumentMenuItems(session: session)
+            MoreMenuItems(session: session, reader: reader)
         } label: {
             ToolIcon(systemImage: "ellipsis")
                 .foregroundStyle(isHovered && isEnabled ? Theme.Palette.textPrimary : Theme.Palette.textSecondary)
@@ -370,6 +427,30 @@ private struct MoreMenu: View {
         .trackingHover($isHovered)
         .help("More")
         .accessibilityLabel("More")
+    }
+}
+
+/// Apart from the button, which is there all the time and does not depend on them.
+private struct MoreMenuItems: View {
+    let session: MailSession
+    @Bindable var reader: ReaderModel
+
+    var body: some View {
+        switch session.eventCommand {
+        case .available: Button("Create Event…") { session.createEvent() }
+        case .hasInvitation: EmptyView()
+        case let .unavailable(reason): Button("Create Event…") {}.disabled(true).help(reason)
+        }
+        if session.canRemindSelected, let id = reader.header?.id {
+            Button("Remind If No Reply…") { session.pickLater(.remind, for: [id], at: .toolbar) }
+        }
+        if let sender = reader.remoteImagesSender, !reader.showsAllRemoteImages {
+            Toggle("Always Show Images from \(sender)", isOn: $reader.alwaysShowsImagesFromSender)
+        }
+        if let row = reader.currentRow { PriorityMenu(session: session, row: row) }
+        if reader.unsubscribe.isUnsubscribed { Button("Offer to Unsubscribe Again") { reader.unsubscribe.offerAgain() } }
+        Divider()
+        DocumentMenuItems(session: session)
     }
 }
 
@@ -467,13 +548,12 @@ private struct EarlierButton: View {
 private struct ActiveMessage: View {
     let session: MailSession
     let header: ReaderModel.Header
-    let content: ReaderModel.Content?
     let mailboxes: [MailboxNode]
 
     var body: some View {
         MessageScroll(session: session, header: header, mailboxes: mailboxes) {
             MessageCard(header: header) {
-                MessageBody(reader: session.reader, header: header, content: content)
+                MessageBody(reader: session.reader, header: header, content: session.reader.content)
             }
         }
         .overlay(alignment: .bottom) {
@@ -555,6 +635,7 @@ struct MessageBody: View {
             }
             if let content, !content.attachments.isEmpty {
                 AttachmentStrip(attachments: content.attachments)
+                    .id(header.id)
                     .padding(.top, Theme.Space.s)
             }
         }
@@ -562,7 +643,7 @@ struct MessageBody: View {
 }
 
 /// Prepared HTML as tall as its content.
-private struct MessagePage: View {
+private struct MessagePage: View, Equatable {
     let id: MessageID
     let rendered: RenderedMessage?
     let allowRemoteImages: Bool
@@ -578,13 +659,21 @@ private struct MessagePage: View {
 
     private var isReady: Bool { rendered != nil && displayedHTML == rendered?.html }
     private var isOnPaper: Bool { rendered?.isOnPaper == true }
-    /// Until the new message is drawn, keep the previous height, or the one it had last time: the sheet does not jump.
-    private var shownHeight: CGFloat { max(height ?? rendered.flatMap { PageHeights.shared[id, $0.html] } ?? 100, 40) }
+    private var lastHeight: CGFloat? { rendered.flatMap { PageHeights.shared[id, $0.html] } }
+    /// Until the new message is drawn, the height it had last time, or that of the previous one: the sheet does not jump.
+    private var shownHeight: CGFloat { max((isReady ? height : lastHeight ?? height) ?? 100, 40) }
+    /// The page itself does not get the height of the previous message: some messages take all the height there is.
+    private var pageHeight: CGFloat { isReady || rendered == nil ? shownHeight : max(lastHeight ?? 100, 40) }
+
+    /// `onDrawn` is about the same message as `id`.
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.id == b.id && a.rendered == b.rendered && a.allowRemoteImages == b.allowRemoteImages && a.placeholder == b.placeholder
+    }
 
     var body: some View {
         let _ = PerfCount.note(.pageBody)
         ZStack(alignment: .topLeading) {
-            MessageWebView(html: rendered?.html, allowRemoteImages: allowRemoteImages, openMailLink: { session?.compose($0) }) { new, html in
+            MessageWebView(message: id, html: rendered?.html, allowRemoteImages: allowRemoteImages, openMailLink: { session?.compose($0) }) { new, html in
                 // A page the user has just unfolded grows to its height. Anything later (a wider window, pictures) is not an answer to a click.
                 let isUnfolding = displayedHTML == nil && session?.conversation.isPinned == false
                 if height.map({ abs(new - $0) >= 1 }) ?? true {
@@ -594,7 +683,7 @@ private struct MessagePage: View {
                 PageHeights.shared[id, html] = new
                 if html == rendered?.html { onDrawn() }
             }
-            .frame(height: shownHeight)
+            .frame(height: pageHeight)
             // The page has its whole height from the start and is uncovered: it is not laid out again for every frame.
             .transaction { $0.animation = nil }
             .fadesIn(when: isReady)
@@ -744,17 +833,24 @@ private struct MessageCard<Content: View>: View {
 }
 
 /// The message header: sender, "to …" (expands to the full To/Cc), date.
-struct MessageHeaderView: View {
+struct MessageHeaderView: View, Equatable {
     let header: ReaderModel.Header
     /// Only for a card that can be folded back into one line.
-    var onCollapse: (() -> Void)?
-    @State private var isExpanded = false
-    /// Beside the HubSpot panel there's room only for the name and a short date. The rest is in the details. A new header starts with
-    /// little, until its width is known: one that did not fit would push the whole column aside for a moment.
-    @State private var isNarrow = true
+    var onCollapse: (@MainActor () -> Void)?
+    /// The message whose details are open: the next one in the same view starts without them.
+    @State private var expandedID: MessageID?
+    /// Beside the HubSpot panel there's room only for the name and a short date. The rest is in the details. A new header starts as
+    /// the last one was, until its width is known: one that did not fit would push the whole column aside for a moment.
+    @State private var isNarrow = ReaderMetrics.isHeaderNarrow
     @Environment(\.mailSession) private var session
 
     private var sender: EmailAddress? { header.row.from.first }
+    private var isExpanded: Bool { expandedID == header.id }
+
+    /// `onCollapse` is about the same message as `header`.
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.header.withoutReadMark == b.header.withoutReadMark && (a.onCollapse == nil) == (b.onCollapse == nil)
+    }
 
     var body: some View {
         let _ = PerfCount.note(.headerBody)
@@ -792,7 +888,7 @@ struct MessageHeaderView: View {
                 }
                 if !header.row.to.isEmpty || !header.cc.isEmpty {
                     Button {
-                        withMotion(Motion.standard) { isExpanded.toggle() }
+                        withMotion(Motion.standard) { expandedID = isExpanded ? nil : header.id }
                     } label: {
                         HStack(spacing: 3) {
                             Text(recipientsSummary)
@@ -828,11 +924,11 @@ struct MessageHeaderView: View {
                     .padding(.trailing, Theme.Space.xs)
                 if !header.row.isDraft {
                     ToolButton(systemImage: "arrowshape.turn.up.left",
-                               help: ActionHint.text("Reply", key: onCollapse == nil ? "R" : nil)) { session?.reply(.reply, to: header.id) }
+                               help: ActionHint.text("Reply", key: onCollapse == nil ? "R" : nil), subject: header.id) { session?.reply(.reply, to: header.id) }
                 }
                 // Without the button a click on the header does the same.
                 if let onCollapse, !isNarrow {
-                    ToolButton(systemImage: "chevron.up", help: "Collapse", action: onCollapse)
+                    ToolButton(systemImage: "chevron.up", help: "Collapse", subject: header.id) { onCollapse() }
                 }
             }
             .fixedSize()
@@ -843,7 +939,10 @@ struct MessageHeaderView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
         .gesture(TapGesture().onEnded { onCollapse?() }, isEnabled: onCollapse != nil)
-        .onGeometryChange(for: Bool.self) { $0.size.width < 440 } action: { isNarrow = $0 }
+        .onGeometryChange(for: Bool.self) { $0.size.width < 440 } action: {
+            isNarrow = $0
+            ReaderMetrics.isHeaderNarrow = $0
+        }
     }
 
     private var recipientsSummary: String {

@@ -87,6 +87,7 @@ extension MailSession {
     }
 
     private func withOpenMessage(_ action: @escaping @MainActor (MailSession, MessageID, NSWindow) async throws -> Void) {
+        catchUpWithSelection()
         guard let id = reader.header?.id else { return showNotice("Open a message first.") }
         guard let window = NSApp.windows.first(where: { $0.isMailWindow && $0.isVisible }), window.attachedSheet == nil else { return NSSound.beep() }
         Task {
