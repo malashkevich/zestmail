@@ -7,38 +7,22 @@ struct UnsubscribeBar: View {
     let archive: (() -> Void)?
 
     var body: some View {
-        // As in the bar about remote images: in a narrow reader the buttons go under the text.
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Theme.Space.s) {
-                label.fixedSize()
-                Spacer(minLength: Theme.Space.s)
-                buttons
-            }
-            VStack(alignment: .leading, spacing: Theme.Space.s) {
-                label
-                buttons
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.leading, Theme.Space.m)
-        .padding(.trailing, Theme.Space.s)
-        .padding(.vertical, Theme.Space.s)
-        .frame(minHeight: 40)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sectionBar))
-        .motion(Motion.standard, value: model.step)
+        NoticeBar { label() } buttons: { buttons }
+            .motion(Motion.standard, value: model.step)
     }
 
-    private var label: some View {
+    /// `isShort`: next to another notice in the same bar.
+    func label(isShort: Bool = false) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: Theme.Space.s) {
             Image(systemName: icon)
                 .font(Theme.Font.smallIcon)
                 .foregroundStyle(isFailed ? Theme.Palette.danger : Theme.Palette.textTertiary)
-            Text(text)
+            Text(isShort && !model.isUnsubscribed ? "Mailing list" : text)
                 .font(Theme.Font.small)
                 .foregroundStyle(Theme.Palette.textSecondary)
         }
+        .help(isShort ? text : "")
     }
-
     private var isFailed: Bool { if case .failed = model.step { true } else { false } }
 
     private var icon: String {
@@ -58,7 +42,7 @@ struct UnsubscribeBar: View {
         }
     }
 
-    @ViewBuilder private var buttons: some View {
+    @ViewBuilder var buttons: some View {
         HStack(spacing: Theme.Space.s) {
             switch model.step {
             case .start:

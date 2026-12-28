@@ -643,6 +643,35 @@ struct MessageBody: View {
         showsUnsubscribe && session != nil || hasBlockedImages || reader.invitation.invitation != nil
     }
 
+    /// The mailing list and the hidden images. While nothing is asked about the list, the two share one bar.
+    @ViewBuilder private var notices: some View {
+        let unsubscribe = showsUnsubscribe ? session.map { session in
+            UnsubscribeBar(model: reader.unsubscribe, archive: isIn(.inbox) ? { session.archive([header.id]) } : nil)
+        } : nil
+        let images = hasBlockedImages ? RemoteImagesBar(sender: reader.remoteImagesSender, showOnce: { reader.allowRemoteImages() },
+                                                        showAlways: { reader.alwaysShowsImagesFromSender = true }) : nil
+        if let unsubscribe, let images, reader.unsubscribe.step == .start {
+            NoticeBar {
+                unsubscribe.label(isShort: true)
+                images.label(isShort: true)
+            } buttons: {
+                unsubscribe.buttons
+                images.buttons
+            }
+            .id(header.id)
+            .padding(.top, Theme.Space.s)
+        } else {
+            if let unsubscribe {
+                unsubscribe
+                    .id(header.id)
+                    .padding(.top, Theme.Space.s)
+            }
+            if let images {
+                images.padding(.top, Theme.Space.s)
+            }
+        }
+    }
+
     private func isIn(_ role: MailboxRole) -> Bool {
         header.mailboxIDs.contains { session?.sidebar.node(for: $0)?.role == role }
     }
@@ -655,16 +684,7 @@ struct MessageBody: View {
                     .id(header.id)
                     .padding(.top, Theme.Space.m)
             }
-            if showsUnsubscribe, let session {
-                UnsubscribeBar(model: reader.unsubscribe, archive: isIn(.inbox) ? { session.archive([header.id]) } : nil)
-                    .id(header.id)
-                    .padding(.top, Theme.Space.s)
-            }
-            if hasBlockedImages {
-                RemoteImagesBar(sender: reader.remoteImagesSender, showOnce: { reader.allowRemoteImages() },
-                                showAlways: { reader.alwaysShowsImagesFromSender = true })
-                    .padding(.top, Theme.Space.s)
-            }
+            notices
             MessagePage(id: header.id, rendered: content?.rendered, allowRemoteImages: content?.remoteImagesAllowed ?? false,
                         placeholder: header.row.preview) { session?.conversation.wasDrawn(header.id) }
                 // A message with a background of its own would touch the bar above it. A page on paper keeps its own gap.
@@ -1082,6 +1102,36 @@ struct SenderAvatar: View {
     }
 }
 
+/// A notice above the text of a message: what it says on the left, what can be done about it on the right.
+struct NoticeBar<Label: View, Buttons: View>: View {
+    @ViewBuilder let label: Label
+    @ViewBuilder let buttons: Buttons
+
+    var body: some View {
+        // One line when it fits; in a narrow reader the buttons go under the text, nothing is cut.
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: Theme.Space.s) {
+                labels.fixedSize()
+                Spacer(minLength: Theme.Space.s)
+                actions
+            }
+            VStack(alignment: .leading, spacing: Theme.Space.xs) {
+                labels
+                actions
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, Theme.Space.m)
+        // The buttons stand as far from the edge as from the top and the bottom.
+        .padding([.trailing, .vertical], Theme.Space.xs)
+        .frame(minHeight: 32)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sectionBar))
+    }
+
+    private var labels: some View { HStack(spacing: Theme.Space.l) { label } }
+    private var actions: some View { HStack(spacing: Theme.Space.s) { buttons } }
+}
+
 /// The "remote images are hidden" notice above the message body.
 private struct RemoteImagesBar: View {
     let sender: String?
@@ -1089,31 +1139,16 @@ private struct RemoteImagesBar: View {
     let showAlways: () -> Void
 
     var body: some View {
-        // One line when it fits; in a narrow reader the buttons go under the text, nothing is cut.
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: Theme.Space.s) {
-                label
-                Spacer(minLength: Theme.Space.s)
-                buttons
-            }
-            VStack(alignment: .leading, spacing: Theme.Space.s) {
-                label
-                buttons
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .padding(.leading, Theme.Space.m)
-        .padding(.trailing, Theme.Space.s)
-        .padding(.vertical, Theme.Space.s)
-        .background(RoundedRectangle(cornerRadius: Theme.Radius.medium).fill(Theme.Palette.sectionBar))
+        NoticeBar { label() } buttons: { buttons }
     }
 
-    private var label: some View {
+    /// `isShort`: next to another notice in the same bar.
+    func label(isShort: Bool = false) -> some View {
         HStack(spacing: Theme.Space.s) {
             Image(systemName: "eye.slash")
                 .font(Theme.Font.smallIcon)
                 .foregroundStyle(Theme.Palette.textTertiary)
-            Text("Remote images are hidden")
+            Text(isShort ? "Images hidden" : "Remote images are hidden")
                 .font(Theme.Font.small)
                 .foregroundStyle(Theme.Palette.textSecondary)
                 .lineLimit(1)
@@ -1122,7 +1157,7 @@ private struct RemoteImagesBar: View {
         .help("Remote images are hidden to protect your privacy.")
     }
 
-    private var buttons: some View {
+    var buttons: some View {
         HStack(spacing: Theme.Space.s) {
             if let sender {
                 Button("Always from Sender", action: showAlways)
