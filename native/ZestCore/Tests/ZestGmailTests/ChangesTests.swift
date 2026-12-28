@@ -324,4 +324,27 @@ private func until(_ condition: @Sendable () -> Bool) async throws {
         clock.withLock { $0 = 60 }
         #expect(quota.reserve(cost: 20, interactive: false) == 0)
     }
+
+    @Test func bodiesInAdvanceLeaveRoomForNewMail() {
+        let quota = QuotaLimiter { 0 }
+        for _ in 0..<50 { #expect(quota.reserve(cost: 60, interactive: false, isAhead: true) == 0) }
+        #expect(quota.reserve(cost: 60, interactive: false, isAhead: true) == 60)
+        // The headers of a page, and a body next to the open message.
+        for _ in 0..<50 { #expect(quota.reserve(cost: 20, interactive: false) == 0) }
+        #expect(quota.reserve(cost: 60, interactive: false) == 0)
+        #expect(quota.reserve(cost: 60, interactive: true) == 0)
+    }
+
+    @Test func onlyBodiesInAdvanceTakeTheSmallShare() async throws {
+        let sleeps = Recorder<TimeInterval>()
+        let (backend, _) = try makeBackend(sleeps: sleeps) { _ in .json(#"{"id":"a","threadId":"t","raw":"YWI"}"#) }
+        let id = RemoteMessageID("a")
+        for _ in 0..<50 { _ = try await backend.fetchRaw(id, urgency: .ahead) }
+        #expect(sleeps.count == 0)
+        _ = try await backend.fetchRaw(id, urgency: .ahead)
+        #expect(sleeps.count == 1)
+        #expect(try await backend.fetchRaw(id, urgency: .nearby) == Data("ab".utf8))
+        _ = try await backend.fetchRaw(id)
+        #expect(sleeps.count == 1)
+    }
 }

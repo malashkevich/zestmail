@@ -134,7 +134,8 @@ public actor FakeBackend: MailBackend {
         case .labels:
             capabilities = BackendCapabilities(containerKind: .labels, serverThreads: true, syncScope: .account,
                                                keepsSentCopy: true, customLabels: true, deletesPermanently: deletesPermanently,
-                                               searchesFilenames: true, managesMailboxes: true, listHeaderBatch: 25)
+                                               searchesFilenames: true, managesMailboxes: true, listHeaderBatch: 25,
+                                               prefetchConcurrency: 3)
         case .folders:
             capabilities = BackendCapabilities(containerKind: .folders, serverThreads: false, syncScope: .mailbox,
                                                keepsSentCopy: false, customLabels: false,

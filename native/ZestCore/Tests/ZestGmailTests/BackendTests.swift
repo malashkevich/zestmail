@@ -9,7 +9,7 @@ import Testing
         let backend = try makeBackend(transport: StubTransport { _ in .init() }, store: InMemoryTokenStore(validTokens()))
         #expect(backend.capabilities == BackendCapabilities(containerKind: .labels, serverThreads: true,
                                                             syncScope: .account, keepsSentCopy: true, customLabels: true,
-                                                            searchesFilenames: true, managesMailboxes: true, listHeaderBatch: 25))
+                                                            searchesFilenames: true, managesMailboxes: true, listHeaderBatch: 25, prefetchConcurrency: 3))
     }
 
     // MARK: - Labels

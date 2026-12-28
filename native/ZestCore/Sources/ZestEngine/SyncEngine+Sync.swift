@@ -9,6 +9,17 @@ extension SyncEngine {
     /// The user opened a container. The first time, loads the top page and starts watching for changes; after
     /// that, only catches up. What is already in the database can be shown without waiting.
     public func open(_ mailbox: MailboxID) async throws {
+        if viewedMailbox != mailbox {
+            viewedMailbox = mailbox
+            // Bodies of the mailbox the user has left are not needed any more.
+            nearbyQueue = []
+            schedulePrefetch()
+        }
+        try await load(mailbox)
+    }
+
+    /// The same without the user: nobody is looking at the container.
+    private func load(_ mailbox: MailboxID) async throws {
         try await joined(.open(mailbox)) { try await self.openOnce(mailbox) }
     }
 
@@ -17,6 +28,7 @@ extension SyncEngine {
     @discardableResult
     public func loadMore(_ mailbox: MailboxID) async throws -> Bool {
         try await joined(.more(mailbox)) { try await self.loadMoreOnce(mailbox) }
+        schedulePrefetch()
         return try await !store.storedPaging(of: mailbox).reachedEnd
     }
 
@@ -37,7 +49,7 @@ extension SyncEngine {
         }
         for role in configuration.eagerRoles {
             guard let mailbox = try await store.mailbox(of: account, role: role).fetch() else { continue }
-            if try await !store.storedPaging(of: mailbox.id).firstPageLoaded { try await open(mailbox.id) }
+            if try await !store.storedPaging(of: mailbox.id).firstPageLoaded { try await load(mailbox.id) }
         }
         // After the changes: the server's counters refer to a state that is already in the database.
         try await refreshMailboxes()
@@ -195,6 +207,8 @@ extension SyncEngine {
             // be older than that mail.
             if isHeld { background { try await $0.refreshMailboxes() } } else { requestMailboxRefresh() }
             schedulePrefetch()
+        } else if prefetchInterrupted {
+            schedulePrefetch()
         }
     }
 
@@ -271,7 +285,7 @@ extension SyncEngine {
 
     private func loadMoreOnce(_ mailbox: MailboxID) async throws {
         var paging = try await store.storedPaging(of: mailbox)
-        guard paging.firstPageLoaded else { return try await open(mailbox) }
+        guard paging.firstPageLoaded else { return try await load(mailbox) }
         // A page may consist of already known messages (they came as changes): then take the next one.
         for _ in 0..<20 {
             if paging.reachedEnd { return }

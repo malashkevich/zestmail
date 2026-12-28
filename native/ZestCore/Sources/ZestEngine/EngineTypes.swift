@@ -8,9 +8,25 @@ public struct EngineConfiguration: Sendable {
     public var pageSize = 50
     /// Containers that load by themselves on the first synchronization. The rest load on `open`.
     public var eagerRoles: [MailboxRole] = [.inbox]
-    /// For how many of the newest Inbox messages the body is loaded in advance. 0 means none.
-    public var prefetchCount = 15
-    public var prefetchConcurrency = 1
+    /// For how many of the newest Inbox messages the body is loaded in advance. 0 means none, in the other mailboxes too.
+    /// A body of ordinary mail takes about 100 KB of disk, so this many are some 20 MB.
+    public var prefetchCount = 200
+    /// The same for the mailbox the user is looking at when it is not Inbox. About a page of the list.
+    public var prefetchOpenCount = 50
+    /// How many messages on each side of the open one to load, see `SyncEngine.prefetch(around:in:)`. 0 means none.
+    public var prefetchReach = 3
+    /// How many bodies to load at a time. nil: as many as the backend advises.
+    public var prefetchConcurrency: Int?
+    /// Larger messages are not loaded in advance: nearly all of it is attachments.
+    public var prefetchMaxSize = 2 << 20
+    /// How long an opened message that is already being loaded in advance waits for that request. Then it gets a request
+    /// of its own: the first one may be waiting for its turn at the server.
+    public var prefetchGrace: Duration = .milliseconds(250)
+    /// Bodies loaded in advance are saved together, because every change of the database makes the list read its rows
+    /// again: when there are this many, when they take this much memory, or when the first of them is this old.
+    public var prefetchBatchCount = 20
+    public var prefetchBatchBytes = 8 << 20
+    public var prefetchBatchAge: Duration = .seconds(10)
     /// The pause between portions of `fetchListHeaders`, so that looking for mailing lists in old mail does not use up the
     /// requests the server allows.
     public var listHeaderPause: Duration = .seconds(10)
