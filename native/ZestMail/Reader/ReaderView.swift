@@ -515,6 +515,11 @@ struct MessageBody: View {
     /// Not in Junk: an answer would tell the sender that somebody reads the address.
     private var showsUnsubscribe: Bool { reader.unsubscribe.method != nil && !isIn(.junk) }
 
+    /// A card or a bar stands between the header and the text.
+    private var hasBarAbove: Bool {
+        showsUnsubscribe && session != nil || hasBlockedImages || reader.invitation.invitation != nil
+    }
+
     private func isIn(_ role: MailboxRole) -> Bool {
         header.mailboxIDs.contains { session?.sidebar.node(for: $0)?.role == role }
     }
@@ -539,6 +544,8 @@ struct MessageBody: View {
             }
             MessagePage(id: header.id, rendered: content?.rendered, allowRemoteImages: content?.remoteImagesAllowed ?? false,
                         placeholder: header.row.preview) { session?.conversation.wasDrawn(header.id) }
+                // A message with a background of its own would touch the bar above it. A page on paper keeps its own gap.
+                .padding(.top, hasBarAbove && content?.rendered.isOnPaper != true ? Theme.Space.s : 0)
             if let content, let quote = content.quote {
                 // The button stays where it was pressed: the history opens under it.
                 QuoteButton(isShown: reader.showsQuote) {
