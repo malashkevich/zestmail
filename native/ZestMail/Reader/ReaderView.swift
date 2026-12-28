@@ -25,6 +25,13 @@ struct ReaderView: View {
         return session.conversation.messages.filter { $0.id != inPanel }
     }
 
+    /// Everyone in the open conversation: HubSpot is not shown for some of them.
+    private var correspondents: [EmailAddress] {
+        guard let header = reader.header else { return [] }
+        let around = session.conversation.openID == header.id ? session.conversation.messages : []
+        return header.row.from + header.row.to + header.cc + around.flatMap { $0.row.from + $0.row.to + $0.cc }
+    }
+
     var body: some View {
         GeometryReader { geometry in
             HStack(spacing: 0) {
@@ -65,6 +72,7 @@ struct ReaderView: View {
             reader.darkMode = scheme == .dark
             session.conversation.darkMode = scheme == .dark
         }
+        .onChange(of: correspondents, initial: true) { _, people in session.hubspot?.conversationChanged(people) }
         .onChange(of: conversationToCheck, initial: true) { _, messages in session.hubspot?.check(messages ?? []) }
     }
 

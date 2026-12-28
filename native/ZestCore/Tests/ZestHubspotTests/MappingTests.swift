@@ -134,4 +134,15 @@ struct MappingTests {
         #expect(own.contains("eu.alder.example") && own.contains("www.Alder.example") && !own.contains("notalder.example") && !own.contains("gmail.com") && !own.contains(nil))
         #expect(own.othersFirst(["a@alder.example", "b@x.com", "c@alder.example", "d@y.com"], domain: OwnDomains.domain) == ["b@x.com", "d@y.com", "a@alder.example", "c@alder.example"])
     }
+
+    @Test func domainsChosenByHand() {
+        for text in ["alder.example", " @Alder.example ", "ann@alder.example", "https://www.alder.example/about?x=1", "alder.example:443"] {
+            #expect(OwnDomains.normalized(text) == "alder.example", "\(text)")
+        }
+        for text in ["", "  ", "alder", "@", "two words.example", ".example", "https://"] { #expect(OwnDomains.normalized(text) == nil, "\(text)") }
+        let chosen = OwnDomains(domains: ["northwind.example", "Alder.example", "gmail.com", "nonsense"])
+        #expect(chosen.names == ["alder.example", "gmail.com", "northwind.example"])
+        #expect(chosen.contains("mail.northwind.example") && chosen.contains("gmail.com") && !chosen.contains("contoso.example"))
+        #expect(!OwnDomains(domains: []).contains("alder.example"))
+    }
 }

@@ -1,8 +1,11 @@
 import Foundation
+import ZestCore
 
 /// Your own side in the HubSpot panel: people and companies on your domains are
 /// colleagues, shown after the people you're actually dealing with. A public mail domain says nothing about who
 /// works where, so it never counts as yours.
+///
+/// The domains HubSpot is not shown for are such a set too, chosen by hand.
 public struct OwnDomains: Hashable, Sendable {
     private static let publicDomains: Set<String> = [
         // International
@@ -19,6 +22,25 @@ public struct OwnDomains: Hashable, Sendable {
     /// The company domains of your own addresses.
     public init(emails: some Sequence<String>) {
         domains = Set(emails.compactMap(Self.domain)).subtracting(Self.publicDomains)
+    }
+
+    /// These very domains, public ones too.
+    public init(domains: some Sequence<String>) {
+        self.domains = Set(domains.compactMap(Self.normalized))
+    }
+
+    /// In alphabetical order.
+    public var names: [String] { domains.sorted() }
+
+    /// The domain in what the user typed: "@Alder.example", "ann@alder.example" and "https://www.alder.example/about" are all
+    /// "alder.example". nil: there is none.
+    public static func normalized(_ text: String) -> String? {
+        var value = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if let scheme = value.range(of: "://") { value.removeSubrange(..<scheme.upperBound) }
+        value = String(value.prefix { !"/?#:".contains($0) })
+        if let at = value.lastIndex(of: "@") { value.removeSubrange(...at) }
+        if value.hasPrefix("www.") { value.removeFirst(4) }
+        return EmailAddress(email: "name@" + value).isValid ? value : nil
     }
 
     public static func domain(of email: String?) -> String? {

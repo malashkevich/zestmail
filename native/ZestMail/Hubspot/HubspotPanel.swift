@@ -94,7 +94,8 @@ struct HubspotPanel: View {
                     if let person = hubspot.selected {
                         PersonView(session: session, hubspot: hubspot, address: person)
                     } else {
-                        PanelNote(message: "Only you are in this message.") {}
+                        PanelNote(message: hubspot.leavesOutPeople ? "HubSpot isn’t shown for the people in this message."
+                                  : "Only you are in this message.") {}
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -1,5 +1,6 @@
 import SwiftUI
 import ZestCore
+import ZestHubspot
 
 /// The mailboxes: adding, signing out, the HubSpot connection of each.
 struct AccountsSettingsView: View {
@@ -65,7 +66,10 @@ private struct AccountSection: View {
                     .settingsButton(tint: Theme.Palette.danger)
             }
             .settingsRow(hasDetail: true)
-            if let hubspot = session.hubspot { HubspotRow(hubspot: hubspot) }
+            if let hubspot = session.hubspot {
+                HubspotRow(hubspot: hubspot)
+                if hubspot.status?.isConnected == true { HiddenDomains(hubspot: hubspot) }
+            }
         }
         .confirmationDialog("Sign out of \(session.name.text)?", isPresented: $isLeaving) {
             // Unsent mail brings up a warning of its own.
@@ -122,5 +126,66 @@ private struct HubspotRow: View {
                 }
             }
         }
+    }
+}
+
+/// The domains HubSpot is not shown for: the user's own company and whatever they add.
+private struct HiddenDomains: View {
+    let hubspot: HubspotModel
+
+    @State private var text = ""
+    @State private var problem: String?
+    @FocusState private var isFocused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            SettingsRowLabel(title: "Don’t show HubSpot for", detail: "Mail with only people on these domains has no HubSpot panel. "
+                             + "In other mail they are left out of it.")
+            HStack(spacing: Theme.Space.s) {
+                TextField("Add a domain", text: $text, prompt: Text(verbatim: "example.com").foregroundStyle(Theme.Palette.textTertiary))
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .font(Theme.Font.body)
+                    .focused($isFocused)
+                    .padding(.horizontal, Theme.Space.s + Theme.Space.xxs)
+                    .frame(height: SettingsLayout.controlHeight)
+                    .settingsField(isFocused: isFocused)
+                    .onSubmit(add)
+                    .onChange(of: text) { problem = nil }
+                    .accessibilityLabel("Domain to hide HubSpot for")
+                Button("Add", action: add)
+                    .settingsButton()
+                    .disabled(text.allSatisfy(\.isWhitespace))
+            }
+            if let problem {
+                Text(problem).font(Theme.Font.small).foregroundStyle(Theme.Palette.danger).transition(.reveal)
+            }
+            VStack(spacing: 0) {
+                ForEach(hubspot.hiddenDomains, id: \.self) { domain in
+                    HStack(spacing: Theme.Space.s) {
+                        Text(domain).font(Theme.Font.body).foregroundStyle(Theme.Palette.textPrimary).lineLimit(1).truncationMode(.middle)
+                        Spacer(minLength: Theme.Space.s)
+                        PlainIconButton(systemImage: "xmark", help: "Show HubSpot for \(domain)", tint: Theme.Palette.textTertiary) {
+                            hubspot.setHiddenDomains(hubspot.hiddenDomains.filter { $0 != domain })
+                        }
+                        .padding(.trailing, -6)
+                    }
+                    .frame(height: 32)
+                }
+            }
+        }
+        // In line with the title of the HubSpot row.
+        .padding(.leading, AccountsSettingsView.iconSize + Theme.Space.m)
+        .motion(Motion.standard, value: problem)
+        .motion(Motion.layout, value: hubspot.hiddenDomains)
+        .settingsRow(hasDetail: true)
+    }
+
+    private func add() {
+        guard !text.allSatisfy(\.isWhitespace) else { return }
+        guard let domain = OwnDomains.normalized(text) else { return problem = "Enter a domain, such as example.com." }
+        guard !hubspot.hiddenDomains.contains(domain) else { return problem = "\(domain) is already in the list." }
+        hubspot.setHiddenDomains((hubspot.hiddenDomains + [domain]).sorted())
+        text = ""
     }
 }

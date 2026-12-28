@@ -77,7 +77,7 @@ struct PanelTabs: View {
     var isCompact = false
 
     var body: some View {
-        let isPerson = session.person.isShown, hasHubspot = session.hubspot?.status?.isConnected == true
+        let isPerson = session.person.isShown, hasHubspot = session.hubspot?.isOffered == true
         HStack(spacing: isCompact ? Theme.Space.xxs : Theme.Space.m) {
             if hasHubspot || !isPerson { tab("HubSpot", isSelected: !isPerson) { session.person.setOpen(false) } icon: { HubspotMark(size: 14) } }
             tab("Person", isSelected: isPerson) { session.person.setOpen(true) } icon: { Image(systemName: "person.crop.circle").font(Theme.Font.icon) }

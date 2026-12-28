@@ -8,6 +8,8 @@ struct MailboxSettings {
         case remoteImageSenders = "reader.remoteImageSenders"
         case collapsedSections = "list.collapsedSections"
         case hubspotPanelOpen = "hubspot.panelOpen"
+        /// Domains HubSpot is not shown for. Absent until the user changes the list.
+        case hubspotHiddenDomains = "hubspot.hiddenDomains"
         case personPanelOpen = "person.panelOpen"
         /// Plain text, of versions that had only one. It moves to the database at the first launch.
         case signature = "compose.signature"
@@ -25,6 +27,7 @@ struct MailboxSettings {
 
     private func name(_ key: Key) -> String { "mailbox/\(mailbox)/\(key.rawValue)" }
 
+    func has(_ key: Key) -> Bool { defaults.object(forKey: name(key)) != nil }
     func strings(_ key: Key) -> [String] { defaults.stringArray(forKey: name(key)) ?? [] }
     func string(_ key: Key) -> String? { defaults.string(forKey: name(key)) }
     func bool(_ key: Key) -> Bool? { defaults.object(forKey: name(key)) as? Bool }

@@ -46,8 +46,11 @@ final class HubspotModel {
     private(set) var isConnecting = false
     private(set) var connectError: String?
 
-    /// Everyone in the open message but the user: the people you're dealing with first, colleagues after.
+    /// Everyone in the open message but the user and those HubSpot is not shown for: the people you're dealing with first,
+    /// colleagues after.
     private(set) var people: [EmailAddress] = []
+    /// Somebody was left out of `people` because of their domain.
+    private(set) var leavesOutPeople = false
     private(set) var selected: EmailAddress?
     private(set) var person: Load<CrmPerson> = .loading
     private(set) var creating: Set<String> = []
@@ -83,6 +86,12 @@ final class HubspotModel {
     private let owner: String
     private let settings: MailboxSettings
     @ObservationIgnored private var shownID: MessageID?
+    /// The addresses in the open message as they came, for when the hidden domains change.
+    @ObservationIgnored private var addresses: [EmailAddress] = []
+    /// The domains of everyone but the user in the open conversation.
+    private var conversationDomains: Set<String> = []
+    /// nil: the user has not touched the list.
+    private var chosenHiddenDomains: [String]?
     @ObservationIgnored private var statusTask: Task<Void, Never>?
     @ObservationIgnored private var connectTask: Task<Void, Never>?
     @ObservationIgnored private var personTask: Task<Void, Never>?
@@ -94,6 +103,7 @@ final class HubspotModel {
         self.owner = owner
         self.settings = settings
         isOpen = settings.bool(.hubspotPanelOpen) ?? true
+        chosenHiddenDomains = settings.has(.hubspotHiddenDomains) ? settings.strings(.hubspotHiddenDomains) : nil
     }
 
     func start() { refreshStatus() }
@@ -104,11 +114,11 @@ final class HubspotModel {
 
     // MARK: - Panel
 
-    private var isWanted: Bool { status?.isConnected == true ? isOpen : showsConnect }
+    private var isWanted: Bool { status?.isConnected == true ? isOpen && !isHiddenHere : showsConnect }
     var isPanelShown: Bool { isWanted && missingWidth == 0 && !isCovered }
 
     /// HubSpot usually belongs to one mailbox, the work one. In the others nothing in the window mentions it.
-    var isOffered: Bool { status?.isConnected == true || isPanelShown }
+    var isOffered: Bool { status?.isConnected == true && !isHiddenHere || isPanelShown }
     /// The account menu offers to connect.
     var canConnect: Bool { status?.isConnected == false && !isConnecting }
 
@@ -148,6 +158,34 @@ final class HubspotModel {
         frame.origin.x = max(screen.minX, min(frame.origin.x, screen.maxX - frame.width))
         window.setFrame(frame, display: true)
         return true
+    }
+
+    // MARK: - Hidden domains
+
+    /// HubSpot is not shown for people on these. Until the user changes the list, it is the company the mailbox belongs to:
+    /// colleagues are not in the CRM.
+    var hiddenDomains: [String] { chosenHiddenDomains ?? ownDomains.names }
+
+    func setHiddenDomains(_ domains: [String]) {
+        chosenHiddenDomains = domains
+        settings.set(domains, for: .hubspotHiddenDomains)
+        setPeople(addresses, keepSelection: true)
+        if isHiddenHere { show(nil, nil) }
+    }
+
+    /// Everybody in the open conversation is on a hidden domain. One with the user alone is not such.
+    var isHiddenHere: Bool {
+        guard !conversationDomains.isEmpty else { return false }
+        let hidden = OwnDomains(domains: hiddenDomains)
+        return conversationDomains.allSatisfy(hidden.contains)
+    }
+
+    /// The reader has opened a conversation between these people. It says so with the panel hidden too: this is what decides
+    /// whether there is a panel.
+    func conversationChanged(_ people: [EmailAddress]) {
+        conversationDomains = Set(people.filter { !isOwn($0) }.compactMap { OwnDomains.domain(of: $0.email) })
+        // The panel may have started asking before it was known.
+        if isHiddenHere { show(nil, nil) }
     }
 
     // MARK: - Connection
@@ -203,7 +241,7 @@ final class HubspotModel {
     /// The panel shows this message. Called again when its body has loaded.
     func show(_ header: ReaderModel.Header?, _ detail: MessageDetail?) {
         guard let header else {
-            shownID = nil; people = []; selected = nil; open = nil
+            shownID = nil; addresses = []; people = []; leavesOutPeople = false; selected = nil; open = nil
             personTask?.cancel(); messageTask?.cancel()
             return
         }
@@ -241,8 +279,12 @@ final class HubspotModel {
     var ownDomains: OwnDomains { OwnDomains(emails: aliases().union([owner])) }
 
     private func setPeople(_ addresses: [EmailAddress], keepSelection: Bool) {
+        self.addresses = addresses
         var seen: Set<String> = []
-        let others = addresses.filter { !$0.email.isEmpty && !isOwn($0) && seen.insert(Self.key($0)).inserted }
+        let everyone = addresses.filter { !$0.email.isEmpty && !isOwn($0) && seen.insert(Self.key($0)).inserted }
+        let hidden = OwnDomains(domains: hiddenDomains)
+        let others = everyone.filter { !hidden.contains(OwnDomains.domain(of: $0.email)) }
+        leavesOutPeople = others.count < everyone.count
         people = Array(ownDomains.othersFirst(others) { OwnDomains.domain(of: $0.email) }.prefix(8))
         if keepSelection, let selected, people.contains(where: { Self.key($0) == Self.key(selected) }) { return }
         select(people.first)
