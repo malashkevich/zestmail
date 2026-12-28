@@ -3,7 +3,7 @@ import ZestCore
 import ZestMime
 import ZestStore
 
-// Message bodies: loading on demand and in advance.
+// Message bodies: loading on demand. Loading in advance is in SyncEngine+Prefetch.
 extension SyncEngine {
     /// One load and everyone waiting for it.
     struct BodyLoad {
@@ -20,14 +20,19 @@ extension SyncEngine {
     /// and the request itself only if nobody else is waiting for it. Does not queue behind background loading.
     public func loadBody(_ message: MessageID) async throws {
         userLoads += 1
-        defer { userLoads -= 1 }
+        defer {
+            userLoads -= 1
+            continuePrefetch()
+        }
         try await awaitBody(message)
+        if prefetchInterrupted, status.connection == .online { schedulePrefetch() }
     }
 
     // MARK: - Shared loading
 
     private func awaitBody(_ id: MessageID) async throws {
         if try await store.bodyTarget(id, account: account).state == .loaded { return }
+        if let body = unsavedBodies[id] { return try await saveNow(body) }
         let waiter = UUID()
         try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
@@ -44,9 +49,12 @@ extension SyncEngine {
 
     private func startBodyLoad(_ id: MessageID) -> BodyLoad {
         let token = UUID()
+        let deadline = prefetching[id].map { $0.started + configuration.prefetchGrace }
         let task = Task {
             let result: Result<Void, any Error>
             do {
+                // It is on its way already. If it comes in time, `finishWaiting` answers.
+                if let deadline { try await Task.sleep(until: deadline, clock: .continuous) }
                 try await fetchBody(id)
                 result = .success(())
             } catch {
@@ -57,6 +65,14 @@ extension SyncEngine {
             for waiter in load.waiters.values { waiter.resume(with: result) }
         }
         return BodyLoad(token: token, task: task)
+    }
+
+    /// The body has come another way. The request, if there is one, is left to end by itself: cancelling it could cost the
+    /// backend its connection.
+    func finishWaiting(for id: MessageID, with result: Result<Void, any Error>) {
+        guard let waiters = bodyLoads[id]?.waiters else { return }
+        bodyLoads[id]?.waiters = [:]
+        for waiter in waiters.values { waiter.resume(with: result) }
     }
 
     private func cancelWaiter(_ waiter: UUID, of id: MessageID) {
@@ -87,6 +103,8 @@ extension SyncEngine {
         }
         let content = await Self.parse(raw)
         try Task.checkCancellation()
+        // Loading in advance may have been faster. Saving it again would draw the open message anew.
+        if try await store.bodyTarget(id, account: account).state == .loaded { return }
         try await store.saveBody(raw: raw, content: content, message: id, account: account)
         if content == nil { throw EngineError.unreadableMessage }
     }
@@ -94,7 +112,7 @@ extension SyncEngine {
     /// Parsing is off the actor: a large message must not delay synchronization. nil means the message could
     /// not be parsed.
     @concurrent
-    private static func parse(_ raw: Data) async -> BodyContent? {
+    static func parse(_ raw: Data) async -> BodyContent? {
         guard let parsed = try? MimeParser.parse(raw) else { return nil }
         let text = parsed.text.flatMap { $0.allSatisfy(\.isWhitespace) ? nil : $0 }
         return BodyContent(
@@ -106,79 +124,6 @@ extension SyncEngine {
                       isInline: $0.isInline, data: $0.data)
             }, calendar: parsed.calendar, unsubscribe: parsed.unsubscribe.map(UnsubscribeOffer.init),
             list: ListHeaders(MessageHeaders(raw: raw)))
-    }
-
-    /// Bodies loaded by a version that did not look for invitations are looked through once, newest first.
-    private func examineOldBodies() async {
-        while !Task.isCancelled, let batch = try? await store.unexaminedBodies(account: account, limit: 50), !batch.isEmpty {
-            for (message, file) in batch {
-                guard !Task.isCancelled else { return }
-                let calendar = await Self.calendarPart(of: file)
-                do { try await store.saveInvitation(calendar, message: message, account: account) } catch { return }
-            }
-        }
-    }
-
-    @concurrent
-    private static func calendarPart(of file: URL) async -> String? {
-        guard let raw = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
-        // Parsing takes much longer than this search, and few messages pass it.
-        let marks = ["text/calendar", "TEXT/CALENDAR", "Text/Calendar", "application/ics", ".ics", ".ICS"]
-        guard marks.contains(where: { raw.range(of: Data($0.utf8)) != nil }) else { return nil }
-        return (try? MimeParser.parse(raw))?.calendar
-    }
-
-    // MARK: - Loading in advance
-
-    /// Load the bodies of the newest Inbox messages. Yields to loads the user is waiting for.
-    func schedulePrefetch() {
-        scheduleListCheck()
-        guard isRunning, configuration.prefetchCount > 0 else { return }
-        guard prefetchTask == nil else {
-            prefetchAgain = true
-            return
-        }
-        prefetchAgain = false
-        prefetchTask = Task(priority: .utility) {
-            await prefetch()
-            await examineOldBodies()
-            await examineOldHeaders()
-            prefetchTask = nil
-            if prefetchAgain { schedulePrefetch() }
-        }
-    }
-
-    private func prefetch() async {
-        guard let inbox = try? await store.mailbox(of: account, role: .inbox).fetch(),
-              let ids = try? await store.messagesWithoutBody(newest: configuration.prefetchCount, in: inbox.id) else { return }
-        prefetchQueue = ids.filter { !prefetchSkip.contains($0) }
-        await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<max(configuration.prefetchConcurrency, 1) {
-                group.addTask(priority: .utility) { await self.prefetchWorker() }
-            }
-        }
-    }
-
-    private func prefetchWorker() async {
-        while !Task.isCancelled, !prefetchQueue.isEmpty {
-            if userLoads > 0 {
-                try? await Task.sleep(for: .milliseconds(50))
-                continue
-            }
-            let id = prefetchQueue.removeFirst()
-            do {
-                try await awaitBody(id)
-            } catch {
-                switch Failure(error) {
-                case .offline, .rateLimited, .authentication, .cancelled:
-                    // We will continue after the next successful synchronization.
-                    prefetchQueue = []
-                case .transient, .permanent:
-                    // Don't try this message in advance any more; there will be an attempt when it is opened.
-                    prefetchSkip.insert(id)
-                }
-            }
-        }
     }
 }
 

@@ -10,7 +10,7 @@ import ZestStore
 /// result arrives through observation. The only thing the engine reports itself is `status`.
 ///
 /// Files: SyncEngine+Sync (synchronization), +Search (server search), +Actions (action queue), +Bodies (message
-/// bodies), +Drafts (drafts and sending).
+/// bodies), +Prefetch (bodies in advance), +Drafts (drafts and sending).
 public actor SyncEngine {
     public nonisolated let store: Store
     public nonisolated let account: AccountID
@@ -85,11 +85,34 @@ public actor SyncEngine {
 
     // Bodies, see SyncEngine+Bodies.
     var bodyLoads: [MessageID: BodyLoad] = [:]
+    /// How many bodies the user is waiting for.
     var userLoads = 0
-    var prefetchTask: Task<Void, Never>?
-    var prefetchAgain = false
+
+    // Bodies in advance, see SyncEngine+Prefetch.
+    /// The mailbox the user is looking at.
+    var viewedMailbox: MailboxID?
+    var prefetchPlan: Task<Void, Never>?
+    var plansAgain = false
     var prefetchQueue: [MessageID] = []
-    var prefetchSkip: Set<MessageID> = []
+    /// Next to the open message, the nearest first. They go before `prefetchQueue`.
+    var nearbyQueue: [MessageID] = []
+    var prefetching: [MessageID: Prefetch] = [:]
+    /// How many times loading in advance has failed.
+    var prefetchFailures: [MessageID: Int] = [:]
+    /// Server failures in a row, whatever the message.
+    var prefetchTroubles = 0
+    /// Loading in advance has stopped because of the connection; a success of anything else starts it again.
+    var prefetchInterrupted = false
+    /// Loaded in advance and not in the database yet.
+    var unsavedBodies: [MessageID: DownloadedBody] = [:]
+    /// When the first of those that are not being saved yet has come.
+    var unsavedSince: ContinuousClock.Instant?
+    var beingSaved: Set<MessageID> = []
+    var saveTask: Task<Void, Never>?
+    /// Another portion has become due while one was being saved.
+    var savesAgain = false
+    var examineTask: Task<Void, Never>?
+    var wantsExamination = false
 
     // Mailing lists, see SyncEngine+Lists.
     var listsTask: Task<Void, Never>?
@@ -139,7 +162,10 @@ public actor SyncEngine {
         countsTask?.cancel(); countsTask = nil
         draftsTimer?.cancel(); draftsTimer = nil
         scheduleTimer?.cancel(); scheduleTimer = nil
-        prefetchTask?.cancel(); prefetchQueue = []
+        prefetchPlan?.cancel(); examineTask?.cancel()
+        prefetchQueue = []; nearbyQueue = []
+        let ahead = prefetching.values.map(\.task)
+        for task in ahead { task.cancel() }
         listsTask?.cancel()
         let loads = bodyLoads.values.map(\.task)
         for task in loads { task.cancel() }
@@ -150,8 +176,12 @@ public actor SyncEngine {
             for task in tasks { _ = await task.result }
         }
         for task in loads { await task.value }
-        await prefetchTask?.value
+        for task in ahead { await task.value }
+        await prefetchPlan?.value
+        await examineTask?.value
         await listsTask?.value
+        await saveTask?.value
+        await saveUnsavedBodies()
         broadcaster.update { $0.isSyncing = false }
     }
 

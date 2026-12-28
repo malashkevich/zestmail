@@ -27,6 +27,12 @@ public protocol MailBackend: Sendable {
     /// The raw RFC 822 message.
     func fetchRaw(_ id: RemoteMessageID) async throws -> Data
 
+    /// The same for a message nobody is waiting for yet. The engine asks for at most `capabilities.prefetchConcurrency`
+    /// messages of each urgency at a time. The backend keeps such requests out of the way of `fetchRaw(_:)`: they must
+    /// not use up the connection or the quota that an opened message needs. One where nothing is shared needs no
+    /// implementation.
+    func fetchRaw(_ id: RemoteMessageID, urgency: FetchUrgency) async throws -> Data
+
     /// A user action. Idempotent: a repeat after a dropped connection does not break the state. Messages no
     /// longer on the server are silently skipped. `archive`: labels remove Inbox; folders move to the folder
     /// with the archive role. `trash`: move to Trash (labels: only Trash remains). `move`: folders relocate;
@@ -110,6 +116,8 @@ extension MailBackend {
 
     public func saveSentCopy(_ rfc822: Data) async throws {}
 
+    public func fetchRaw(_ id: RemoteMessageID, urgency: FetchUrgency) async throws -> Data { try await fetchRaw(id) }
+
     public func messages(inThread thread: RemoteThreadID) async throws -> [RemoteMessageID] { [] }
     public func createMailbox(named name: String, in parent: RemoteMailboxID?) async throws -> RemoteMailboxID {
         throw BackendError.notImplemented("createMailbox")
@@ -125,6 +133,14 @@ extension MailBackend {
         let headers = try await fetchHeaders(ids)
         return Dictionary(headers.compactMap { header in header.list.map { (header.id, $0) } }, uniquingKeysWith: { first, _ in first })
     }
+}
+
+/// Why a message is downloaded before the user has opened it.
+public enum FetchUrgency: Sendable {
+    /// It is next to the open one in the list: likely to be opened in a moment.
+    case nearby
+    /// It may be opened some day.
+    case ahead
 }
 
 /// Service headers of outgoing messages.
@@ -157,6 +173,8 @@ public struct BackendCapabilities: Sendable, Equatable {
     /// How many messages `fetchListHeaders` may be asked about in one background portion. 0: the backend does not tell mailing
     /// lists apart, and only the messages whose bodies are on this Mac are known to come from one.
     public var listHeaderBatch: Int
+    /// How many messages to download at a time before the user opens them.
+    public var prefetchConcurrency: Int
 
     /// - Parameters:
     ///   - confirmsUnsent: nil means the same as `keepsSentCopy`.
@@ -165,7 +183,7 @@ public struct BackendCapabilities: Sendable, Equatable {
                 keepsSentCopy: Bool, customLabels: Bool, confirmsUnsent: Bool? = nil,
                 deletesPermanently: Bool = false, searchesFilenames: Bool = false,
                 managesMailboxes: Bool = false, keepsMailOfDeletedMailbox: Bool? = nil,
-                listHeaderBatch: Int = 0) {
+                listHeaderBatch: Int = 0, prefetchConcurrency: Int = 1) {
         self.containerKind = containerKind; self.serverThreads = serverThreads
         self.syncScope = syncScope; self.keepsSentCopy = keepsSentCopy; self.customLabels = customLabels
         self.confirmsUnsent = confirmsUnsent ?? keepsSentCopy
@@ -173,6 +191,7 @@ public struct BackendCapabilities: Sendable, Equatable {
         self.managesMailboxes = managesMailboxes
         self.keepsMailOfDeletedMailbox = keepsMailOfDeletedMailbox ?? (containerKind == .labels)
         self.listHeaderBatch = listHeaderBatch
+        self.prefetchConcurrency = prefetchConcurrency
     }
 }
 

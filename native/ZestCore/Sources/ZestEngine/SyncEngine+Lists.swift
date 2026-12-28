@@ -38,10 +38,12 @@ extension SyncEngine {
     private func examineListsOnServer() async {
         let limit = capabilities.listHeaderBatch
         guard limit > 0 else { return }
-        while !Task.isCancelled,
-              let batch = try? await store.messagesWithoutListCheck(account: account, downloaded: false, except: listsSkip, limit: limit), !batch.isEmpty {
-            // What the user is waiting for goes first.
-            while userLoads > 0, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+        while !Task.isCancelled {
+            // What the user is waiting for goes first, then bodies in advance: they share the server's quota, and a body
+            // tells about the list too.
+            while userLoads > 0 || isPrefetching, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(100)) }
+            guard let batch = try? await store.messagesWithoutListCheck(account: account, downloaded: false, except: listsSkip, limit: limit),
+                  !batch.isEmpty else { return }
             let ids = batch.compactMap(\.remoteID)
             do {
                 let lists = try await call { [backend] in try await backend.fetchListHeaders(ids) }

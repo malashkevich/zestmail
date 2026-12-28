@@ -24,7 +24,9 @@ public final class ImapBackend: MailBackend {
                                            // Even Gmail can hide its Sent folder from IMAP
                                            confirmsUnsent: false, deletesPermanently: true, managesMailboxes: true,
                                            // There folders are labels: without one the message is still in "All Mail"
-                                           keepsMailOfDeletedMailbox: credentials.settings.isGmail, listHeaderBatch: 200)
+                                           keepsMailOfDeletedMailbox: credentials.settings.isGmail, listHeaderBatch: 200,
+                                           // A connection does one thing at a time, and there is one for all background work
+                                           prefetchConcurrency: 1)
     }
 
     // MARK: - Folders
@@ -175,10 +177,15 @@ public final class ImapBackend: MailBackend {
         return headers
     }
 
-    public func fetchRaw(_ id: RemoteMessageID) async throws -> Data {
+    public func fetchRaw(_ id: RemoteMessageID) async throws -> Data { try await raw(id, connections.foreground) }
+
+    /// On the connection of the synchronization, so that an opened message does not wait for the ones downloaded in advance.
+    public func fetchRaw(_ id: RemoteMessageID, urgency: FetchUrgency) async throws -> Data { try await raw(id, connections.background) }
+
+    private func raw(_ id: RemoteMessageID, _ lane: ImapLane) async throws -> Data {
         guard let key = ImapMessageKey(id) else { throw BackendError.notFound }
         return try await reportingErrors {
-            try await self.connections.foreground.run { work in
+            try await lane.run { work in
                 guard try await self.open(key, work) else { throw BackendError.notFound }
                 guard let size = try await work.session.size(of: key.uid) else { throw BackendError.notFound }
                 guard size <= Self.maxMessageBytes else {

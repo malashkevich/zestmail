@@ -474,3 +474,69 @@ import ZestCore
         #expect(action < .milliseconds(100))
     }
 }
+
+@Suite struct BodyBatches {
+    private func body(_ message: MessageID, _ text: String = "text") -> DownloadedBody {
+        DownloadedBody(message: message, raw: Data(text.utf8), content: BodiesAndSearch.content(text))
+    }
+
+    @Test func missingAndLoadedMessagesDoNotSpoilABatch() async throws {
+        let box = try await makeBox()
+        try await box.page([header("a", date: 3), header("b", date: 2), header("c", date: 1)])
+        let ids = try await box.list().map(\.id), missing = MessageID(rawValue: 999)
+        try await box.store.saveBody(raw: Data("first".utf8), content: BodiesAndSearch.content("first"), message: ids[0], account: box.account)
+        let unreadable = DownloadedBody(message: ids[2], raw: Data("?".utf8), content: nil)
+        let gone = try await box.store.saveBodies([body(ids[0]), body(missing), body(ids[1]), unreadable], account: box.account)
+        #expect(gone == [missing])
+        #expect(try await box.store.message(ids[0]).fetch()?.body?.text == "first")
+        #expect(try await box.store.message(ids[1]).fetch()?.body?.text == "text")
+        #expect(try await box.store.message(ids[2]).fetch()?.bodyState == .failed)
+        // The files of the two that were not needed are gone.
+        let account = box.store.filesDirectory.appending(path: "\(box.account.rawValue)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: account.path()).count == 3)
+    }
+
+    /// The list reads its rows again once for a batch, and shows a change only if a row differs.
+    @Test func batchIsOneChangeOfTheList() async throws {
+        let box = try await makeBox()
+        try await box.page((1...40).map { header("m\($0)", date: Double($0)) })
+        let ids = try await box.list().map(\.id)
+        let reads = Mutex(0), values = Mutex(0), list = box.store.messages(in: box["inbox"], limit: 1000)
+        let counted = StoreQuery(reader: list.reader, regions: list.regions) { db in
+            reads.withLock { $0 += 1 }
+            return try list.perform(db)
+        }
+        let watching = Task { for try await _ in counted.values { values.withLock { $0 += 1 } } }
+        defer { watching.cancel() }
+        while values.withLock({ $0 }) == 0 { try await Task.sleep(for: .milliseconds(2)) }
+        try await Task.sleep(for: .milliseconds(50))
+
+        // Nothing in the rows differs.
+        var before = reads.withLock { $0 }
+        try await box.store.saveBodies(ids.prefix(20).map { body($0) }, account: box.account)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(reads.withLock { $0 } - before <= 1)
+        #expect(values.withLock { $0 } == 1)
+
+        // Every row gets an attachment.
+        before = reads.withLock { $0 }
+        let part = BodyContent.Part(id: "2", filename: "a.pdf", mimeType: "application/pdf", contentID: nil, isInline: false, data: Data("pdf".utf8))
+        try await box.store.saveBodies(ids.suffix(20).map {
+            DownloadedBody(message: $0, raw: Data(), content: BodiesAndSearch.content("x", parts: [part]))
+        }, account: box.account)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(reads.withLock { $0 } - before == 1)
+        #expect(values.withLock { $0 } == 2)
+        #expect(try await box.list().count(where: \.hasAttachments) == 20)
+    }
+
+    @Test func newestWithoutBodyUnreadFirst() async throws {
+        let box = try await makeBox()
+        try await box.page([header("a", date: 5), header("b", date: 4, read: false), header("c", date: 3), header("d", date: 2, read: false),
+                            header("e", date: 1, read: false)])
+        let ids = try await box.list().map(\.id)
+        #expect(try await box.store.messagesWithoutBody(newest: 4, in: box["inbox"]) == [ids[1], ids[3], ids[0], ids[2]])
+        try await box.store.saveBodies([body(ids[1])], account: box.account)
+        #expect(try await box.store.messagesWithoutBody(newest: 4, in: box["inbox"]) == [ids[3], ids[0], ids[2]])
+    }
+}

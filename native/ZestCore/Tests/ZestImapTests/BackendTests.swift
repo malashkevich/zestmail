@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import ZestCore
 import ZestMime
@@ -91,6 +92,25 @@ private func isServerError(_ status: Int) -> (any Error) -> Bool {
         for id in [mailbox.id(99), RemoteMessageID("junk"), RemoteMessageID("INBOX:1:1"), RemoteMessageID("Nowhere:1:1")] {
             await #expect(throws: BackendError.notFound) { _ = try await mailbox.backend.fetchRaw(id) }
         }
+    }
+
+    /// On different connections, so that one does not wait for the other.
+    @Test func messagesInAdvanceDoNotHoldTheOpenedOne() async throws {
+        let mailbox = try await Mailbox()
+        let backend = mailbox.backend, first = mailbox.id(1)
+        let entered = Mutex(false), leave = Mutex(false)
+        let busy = Task {
+            try await backend.connections.background.run { _ in
+                entered.withLock { $0 = true }
+                while !leave.withLock({ $0 }) { try await Task.sleep(for: .milliseconds(2)) }
+            }
+        }
+        try await eventually { entered.withLock { $0 } }
+        let ahead = Task { try await backend.fetchRaw(first, urgency: .ahead) }
+        #expect(try await backend.fetchRaw(mailbox.id(2)) == mailbox.imap.messages(in: "INBOX")[1].raw)
+        leave.withLock { $0 = true }
+        try await busy.value
+        #expect(try await ahead.value == mailbox.imap.messages(in: "INBOX")[0].raw)
     }
 
     @Test func largeMessageArrivesWhole() async throws {

@@ -48,7 +48,10 @@ public final class GmailBackend: MailBackend {
                             keepsSentCopy: true, customLabels: true, searchesFilenames: true,
                             managesMailboxes: true,
                             // A header costs 20 units of the 6000 a minute
-                            listHeaderBatch: 25)
+                            listHeaderBatch: 25,
+                            // Together with a page of headers it stays near what Gmail takes at once; more would only wait
+                            // for the quota, see `QuotaLimiter.aheadLimit`
+                            prefetchConcurrency: 3)
     }
 
     // MARK: - Containers
@@ -125,10 +128,16 @@ public final class GmailBackend: MailBackend {
 
     // MARK: - Raw message
 
-    public func fetchRaw(_ id: RemoteMessageID) async throws -> Data {
+    public func fetchRaw(_ id: RemoteMessageID) async throws -> Data { try await raw(id, interactive: true) }
+
+    public func fetchRaw(_ id: RemoteMessageID, urgency: FetchUrgency) async throws -> Data {
+        try await raw(id, isAhead: urgency == .ahead)
+    }
+
+    private func raw(_ id: RemoteMessageID, interactive: Bool = false, isAhead: Bool = false) async throws -> Data {
         let message: GmailMessage = try await get("messages/\(URLEncoding.escape(id.rawValue))",
                                                   query: [("format", "raw")],
-                                                  cost: GmailCost.messageRaw, interactive: true)
+                                                  cost: GmailCost.messageRaw, interactive: interactive, isAhead: isAhead)
         guard let raw = message.raw, let data = Base64URL.decode(raw) else {
             throw BackendError.server(status: 200, message: "Gmail returned a message without raw content")
         }
@@ -138,9 +147,9 @@ public final class GmailBackend: MailBackend {
     // MARK: - HTTP
 
     func get<T: Decodable>(_ path: String, query: [(String, String)] = [], cost: Int, interactive: Bool = false,
-                           maxRetries: Int = GmailBackend.maxRetries) async throws -> T {
+                           isAhead: Bool = false, maxRetries: Int = GmailBackend.maxRetries) async throws -> T {
         try Self.decode(try await send(GmailRequest(path: path, query: query, cost: cost, interactive: interactive,
-                                                    maxRetries: maxRetries)))
+                                                    isAhead: isAhead, maxRetries: maxRetries)))
     }
 
     static func decode<T: Decodable>(_ data: Data) throws -> T {
@@ -173,9 +182,10 @@ public final class GmailBackend: MailBackend {
         while true {
             try Task.checkCancellation()
             // Failed requests spend quota too, so every attempt takes a slot
-            let wait = quota.reserve(cost: gmail.cost, interactive: gmail.interactive)
+            let wait = quota.reserve(cost: gmail.cost, interactive: gmail.interactive, isAhead: gmail.isAhead)
             if wait > 0 {
-                if wait > 1 { GmailLog.event("quota: \(gmail.method) \(gmail.path) waits \(Int(wait.rounded(.up))) s") }
+                // What is downloaded in advance waits as a matter of course
+                if wait > 1, !gmail.isAhead { GmailLog.event("quota: \(gmail.method) \(gmail.path) waits \(Int(wait.rounded(.up))) s") }
                 try await sleep(wait)
             }
 
@@ -277,6 +287,8 @@ struct GmailRequest: Sendable {
     var cost: Int
     /// An action the user is waiting for: may use the reserved quota.
     var interactive = false
+    /// Nobody is waiting for it and nothing depends on it: takes only the quota that synchronization leaves.
+    var isAhead = false
     var maxRetries = GmailBackend.maxRetries
     /// The user can sign in without the permission this request needs: a refusal is `FilterError.accessNotGranted`.
     var needsOwnScope = false
