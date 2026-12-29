@@ -322,11 +322,20 @@ extension SyncEngine {
         return try await learnedName(owner)
     }
 
+    /// The name the address had most often in the latest sent messages; of equally frequent ones, the latest. One message
+    /// must not decide: another mail app may have sent a few under a name of its own. Its test messages, which go from the
+    /// address to itself, do not count at all.
     private func learnedName(_ email: String) async throws -> String? {
         guard let sent = try await store.mailbox(of: account, role: .sent).fetch() else { return nil }
-        return try await store.messages(in: sent.id, limit: 50).fetch().lazy.flatMap(\.from).first {
-            $0.email.caseInsensitiveCompare(email) == .orderedSame && $0.name?.isEmpty == false && $0.name?.contains("@") == false
-        }?.name
+        func isSame(_ address: EmailAddress) -> Bool { address.email.caseInsensitiveCompare(email) == .orderedSame }
+        var counts: [String: Int] = [:], names: [String] = []
+        for row in try await store.messages(in: sent.id, limit: 50).fetch() where row.to.isEmpty || !row.to.allSatisfy(isSame) {
+            guard let name = row.from.first(where: isSame)?.name, !name.isEmpty, !name.contains("@") else { continue }
+            if counts[name] == nil { names.append(name) }
+            counts[name, default: 0] += 1
+        }
+        // `names` is newest first, and `max` keeps the first of equal ones.
+        return names.max { counts[$0, default: 0] < counts[$1, default: 0] }
     }
 
     @concurrent

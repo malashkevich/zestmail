@@ -51,6 +51,29 @@ private extension Harness {
         #expect(content.to == [bob] && content.cc == [ann])
     }
 
+    /// Without a name set for the address, From carries the name most of the sent mail has. Messages another app sent
+    /// under its own name, the latest ones too, do not replace it.
+    @Test(arguments: modes) func nameInFromIsTheUsualOne(_ mode: ContainerKind) async throws {
+        let date = Date(timeIntervalSince1970: 1_700_100_000)
+        func sent(_ key: Int, _ name: String, to: [EmailAddress], after seconds: TimeInterval) -> FakeMessage {
+            FakeMessage(key: key, from: EmailAddress(name: name, email: owner.email), to: to, subject: "Sent \(key)", text: "Hi",
+                        date: date + seconds, location: .role(.sent))
+        }
+        let own = EmailAddress(email: owner.email)
+        let h = try await harness(mode, extra: [
+            sent(811, "Real Name", to: [bob], after: 0), sent(812, "Real Name", to: [ann], after: 1), sent(813, "Real Name", to: [bob], after: 2),
+            sent(814, "Other App Team", to: [own], after: 3), sent(815, "Other App Team", to: [own], after: 4),
+            sent(816, "Other App Team", to: [own], after: 5), sent(817, "Other App Team", to: [own], after: 6),
+            sent(818, "Other App Team", to: [bob], after: 7),
+        ])
+        try await h.engine.open(h.mailbox(.sent).id)
+        try await h.engine.send(try await h.newDraft("Whose name"))
+        try await eventually { try await h.onServer(.sent, "Whose name").count == 1 }
+        let parsed = try await h.parsed(try #require(try await h.onServer(.sent, "Whose name").first))
+        #expect(parsed.from.first?.name == "Real Name")
+        await h.engine.stop()
+    }
+
     @Test(arguments: modes) func replyLandsInThread(_ mode: ContainerKind) async throws {
         let h = try await harness(mode)
         let source = try await h.row("Message 3")
