@@ -1,7 +1,8 @@
 import Foundation
 
-// What an account can tell about its owner and the people they know. Both parts are capabilities of a connected account
-// (`ConnectedAccount.identities`, `.contacts`): an account without them keeps working, the user fills them in by hand.
+// What an account can tell about its owner and the people they know. All parts are capabilities of a connected account
+// (`ConnectedAccount.identities`, `.profile`, `.contacts`): an account without them keeps working, the user fills them in by
+// hand.
 
 /// An address the owner may write from, as the server knows it.
 public struct RemoteIdentity: Hashable, Sendable {
@@ -28,6 +29,21 @@ public struct RemoteIdentity: Hashable, Sendable {
 public protocol IdentityBackend: Sendable {
     /// Only those the server accepts in From.
     func listIdentities() async throws -> [RemoteIdentity]
+}
+
+/// The owner of an account, as the provider shows them.
+public struct RemoteProfile: Hashable, Sendable {
+    /// nil: the server did not say, which does not mean there is none.
+    public var name: String?
+    /// nil: the owner has not chosen a photo.
+    public var photoURL: URL?
+    public init(name: String? = nil, photoURL: URL? = nil) { self.name = name; self.photoURL = photoURL }
+}
+
+/// The owner's name and photo. Read-only.
+public protocol ProfileBackend: Sendable {
+    /// nil: the server does not tell, for example because the access was not granted. That is not an error.
+    func profile() async throws -> RemoteProfile?
 }
 
 public struct RemoteContactID: Hashable, Sendable, Codable, RawRepresentable {

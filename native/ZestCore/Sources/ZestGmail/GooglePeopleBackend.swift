@@ -59,8 +59,7 @@ public final class GooglePeopleBackend: ContactsBackend {
         if person.metadata?.deleted == true || emails.isEmpty {
             changes.removals.append(id)
         } else {
-            let names = GooglePerson.primaryFirst(person.names).compactMap { $0.displayName ?? $0.unstructuredName }
-            changes.upserts.append(RemoteContact(id: id, name: names.first { !$0.isEmpty }, emails: emails))
+            changes.upserts.append(RemoteContact(id: id, name: person.name, emails: emails))
         }
     }
 
@@ -124,6 +123,25 @@ public final class GooglePeopleBackend: ContactsBackend {
     }
 }
 
+/// The account's own card, `people.get` of `people/me`: https://developers.google.com/people/api/rest/v1/people/get
+extension GooglePeopleBackend: ProfileBackend {
+    /// Sessions from before the app asked for the `profile` scope may be refused, or get an answer without the fields: both
+    /// are nil. A session that has really ended is reported by the parts that cannot do without it.
+    public func profile() async throws -> RemoteProfile? {
+        let person: GooglePerson
+        do {
+            person = try await get("people/me", query: [("personFields", "names,photos")])
+        } catch PeopleError.accessNotGranted, PeopleError.serviceUnavailable, BackendError.authenticationRequired,
+                BackendError.server(status: 403, message: _) {
+            return nil
+        }
+        // Every account has a name and at least a generated picture, so without both the answer says nothing.
+        guard person.names?.isEmpty == false || person.photos?.isEmpty == false else { return nil }
+        let photo = GooglePerson.primaryFirst(person.photos).first { $0.default != true && $0.url?.hasPrefix("https://") == true }
+        return RemoteProfile(name: person.name, photoURL: photo?.url.flatMap(URL.init(string:)))
+    }
+}
+
 // MARK: - Wire format
 
 struct GooglePeopleList: Decodable, Sendable {
@@ -138,11 +156,16 @@ struct GooglePerson: Decodable, Sendable {
     struct FieldMetadata: Decodable, Sendable { var primary: Bool? }
     struct Name: Decodable, Sendable, GooglePersonField { var displayName: String?; var unstructuredName: String?; var metadata: FieldMetadata? }
     struct Email: Decodable, Sendable, GooglePersonField { var value: String?; var metadata: FieldMetadata? }
+    /// `default`: a picture Google has generated, not one the person has chosen.
+    struct Photo: Decodable, Sendable, GooglePersonField { var url: String?; var `default`: Bool?; var metadata: FieldMetadata? }
     struct Metadata: Decodable, Sendable { var deleted: Bool?; var previousResourceNames: [String]? }
     var resourceName: String?
     var metadata: Metadata?
     var names: [Name]?
     var emailAddresses: [Email]?
+    var photos: [Photo]?
+
+    var name: String? { Self.primaryFirst(names).compactMap { $0.displayName ?? $0.unstructuredName }.first { !$0.isEmpty } }
 
     static func primaryFirst<Field: GooglePersonField>(_ fields: [Field]?) -> [Field] {
         let fields = fields ?? []

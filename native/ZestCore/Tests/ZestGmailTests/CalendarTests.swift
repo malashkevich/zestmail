@@ -175,7 +175,7 @@ struct CalendarTests {
         let url = OAuthClient(config: testConfig, transport: StubTransport { _ in .json("{}") })
             .authorizeURL(redirectURI: "http://127.0.0.1:1/", state: "s", challenge: "c")
         let scopes = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "scope" }?.value?.split(separator: " ").map(String.init)
-        #expect(scopes == ["openid", "email", "https://www.googleapis.com/auth/gmail.modify",
+        #expect(scopes == ["openid", "email", "profile", "https://www.googleapis.com/auth/gmail.modify",
                            "https://www.googleapis.com/auth/calendar.events",
                            "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
                            "https://www.googleapis.com/auth/calendar.freebusy",

@@ -5,7 +5,6 @@ import ZestHubspot
 import ZestMime
 import ZestStore
 import Foundation
-import ImageIO
 import Observation
 
 /// Which messages are in HubSpot, kept in the app's database.
@@ -365,17 +364,8 @@ final class HubspotModel {
 
     func loadLogo(_ company: CrmCompany) async {
         guard let url = company.logoURL, logos[url] == nil, let data = await service.logo(company),
-              let image = await Self.thumbnail(data) else { return }
+              let image = await Pictures.thumbnail(data) else { return }
         logos[url] = NSImage(cgImage: image, size: .zero)
-    }
-
-    /// Logos come in any size; the panel shows them small.
-    @concurrent private nonisolated static func thumbnail(_ data: Data) async -> CGImage? {
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, [
-            kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceThumbnailMaxPixelSize: 128,
-        ] as CFDictionary)
     }
 
     func retryPerson() { loadPerson(fresh: true) }

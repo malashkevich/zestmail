@@ -2,7 +2,7 @@ import SwiftUI
 import ZestCore
 import ZestHubspot
 
-/// The mailboxes: adding, signing out, the HubSpot connection of each.
+/// The mailboxes: adding, signing out, the owner's name, the HubSpot connection of each.
 struct AccountsSettingsView: View {
     let model: AppModel
 
@@ -37,11 +37,12 @@ private struct AccountSection: View {
     let session: MailSession
 
     @State private var isLeaving = false
+    @State private var isRenaming = false
 
     var body: some View {
         SettingsSection {
             HStack(spacing: Theme.Space.m) {
-                SenderAvatar(address: EmailAddress(email: session.email), size: AccountsSettingsView.iconSize)
+                AccountAvatar(session: session, size: AccountsSettingsView.iconSize)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(session.email)
                         .font(Theme.Font.settingsHeading)
@@ -66,6 +67,20 @@ private struct AccountSection: View {
                     .settingsButton(tint: Theme.Palette.danger)
             }
             .settingsRow(hasDetail: true)
+            Group {
+                if isRenaming {
+                    AccountNameEditor(senders: session.senders) { rename(false) }
+                } else {
+                    let name = session.senders.settings.accountName
+                    SettingsRow(title: "Name", detail: name ?? "Not set. Mail goes out with the address only.") {
+                        Button(name == nil ? "Set Name…" : "Change…") { rename(true) }
+                            .settingsButton()
+                            .accessibilityLabel("Change the name of \(session.email)")
+                    }
+                }
+            }
+            // In line with the address, and with the title of the HubSpot row.
+            .padding(.leading, AccountsSettingsView.iconSize + Theme.Space.m)
             if let hubspot = session.hubspot {
                 HubspotRow(hubspot: hubspot)
                 if hubspot.status?.isConnected == true { HiddenDomains(hubspot: hubspot) }
@@ -79,11 +94,57 @@ private struct AccountSection: View {
         }
     }
 
+    private func rename(_ isRenaming: Bool) { withMotion(Motion.standard) { self.isRenaming = isRenaming } }
+
     private var state: (text: String, isProblem: Bool) {
         let provider = model.environment.providers.first { $0.kind == session.kind }?.shortName ?? session.kind
         if session.needsSignIn { return ("\(provider) · Sign in again to get new mail", true) }
         if session.status.connection == .offline { return ("\(provider) · No connection", true) }
         return (provider, false)
+    }
+}
+
+/// The name in From. Cleared, it is the server's again.
+private struct AccountNameEditor: View {
+    let senders: SendersModel
+    let close: () -> Void
+
+    @State private var name: String
+    @FocusState private var isFocused: Bool
+
+    init(senders: SendersModel, close: @escaping () -> Void) {
+        self.senders = senders
+        self.close = close
+        _name = State(initialValue: senders.settings.accountName ?? "")
+    }
+
+    var body: some View {
+        let serverName = senders.settings.serverName
+        VStack(alignment: .leading, spacing: Theme.Space.s) {
+            HStack(spacing: Theme.Space.s) {
+                TextField("Name", text: $name, prompt: Text(verbatim: serverName ?? "Name").foregroundStyle(Theme.Palette.textTertiary))
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .font(Theme.Font.body)
+                    .focused($isFocused)
+                    .padding(.horizontal, Theme.Space.s + Theme.Space.xxs)
+                    .frame(height: SettingsLayout.controlHeight)
+                    .settingsField(isFocused: isFocused)
+                    .onSubmit(save)
+                    .accessibilityLabel("Name in From")
+                Button("Cancel", action: close).settingsButton()
+                Button("Save", action: save).settingsButton()
+            }
+            SettingsNote(serverName.map { "People see it in the mail you send. Leave it empty to use “\($0)”, the name from the server." }
+                         ?? "People see it in the mail you send. Without a name they see only the address.")
+        }
+        .settingsRow()
+        .onAppear { isFocused = true }
+    }
+
+    private func save() {
+        senders.setAccountName(name)
+        close()
     }
 }
 

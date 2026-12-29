@@ -33,6 +33,14 @@ private extension Harness {
         try await engine.saveDraft(id, DraftContent(to: to, subject: subject, html: "<p>Hello</p>"))
         return id
     }
+    /// Sends a message and reads the name off the copy in Sent.
+    func nameInFrom(_ subject: String, from: String? = nil) async throws -> String? {
+        try await engine.send(try await engine.createDraft(DraftContent(to: [bob], subject: subject, html: "<p>Hello</p>", from: from)))
+        try await eventually { try await onServer(.sent, subject).count == 1 }
+        let sender = try await parsed(try #require(try await onServer(.sent, subject).first)).from.first
+        #expect(sender?.email == from ?? owner.email)
+        return sender?.name
+    }
 }
 
 @Suite struct DraftTests {
@@ -51,26 +59,34 @@ private extension Harness {
         #expect(content.to == [bob] && content.cc == [ann])
     }
 
-    /// Without a name set for the address, From carries the name most of the sent mail has. Messages another app sent
-    /// under its own name, the latest ones too, do not replace it.
-    @Test(arguments: modes) func nameInFromIsTheUsualOne(_ mode: ContainerKind) async throws {
+    /// What the sent mail says is no source for the name: another app may have sent it under a name of its own.
+    @Test(arguments: modes) func nameInFromIsNeverTakenFromSentMail(_ mode: ContainerKind) async throws {
         let date = Date(timeIntervalSince1970: 1_700_100_000)
-        func sent(_ key: Int, _ name: String, to: [EmailAddress], after seconds: TimeInterval) -> FakeMessage {
-            FakeMessage(key: key, from: EmailAddress(name: name, email: owner.email), to: to, subject: "Sent \(key)", text: "Hi",
-                        date: date + seconds, location: .role(.sent))
-        }
-        let own = EmailAddress(email: owner.email)
-        let h = try await harness(mode, extra: [
-            sent(811, "Real Name", to: [bob], after: 0), sent(812, "Real Name", to: [ann], after: 1), sent(813, "Real Name", to: [bob], after: 2),
-            sent(814, "Other App Team", to: [own], after: 3), sent(815, "Other App Team", to: [own], after: 4),
-            sent(816, "Other App Team", to: [own], after: 5), sent(817, "Other App Team", to: [own], after: 6),
-            sent(818, "Other App Team", to: [bob], after: 7),
-        ])
+        let h = try await harness(mode, extra: (0..<5).map {
+            FakeMessage(key: 811 + $0, from: EmailAddress(name: "Other App Team", email: owner.email), to: [bob], subject: "Sent \($0)", text: "Hi",
+                        date: date + Double($0), location: .role(.sent))
+        })
         try await h.engine.open(h.mailbox(.sent).id)
-        try await h.engine.send(try await h.newDraft("Whose name"))
-        try await eventually { try await h.onServer(.sent, "Whose name").count == 1 }
-        let parsed = try await h.parsed(try #require(try await h.onServer(.sent, "Whose name").first))
-        #expect(parsed.from.first?.name == "Real Name")
+        #expect(try await h.nameInFrom("Nobody") == nil)
+        try await h.store.updateServerProfile(RemoteProfile(name: "Real Name"), account: h.account)
+        #expect(try await h.nameInFrom("Somebody") == "Real Name")
+        await h.engine.stop()
+    }
+
+    @Test(arguments: modes) func nameInFromIsTheAddressesOrTheAccounts(_ mode: ContainerKind) async throws {
+        let h = try await harness(mode)
+        let sales = "sales@example.com", plain = "plain@example.com"
+        try await h.store.updateServerProfile(RemoteProfile(name: "Profile Name"), account: h.account)
+        try await h.store.replaceServerIdentities([RemoteIdentity(email: owner.email, isDefault: true, isPrimary: true),
+                                                   RemoteIdentity(email: sales, name: "Sales"), RemoteIdentity(email: plain)], account: h.account)
+        #expect(try await h.nameInFrom("Own") == "Profile Name")
+        #expect(try await h.nameInFrom("Named", from: sales) == "Sales")
+        #expect(try await h.nameInFrom("Plain", from: plain) == "Profile Name")
+        // Typed here: for the account, not for an address that has a name of its own.
+        try await h.store.setAccountName("Typed Name", of: h.account)
+        #expect(try await h.nameInFrom("Own typed") == "Typed Name")
+        #expect(try await h.nameInFrom("Named typed", from: sales) == "Sales")
+        #expect(try await h.nameInFrom("Plain typed", from: plain) == "Typed Name")
         await h.engine.stop()
     }
 

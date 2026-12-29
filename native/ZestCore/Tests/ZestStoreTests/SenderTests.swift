@@ -123,8 +123,60 @@ struct SenderTests {
         #expect(try await senders().identities.map(\.email) == ["Alias@example.com", "me@example.com", "hand@example.com"])
         try await store.replaceServerIdentities([remote("me@example.com")], account: account)
         let all = try await senders()
-        // A name the server stopped giving is kept for the account's own address.
-        #expect(all.identities.map(\.email) == ["me@example.com", "hand@example.com"] && all.defaultIdentity?.name == "Me")
+        // Neither does a name the server stopped giving: the account's is used then.
+        #expect(all.identities.map(\.email) == ["me@example.com", "hand@example.com"] && all.defaultIdentity?.name == nil)
+    }
+
+    @Test func accountNameIsTheUsersThenTheServers() async throws {
+        let photo = try #require(URL(string: "https://photos.example/me"))
+        func sync(_ name: String?, photo: URL? = nil, address: String? = nil) async throws {
+            try await store.updateServerProfile(RemoteProfile(name: name, photoURL: photo), account: account)
+            try await store.replaceServerIdentities([remote("me@example.com", name: address, isDefault: true), remote("alias@example.com"),
+                                                     remote("sales@example.com", name: "Sales")], account: account)
+        }
+        /// Of the account, of an address without a name and of one with its own.
+        func names() async throws -> [String?] {
+            let all = try await senders()
+            return ["me@example.com", "alias@example.com", "sales@example.com"].map { all.name(of: all.identity($0)) }
+        }
+        #expect(try await senders().accountName == nil)
+        try await sync("Google", photo: photo)
+        #expect(try await names() == ["Google", "Google", "Sales"])
+        #expect(try await senders().profile == AccountProfile(serverName: "Google", photoURL: photo))
+        // The name set for the address itself is closer than the owner's.
+        try await sync("Google", address: "Address")
+        #expect(try await names() == ["Address", "Address", "Sales"])
+        #expect(try await senders().profile.photoURL == nil)
+
+        try await store.setAccountName("  Mine ", of: account)
+        try await sync("Renamed", address: "Address")
+        #expect(try await names() == ["Mine", "Mine", "Sales"])
+        // Cleared: the server's again. An answer without a name takes nothing away.
+        try await store.setAccountName(" ", of: account)
+        try await sync(nil)
+        #expect(try await names() == ["Renamed", "Renamed", "Sales"])
+
+        // The account's address has no other name to change.
+        let own = try #require(try await senders().identities.first { $0.origin == .account })
+        try await store.renameIdentity(own.id, to: "By address")
+        #expect(try await senders().profile.ownName == "By address")
+        #expect(try await names() == ["By address", "By address", "Sales"])
+    }
+
+    /// Before, a name typed for the account's address was kept with the address. Only with a password was it surely typed.
+    @Test func migrationKeepsTheTypedName() throws {
+        let queue = try DatabaseQueue()
+        try Schema.migrator.migrate(queue, upTo: "v17-categories")
+        try queue.write { db in
+            for (id, kind) in [(1, "imap"), (2, "gmail")] {
+                try db.execute(sql: "INSERT INTO account (id, kind, email, created_at) VALUES (?, ?, 'me@example.com', 0)", arguments: [id, kind])
+                try db.execute(sql: "INSERT INTO identity (account_id, email, email_key, name, origin) VALUES (?, 'me@example.com', 'me@example.com', 'Me', 'account')",
+                               arguments: [id])
+            }
+        }
+        try Schema.migrator.migrate(queue)
+        let rows = try queue.read { try Row.fetchAll($0, sql: "SELECT a.own_name, i.name FROM account a JOIN identity i ON i.account_id = a.id ORDER BY a.id") }
+        #expect(rows.map { $0["own_name"] as String? } == ["Me", nil] && rows.map { $0["name"] as String? } == [nil, "Me"])
     }
 }
 

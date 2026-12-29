@@ -1,16 +1,21 @@
+import AppKit
 import Observation
 import ZestCore
 import ZestMime
 import ZestStore
 
-/// The addresses of one mailbox and its signatures, for the messages being written and the settings.
+/// The addresses of one mailbox and its signatures, the name and the photo of its owner, for the messages being written and the settings.
 @Observable @MainActor
 final class SendersModel {
     private(set) var settings: SenderSettings
+    /// nil: the owner has none, or it could not be loaded yet.
+    private(set) var photo: NSImage?
 
     @ObservationIgnored private let store: Store
     @ObservationIgnored private let account: AccountID
     @ObservationIgnored private var task: Task<Void, Never>?
+    @ObservationIgnored private var photoURL: URL?
+    @ObservationIgnored private var photoTask: Task<Void, Never>?
     /// Writes go one after another: a later text of a signature never ends up under an earlier one.
     @ObservationIgnored private var lastWrite: Task<Void, Never>?
     @ObservationIgnored var onProblem: (String) -> Void = { _ in }
@@ -35,6 +40,7 @@ final class SendersModel {
                 for try await settings in store.senders(of: account).values {
                     guard let self, !Task.isCancelled else { return }
                     self.settings = settings
+                    self.showPhoto(at: settings.profile.photoURL)
                 }
             } catch {}
         }
@@ -43,6 +49,37 @@ final class SendersModel {
     func cancel() {
         task?.cancel()
         task = nil
+        photoTask?.cancel()
+        photoURL = nil
+    }
+
+    // MARK: - The owner
+
+    /// - Parameter name: empty, or the same as on the server: the name follows the server.
+    func setAccountName(_ name: String) {
+        let name = name.trimmingCharacters(in: .whitespacesAndNewlines), account = account
+        let own = name == settings.serverName ? nil : name
+        write { try await $0.setAccountName(own, of: account) }
+    }
+
+    /// The old photo stays until the new one is loaded.
+    private func showPhoto(at url: URL?) {
+        guard url != photoURL else { return }
+        photoURL = url
+        photoTask?.cancel()
+        guard let url else { return photo = nil }
+        photoTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let image = await Pictures.photo(at: url)
+                guard !Task.isCancelled else { return }
+                if let image {
+                    self?.photo = NSImage(cgImage: image, size: .zero)
+                    return
+                }
+                // No network, most likely.
+                try? await Task.sleep(for: .seconds(600))
+            }
+        }
     }
 
     // MARK: - Addresses

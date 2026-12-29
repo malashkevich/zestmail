@@ -72,7 +72,7 @@ struct ComposingSettingsView: View {
 
     private func note(_ isOnServer: Bool?) -> String {
         switch isOnServer {
-        case true?: "A reply goes out from the address the message came to. The addresses, their names and the default one are set up in the mailbox on the web."
+        case true?: "A reply goes out from the address the message came to. The addresses, their own names and the default one are set up in the mailbox on the web. Your name is in Accounts."
         case false?: "A reply goes out from the address the message came to. A new message goes out from the default one."
         case nil: "Sign in again to change the addresses."
         }

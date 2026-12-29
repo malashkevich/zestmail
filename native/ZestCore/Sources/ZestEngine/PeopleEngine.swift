@@ -38,14 +38,15 @@ public struct PeopleStatus: Sendable, Equatable {
     public init() {}
 }
 
-/// Keeps the address book and the sender's addresses of one account in the database up to date. Both are only read: what
-/// the user changes stays in `Store`. An account may have one part, both or none.
+/// Keeps the address book, the sender's addresses and the owner's name and photo of one account in the database up to date.
+/// They are only read: what the user changes stays in `Store`. An account may have any of the parts or none.
 ///
 /// Life cycle: `init` → `start()` → … → `stop()`.
 public actor PeopleEngine {
     public nonisolated let store: Store
     public nonisolated let account: AccountID
     private let identities: (any IdentityBackend)?
+    private let profile: (any ProfileBackend)?
     private let contacts: (any ContactsBackend)?
     private let pollInterval: Duration
     /// Without a network, how soon to try again.
@@ -54,9 +55,9 @@ public actor PeopleEngine {
     private var loop: Task<Void, Never>?
     private var running: Task<Void, Never>?
 
-    public init(store: Store, account: AccountID, identities: (any IdentityBackend)?, contacts: (any ContactsBackend)?,
-                pollInterval: Duration = .seconds(1800), offlineInterval: Duration = .seconds(60)) {
-        self.store = store; self.account = account; self.identities = identities; self.contacts = contacts
+    public init(store: Store, account: AccountID, identities: (any IdentityBackend)?, profile: (any ProfileBackend)? = nil,
+                contacts: (any ContactsBackend)?, pollInterval: Duration = .seconds(1800), offlineInterval: Duration = .seconds(60)) {
+        self.store = store; self.account = account; self.identities = identities; self.profile = profile; self.contacts = contacts
         self.pollInterval = pollInterval; self.offlineInterval = offlineInterval
     }
 
@@ -66,7 +67,7 @@ public actor PeopleEngine {
 
     /// Synchronizes now and then keeps doing it. Returns at once.
     public func start() {
-        guard loop == nil, identities != nil || contacts != nil else { return }
+        guard loop == nil, identities != nil || profile != nil || contacts != nil else { return }
         let pause = pollInterval, offlinePause = offlineInterval
         loop = Task { [weak self] in
             while !Task.isCancelled {
@@ -100,6 +101,8 @@ public actor PeopleEngine {
         // One part must not stop the other: they need different permissions.
         var identitiesProblem: PeopleStatus.Problem?, contactsProblem: PeopleStatus.Problem?
         do { try await syncIdentities() } catch { identitiesProblem = PeopleStatus.Problem(error) }
+        // Mail works without it, so a failure is not a problem to show: what is known stays, the next pass asks again.
+        try? await syncProfile()
         for list in contacts?.lists ?? [] {
             do { try await sync(list) } catch { contactsProblem = contactsProblem ?? PeopleStatus.Problem(error) }
         }
@@ -122,6 +125,12 @@ public actor PeopleEngine {
             item.signatureHTML = item.signatureHTML.flatMap(MessageSignature.sanitized)
             return item
         }, account: account)
+    }
+
+    private func syncProfile() async throws {
+        guard let found = try await profile?.profile() else { return }
+        try Task.checkCancellation()
+        try await store.updateServerProfile(found, account: account)
     }
 
     private func sync(_ list: ContactList) async throws {

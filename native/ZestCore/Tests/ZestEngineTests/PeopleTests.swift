@@ -274,6 +274,28 @@ private extension Harness {
         #expect(try await h.store.contacts().fetch().count == 1)
     }
 
+    @Test(arguments: modes) func profileFollowsTheServerAndFailsQuietly(_ mode: ContainerKind) async throws {
+        let h = try await Harness(mode), photo = URL(string: "https://photos.example/me")
+        let server = FakeProfileBackend(RemoteProfile(name: "Me Myself", photoURL: photo))
+        let engine = PeopleEngine(store: h.store, account: h.account, identities: nil, profile: server, contacts: nil)
+        func profile() async throws -> AccountProfile { try await h.store.senders(of: h.account).fetch().profile }
+        await engine.refresh()
+        #expect(try await profile() == AccountProfile(serverName: "Me Myself", photoURL: photo))
+        // Neither a refusal nor a failure takes away what is known, and nobody hears of them.
+        await server.set(nil)
+        await engine.refresh()
+        await server.setFailure(BackendError.server(status: 500, message: "x"))
+        await engine.refresh()
+        #expect(try await profile() == AccountProfile(serverName: "Me Myself", photoURL: photo))
+        #expect(engine.status.identitiesProblem == nil && engine.status.contactsProblem == nil && engine.status.lastSyncedAt != nil)
+
+        try await h.store.setAccountName("Mine", of: h.account)
+        await server.setFailure(nil)
+        await server.set(RemoteProfile(name: "New Name"))
+        await engine.refresh()
+        #expect(try await profile() == AccountProfile(ownName: "Mine", serverName: "New Name"))
+    }
+
     /// Two accounts in one database: each engine writes only its own.
     @Test(arguments: modes) func accountsStayApart(_ mode: ContainerKind) async throws {
         let first = try await Harness(mode), second = try await Harness(mode, store: first.store, email: "two@example.com")

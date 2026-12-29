@@ -40,7 +40,9 @@ struct SenderSettingsRows: View {
     private func edit(_ form: IdentityForm?) { withMotion(Motion.standard) { self.form = form } }
 
     private func row(_ identity: SenderIdentity, isOnly: Bool) -> some View {
-        HStack(spacing: Theme.Space.m) {
+        // As it is in From, also when it is the account's.
+        let name = senders.settings.name(of: identity)
+        return HStack(spacing: Theme.Space.m) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: Theme.Space.s) {
                     Text(identity.email)
@@ -58,7 +60,7 @@ struct SenderSettingsRows: View {
                             .background(RoundedRectangle(cornerRadius: Theme.Radius.small).fill(Theme.Palette.field))
                     }
                 }
-                if let name = identity.name { Text(name).font(Theme.Font.small).foregroundStyle(Theme.Palette.textSecondary) }
+                if let name { Text(name).font(Theme.Font.small).foregroundStyle(Theme.Palette.textSecondary) }
             }
             Spacer(minLength: Theme.Space.s)
             if !senders.settings.signatures.isEmpty {
@@ -69,7 +71,7 @@ struct SenderSettingsRows: View {
             }
             if isOnServer == false {
                 Menu {
-                    Button("Change Name…") { edit(IdentityForm(identity)) }
+                    Button("Change Name…") { edit(IdentityForm(identity, in: senders.settings)) }
                     if !identity.isDefault { Button("Make Default") { senders.makeDefault(identity) } }
                     if identity.origin == .local { Button("Remove", role: .destructive) { senders.remove(identity) } }
                 } label: {
@@ -82,7 +84,7 @@ struct SenderSettingsRows: View {
                 .accessibilityLabel("Actions for \(identity.email)")
             }
         }
-        .settingsRow(hasDetail: identity.name != nil)
+        .settingsRow(hasDetail: name != nil)
     }
 
     private func choices(for identity: SenderIdentity) -> [SenderIdentity.SignatureChoice] {
@@ -105,9 +107,9 @@ private struct IdentityForm {
     var email = ""
 
     init() {}
-    init(_ identity: SenderIdentity) {
+    init(_ identity: SenderIdentity, in settings: SenderSettings) {
         self.identity = identity
-        name = identity.name ?? ""
+        name = (identity.origin == .account ? settings.accountName : identity.name) ?? ""
         email = identity.email
     }
 }

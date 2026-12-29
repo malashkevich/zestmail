@@ -8,6 +8,7 @@ public struct Account: Identifiable, Hashable, Sendable {
     /// Which backend serves the account. Only the app's composition root understands it.
     public var kind: String
     public var email: String
+    /// As the server gave it, or as it was at sign-in. What mail goes out under is `SenderSettings.accountName`.
     public var displayName: String?
     public var backendConfig: Data?
 }

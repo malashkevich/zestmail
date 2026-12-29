@@ -34,6 +34,35 @@ public actor FakeIdentityBackend: IdentityBackend {
     }
 }
 
+/// The owner "as the provider knows them", in memory.
+public actor FakeProfileBackend: ProfileBackend {
+    private var current: RemoteProfile?
+    private var failure: (any Error)?
+
+    /// - Parameter profile: nil: the server does not tell.
+    public init(_ profile: RemoteProfile?) { current = profile }
+
+    public func profile() async throws -> RemoteProfile? {
+        if let failure { throw failure }
+        return current
+    }
+
+    public func set(_ profile: RemoteProfile?) { current = profile }
+    /// Every request fails until this is called with nil.
+    public func setFailure(_ error: (any Error)?) { failure = error }
+
+    public static func demo(owner: EmailAddress, hasPhoto: Bool) -> FakeProfileBackend {
+        FakeProfileBackend(RemoteProfile(name: owner.name, photoURL: hasPhoto ? URL(string: demoPhoto) : nil))
+    }
+
+    /// A drawn face, right in the address: the demo does not touch the network.
+    private static let demoPhoto = "data:image/png;base64,"
+        + "iVBORw0KGgoAAAANSUhEUgAAAGAAAABgAgMAAACf9p+rAAAADFBMVEXJ3aby07g+WipKNSjStA2uAAAA+UlEQVR42u3UMQ6CMBQG4FrCwsLEJb"
+        + "hEOYKDxNGj2KMwkp6CS3gPFjcMAqWRtv+Dmkh08I390ve/plDG/vXdSvu+hdAPRWzAW8QIHdEJ9Yo0NDgChQgNHREBQiiIDDShkBpog+FRTnX1"
+        + "4K7h4oIw4J5Q3DSc94Ryrh0hNdDuB5EB72rNyb0vzgALhkzDyYNYwzEcDhqKcGAawK+W4aFWIMZDzSHwZchwp2ng4vdeODUUWs9HqP31RE1VwU"
+        + "aoGTcgUQJKUQr34i+QaCZ/LqWIXhTwJUgcYYfkS6iJCCuEAm6D3IbEhmobchvqbVCKmPdt4C7Iz0PiQrUGTx0ozIN4W6Y6AAAAAElFTkSuQmCC"
+}
+
 /// An address book "server" in memory with a change log, so that cursors work the way a real one's do.
 public actor FakeContactsBackend: ContactsBackend {
     private struct Entry { var contact: RemoteContact?; var version: Int }

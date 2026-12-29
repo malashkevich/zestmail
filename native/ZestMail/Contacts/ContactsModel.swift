@@ -55,8 +55,9 @@ final class ContactsModel {
         detach(account)
         guard let connected else { return }
         serverSenders[account] = connected.identities != nil
-        guard connected.identities != nil || connected.contacts != nil else { return }
-        let engine = PeopleEngine(store: store, account: account, identities: connected.identities, contacts: connected.contacts)
+        guard connected.identities != nil || connected.profile != nil || connected.contacts != nil else { return }
+        let engine = PeopleEngine(store: store, account: account, identities: connected.identities, profile: connected.profile,
+                                  contacts: connected.contacts)
         engines[account] = engine
         statusTasks[account] = Task { [weak self] in
             for await status in engine.statuses() {

@@ -34,7 +34,7 @@ import Testing
             "client_id": "123-abc.apps.googleusercontent.com",
             "redirect_uri": "http://127.0.0.1:53111",
             "response_type": "code",
-            "scope": "openid email https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events "
+            "scope": "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/calendar.events "
                 + "https://www.googleapis.com/auth/calendar.calendarlist.readonly https://www.googleapis.com/auth/calendar.freebusy "
                 + "https://www.googleapis.com/auth/contacts.readonly https://www.googleapis.com/auth/contacts.other.readonly "
                 + "https://www.googleapis.com/auth/gmail.settings.basic",
@@ -47,7 +47,7 @@ import Testing
         // The secret never gets into the browser address; "+" is encoded rather than left as a space
         #expect(!url.absoluteString.contains("GOCSPX"))
         #expect(url.absoluteString.contains("code_challenge=ch%2B%2F%3D"))
-        #expect(url.absoluteString.contains("scope=openid%20email%20https%3A%2F%2F"))
+        #expect(url.absoluteString.contains("scope=openid%20email%20profile%20https%3A%2F%2F"))
     }
 
     /// The hint is there to skip the account chooser, so the chooser is not asked for.

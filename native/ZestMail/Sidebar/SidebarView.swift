@@ -379,7 +379,7 @@ private struct UnreadCount: View {
     }
 }
 
-/// The account on the screen: avatar, address, the number of unread messages in Inbox. A click opens a menu of our
+/// The account on the screen: photo or letter, address, the number of unread messages in Inbox. A click opens a menu of our
 /// own drawing (`AccountPopover`): it adds an account and holds the actions of this one.
 private struct AccountBlock: View {
     let model: AppModel
@@ -391,13 +391,23 @@ private struct AccountBlock: View {
         let email = session.email, unread = model.unread(in: session)
         Button { isOpen.toggle() } label: {
             HStack(spacing: 9) {
-                // Lime as text is fine here: the rail is dark in both themes.
-                Text(email.first.map { String($0).uppercased() } ?? "?")
-                    .font(.system(size: 11.5, weight: .bold))
-                    .foregroundStyle(Theme.Palette.zest)
-                    .frame(width: Metrics.avatarSize, height: Metrics.avatarSize)
-                    .background(RoundedRectangle(cornerRadius: Metrics.avatarRadius)
-                        .fill(Theme.Palette.zest.opacity(0.22)))
+                if let photo = session.senders.photo {
+                    Image(nsImage: photo)
+                        .resizable()
+                        .interpolation(.high)
+                        .scaledToFill()
+                        .frame(width: Metrics.avatarSize, height: Metrics.avatarSize)
+                        .clipShape(RoundedRectangle(cornerRadius: Metrics.avatarRadius))
+                        .accessibilityHidden(true)
+                } else {
+                    // Lime as text is fine here: the rail is dark in both themes.
+                    Text(email.first.map { String($0).uppercased() } ?? "?")
+                        .font(.system(size: 11.5, weight: .bold))
+                        .foregroundStyle(Theme.Palette.zest)
+                        .frame(width: Metrics.avatarSize, height: Metrics.avatarSize)
+                        .background(RoundedRectangle(cornerRadius: Metrics.avatarRadius)
+                            .fill(Theme.Palette.zest.opacity(0.22)))
+                }
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 6) {
                         Text(email)

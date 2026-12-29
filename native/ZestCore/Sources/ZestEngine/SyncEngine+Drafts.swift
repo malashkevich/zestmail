@@ -306,36 +306,11 @@ extension SyncEngine {
         let senders = try await store.senders(of: account).fetch(), chosen = draft.content.from
         let identity = senders.identity(chosen)
         if let chosen, identity == nil, !isDraft { throw EngineError.identityUnavailable(chosen) }
-        let owner = try await ownerEmail(), email = identity?.email ?? chosen ?? owner
-        let name = try await ownName(identity: identity, email: email, owner: owner, senders: senders)
+        let email: String
+        if let known = identity?.email ?? chosen { email = known } else { email = try await ownerEmail() }
         let messageID = MessageComposer.newMessageID(for: email)
-        return (try await Self.compose(draft, from: ParsedAddress(name: name, email: email), replyTo: identity?.replyTo, messageID: messageID), messageID)
-    }
-
-    /// The name set for the address. Without one: as in the latest sent messages from it, then as for the account's own
-    /// address.
-    private func ownName(identity: SenderIdentity?, email: String, owner: String, senders: SenderSettings) async throws -> String? {
-        if let name = identity?.name { return name }
-        if let name = try await learnedName(email) { return name }
-        guard email.caseInsensitiveCompare(owner) != .orderedSame else { return nil }
-        if let name = senders.identity(owner)?.name { return name }
-        return try await learnedName(owner)
-    }
-
-    /// The name the address had most often in the latest sent messages; of equally frequent ones, the latest. One message
-    /// must not decide: another mail app may have sent a few under a name of its own. Its test messages, which go from the
-    /// address to itself, do not count at all.
-    private func learnedName(_ email: String) async throws -> String? {
-        guard let sent = try await store.mailbox(of: account, role: .sent).fetch() else { return nil }
-        func isSame(_ address: EmailAddress) -> Bool { address.email.caseInsensitiveCompare(email) == .orderedSame }
-        var counts: [String: Int] = [:], names: [String] = []
-        for row in try await store.messages(in: sent.id, limit: 50).fetch() where row.to.isEmpty || !row.to.allSatisfy(isSame) {
-            guard let name = row.from.first(where: isSame)?.name, !name.isEmpty, !name.contains("@") else { continue }
-            if counts[name] == nil { names.append(name) }
-            counts[name, default: 0] += 1
-        }
-        // `names` is newest first, and `max` keeps the first of equal ones.
-        return names.max { counts[$0, default: 0] < counts[$1, default: 0] }
+        return (try await Self.compose(draft, from: ParsedAddress(name: senders.name(of: identity), email: email), replyTo: identity?.replyTo,
+                                       messageID: messageID), messageID)
     }
 
     @concurrent

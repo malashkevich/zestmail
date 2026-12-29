@@ -20,6 +20,7 @@ enum Schema {
         migrator.registerMigration("v15-people") { db in try db.execute(sql: v15) }
         migrator.registerMigration("v16-splits") { db in try db.execute(sql: v16) }
         migrator.registerMigration("v17-categories") { db in try db.execute(sql: v17) }
+        migrator.registerMigration("v18-profile") { db in try db.execute(sql: v18) }
         return migrator
     }
 
@@ -751,5 +752,14 @@ enum Schema {
         category TEXT NOT NULL,
         UNIQUE (account_id, email)
     );
+    """
+
+    private static let v18 = """
+    -- The owner's name as the user has typed it here; it wins over account.display_name, which is the server's. NULL: not typed.
+    ALTER TABLE account ADD COLUMN own_name TEXT;
+    ALTER TABLE account ADD COLUMN photo_url TEXT;
+    -- With a password no server tells a name: the one on the account's address was typed here.
+    UPDATE account SET own_name = (SELECT name FROM identity WHERE account_id = account.id AND origin = 'account') WHERE kind = 'imap';
+    UPDATE identity SET name = NULL WHERE origin = 'account' AND account_id IN (SELECT id FROM account WHERE kind = 'imap');
     """
 }

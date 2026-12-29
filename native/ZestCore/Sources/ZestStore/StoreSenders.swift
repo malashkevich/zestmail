@@ -26,13 +26,12 @@ public struct SenderIdentity: Identifiable, Hashable, Sendable {
     }
     public var id: IdentityID
     public var email: String
-    /// nil: not set, the account's usual name is used.
+    /// nil: not set, see `SenderSettings.name(of:)`.
     public var name: String?
     public var replyTo: String?
     public var origin: Origin
     public var isDefault: Bool
     public var signature: SignatureChoice
-    public var address: EmailAddress { EmailAddress(name: name, email: email) }
 }
 
 public struct MailSignature: Identifiable, Hashable, Sendable {
@@ -46,16 +45,44 @@ public struct MailSignature: Identifiable, Hashable, Sendable {
     public var isEdited: Bool
 }
 
+/// The owner of an account.
+public struct AccountProfile: Hashable, Sendable {
+    /// Typed by the user on this Mac. The server never changes it.
+    public var ownName: String?
+    public var serverName: String?
+    public var photoURL: URL?
+    public init(ownName: String? = nil, serverName: String? = nil, photoURL: URL? = nil) {
+        self.ownName = ownName; self.serverName = serverName; self.photoURL = photoURL
+    }
+}
+
 /// Everything about the sender of one account.
 public struct SenderSettings: Hashable, Sendable {
     /// The default one first, then the account's address, then the others by address. Never empty for an existing account.
     public var identities: [SenderIdentity]
     /// In the order they were added.
     public var signatures: [MailSignature]
+    public var profile: AccountProfile
 
-    public init(identities: [SenderIdentity] = [], signatures: [MailSignature] = []) {
-        self.identities = identities; self.signatures = signatures
+    public init(identities: [SenderIdentity] = [], signatures: [MailSignature] = [], profile: AccountProfile = .init()) {
+        self.identities = identities; self.signatures = signatures; self.profile = profile
     }
+
+    /// The name the server gives: the one set for the account's address, else the owner's.
+    public var serverName: String? { identities.first { $0.origin == .account }?.name ?? profile.serverName }
+
+    /// The name mail from the account's address goes out under. nil: none is known, From has only the address.
+    public var accountName: String? { profile.ownName ?? serverName }
+
+    /// The name in From. An address without a name of its own goes out under the account's; nil is an address that is no
+    /// longer in the list.
+    public func name(of identity: SenderIdentity?) -> String? {
+        guard let identity, identity.origin != .account else { return accountName }
+        return identity.name ?? accountName
+    }
+
+    /// The address as it is in From.
+    public func address(of identity: SenderIdentity) -> EmailAddress { EmailAddress(name: name(of: identity), email: identity.email) }
 
     public var defaultIdentity: SenderIdentity? { identities.first(where: \.isDefault) ?? identities.first }
 
@@ -107,7 +134,18 @@ extension Store {
             return MailSignature(id: row["id"], name: row["name"], html: html, isImported: isImported,
                                  isEdited: isImported && html != row["server_html"] as String?)
         }
-        return SenderSettings(identities: identities, signatures: signatures)
+        let profile = try Row.fetchOne(db, sql: "SELECT own_name, display_name, photo_url FROM account WHERE id = ?", arguments: [account]).map { row in
+            AccountProfile(ownName: row["own_name"], serverName: nonEmpty(row["display_name"]),
+                           photoURL: (row["photo_url"] as String?).flatMap(URL.init(string:)))
+        }
+        return SenderSettings(identities: identities, signatures: signatures, profile: profile ?? AccountProfile())
+    }
+
+    /// The owner's name, typed by the user. Empty: the server's is used again.
+    public func setAccountName(_ name: String?, of account: AccountID) async throws {
+        try await write { db in
+            try db.execute(sql: "UPDATE account SET own_name = ? WHERE id = ?", arguments: [Self.nonEmpty(name), account])
+        }
     }
 
     /// Adds an address to write from. One that is already there only gets the new name.
@@ -124,9 +162,13 @@ extension Store {
         }
     }
 
-    /// The name in From. For an address set up on the server the next synchronization brings back the server's name.
+    /// The name in From. The name of the account's own address is the account's. For another address set up on the server the
+    /// next synchronization brings back the server's name.
     public func renameIdentity(_ id: IdentityID, to name: String?) async throws {
         try await write { db in
+            try db.execute(sql: "UPDATE account SET own_name = ? WHERE id = (SELECT account_id FROM identity WHERE id = ? AND origin = 'account')",
+                           arguments: [Self.nonEmpty(name), id])
+            guard db.changesCount == 0 else { return }
             try db.execute(sql: "UPDATE identity SET name = ? WHERE id = ?", arguments: [Self.nonEmpty(name), id])
         }
     }
@@ -235,7 +277,7 @@ extension Store {
                 if item.isDefault { defaultKey = key }
                 try db.execute(sql: """
                     INSERT INTO identity (account_id, email, email_key, name, reply_to, origin) VALUES (?, ?, ?, ?, ?, 'server')
-                    ON CONFLICT (account_id, email_key) DO UPDATE SET name = COALESCE(excluded.name, CASE WHEN origin = 'account' THEN name END),
+                    ON CONFLICT (account_id, email_key) DO UPDATE SET name = excluded.name,
                         reply_to = excluded.reply_to, origin = CASE WHEN origin = 'account' THEN origin ELSE 'server' END
                     """, arguments: [account, item.email, key, Self.nonEmpty(item.name), Self.nonEmpty(item.replyTo)])
                 try Self.importSignature(item, key: key, account: account, in: db)
@@ -254,6 +296,14 @@ extension Store {
                 try db.execute(sql: "UPDATE identity SET is_default = (email_key = ?) WHERE account_id = ?", arguments: [key, account])
             }
             try Self.ensureDefaultIdentity(of: account, in: db)
+        }
+    }
+
+    /// The name and the photo of the owner on the server. A name the server did not tell stays as it was.
+    package func updateServerProfile(_ profile: RemoteProfile, account: AccountID) async throws {
+        try await write { db in
+            try db.execute(sql: "UPDATE account SET display_name = COALESCE(?, display_name), photo_url = ? WHERE id = ?",
+                           arguments: [Self.nonEmpty(profile.name), profile.photoURL?.absoluteString, account])
         }
     }
 

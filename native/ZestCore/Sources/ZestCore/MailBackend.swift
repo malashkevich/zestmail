@@ -313,14 +313,17 @@ public struct ConnectedAccount: Sendable {
     public var calendar: (any CalendarBackend)?
     /// The addresses the server lets the owner write from. nil: the server does not tell, the user adds them by hand.
     public var identities: (any IdentityBackend)?
+    /// The name and the photo of the owner. nil: the server does not tell, the user types the name.
+    public var profile: (any ProfileBackend)?
     /// The address book of the same account. nil: this kind of account has none, only contacts kept on this Mac.
     public var contacts: (any ContactsBackend)?
     /// Blocking senders on the server. nil: the server cannot do it, blocked mail is moved while the app is running.
     public var filters: (any FilterBackend)?
     public init(kind: String, email: String, backend: any MailBackend, calendar: (any CalendarBackend)? = nil,
-                identities: (any IdentityBackend)? = nil, contacts: (any ContactsBackend)? = nil, filters: (any FilterBackend)? = nil) {
+                identities: (any IdentityBackend)? = nil, profile: (any ProfileBackend)? = nil, contacts: (any ContactsBackend)? = nil,
+                filters: (any FilterBackend)? = nil) {
         self.kind = kind; self.email = email; self.backend = backend; self.calendar = calendar
-        self.identities = identities; self.contacts = contacts; self.filters = filters
+        self.identities = identities; self.profile = profile; self.contacts = contacts; self.filters = filters
     }
 }
 

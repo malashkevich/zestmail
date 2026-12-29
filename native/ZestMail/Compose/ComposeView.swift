@@ -211,12 +211,12 @@ private struct SenderMenu: View {
     let model: ComposeModel
 
     var body: some View {
-        let identity = model.identity, text = identity.map { MailFormat.fullAddress($0.address) } ?? model.sender ?? ""
+        let settings = model.senders.settings, identity = model.identity, text = identity.map { MailFormat.fullAddress(settings.address(of: $0)) } ?? model.sender ?? ""
         Menu {
             Picker("From", selection: Binding { identity?.id } set: { id in
-                if let chosen = model.senders.settings.identities.first(where: { $0.id == id }) { model.write(from: chosen) }
+                if let chosen = settings.identities.first(where: { $0.id == id }) { model.write(from: chosen) }
             }) {
-                ForEach(model.senders.settings.identities) { Text(MailFormat.fullAddress($0.address)).tag(Optional($0.id)) }
+                ForEach(settings.identities) { Text(MailFormat.fullAddress(settings.address(of: $0))).tag(Optional($0.id)) }
             }
             .pickerStyle(.inline)
             .labelsHidden()

@@ -68,6 +68,38 @@ struct PeopleTests {
         #expect(sleeps.count == GooglePeopleBackend.maxRetries)
     }
 
+    @Test func ownerProfile() async throws {
+        let (backend, transport) = make { _ in .json("""
+            {"resourceName":"people/1","etag":"x",
+             "names":[{"displayName":"Nick"},{"metadata":{"primary":true},"displayName":"Owner Example"}],
+             "photos":[{"metadata":{"primary":true},"url":"https://lh3.example/a/generated=s100","default":true},{"url":"https://lh3.example/a/own=s100"}]}
+            """) }
+        #expect(try await backend.profile() == RemoteProfile(name: "Owner Example", photoURL: URL(string: "https://lh3.example/a/own=s100")))
+        let request = transport.requests[0]
+        #expect(request.path == "/v1/people/me" && request.query("personFields") == ["names,photos"])
+
+        let (generated, _) = make { _ in .json(#"{"names":[{"displayName":"Owner"}],"photos":[{"url":"https://lh3.example/a/x","default":true}]}"#) }
+        #expect(try await generated.profile() == RemoteProfile(name: "Owner"))
+    }
+
+    /// A session from before the app asked for the profile: no profile, and no error either.
+    @Test func ownerProfileWithoutAccess() async throws {
+        for body in [#"{"resourceName":"people/1","etag":"x"}"#, #"{"names":[],"photos":[]}"#] {
+            let (empty, _) = make { _ in .json(body) }
+            #expect(try await empty.profile() == nil)
+        }
+        for reason in ["ACCESS_TOKEN_SCOPE_INSUFFICIENT", "SERVICE_DISABLED", "SOMETHING_ELSE"] {
+            let (refused, _) = make { _ in .json(#"{"error":{"code":403,"message":"No.","status":"PERMISSION_DENIED","details":[{"reason":"\#(reason)"}]}}"#, status: 403) }
+            #expect(try await refused.profile() == nil, "\(reason)")
+        }
+        let (unauthorized, _) = make { request in
+            request.url?.host() == "oauth2.googleapis.com" ? refreshReply() : .json(#"{"error":{"code":401,"status":"UNAUTHENTICATED"}}"#, status: 401)
+        }
+        #expect(try await unauthorized.profile() == nil)
+        let (broken, _) = make { _ in .json(#"{"error":{"code":500}}"#, status: 500) }
+        await #expect(throws: BackendError.self) { _ = try await broken.profile() }
+    }
+
     @Test func sendAsAddresses() async throws {
         let (backend, transport) = try makeBackend { _ in .json("""
             {"sendAs":[

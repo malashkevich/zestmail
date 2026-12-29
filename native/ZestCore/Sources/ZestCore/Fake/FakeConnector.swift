@@ -11,6 +11,7 @@ public actor FakeConnector: BrowserSignInConnector {
         /// Only a labels mailbox has these, like the servers it imitates: with folders the user adds addresses and
         /// contacts by hand.
         public let identities: FakeIdentityBackend?
+        public let profile: FakeProfileBackend?
         public let contacts: FakeContactsBackend?
         /// The same with blocking on the server.
         public let filters: FakeFilterBackend?
@@ -40,6 +41,8 @@ public actor FakeConnector: BrowserSignInConnector {
                                                                           deletesPermanently: mode == .folders),
                     calendar: .demo(owner: dataset.owner, delay: backendDelay),
                     identities: mode == .labels ? .demo(owner: dataset.owner) : nil,
+                    // One with a photo and one without.
+                    profile: mode == .labels ? .demo(owner: dataset.owner, hasPhoto: index == 0) : nil,
                     contacts: mode == .labels ? (index == 0 ? .demo() : .demoPersonal()) : nil,
                     filters: mode == .labels ? FakeFilterBackend() : nil)
         }
@@ -94,6 +97,6 @@ public actor FakeConnector: BrowserSignInConnector {
 
     private func account(for mailbox: Mailbox) -> ConnectedAccount {
         ConnectedAccount(kind: kind, email: mailbox.email, backend: mailbox.backend, calendar: mailbox.calendar,
-                         identities: mailbox.identities, contacts: mailbox.contacts, filters: mailbox.filters)
+                         identities: mailbox.identities, profile: mailbox.profile, contacts: mailbox.contacts, filters: mailbox.filters)
     }
 }
