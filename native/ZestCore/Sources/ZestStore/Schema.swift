@@ -21,6 +21,7 @@ enum Schema {
         migrator.registerMigration("v16-splits") { db in try db.execute(sql: v16) }
         migrator.registerMigration("v17-categories") { db in try db.execute(sql: v17) }
         migrator.registerMigration("v18-profile") { db in try db.execute(sql: v18) }
+        migrator.registerMigration("v19-address-names") { db in try db.execute(sql: v19) }
         return migrator
     }
 
@@ -761,5 +762,11 @@ enum Schema {
     -- With a password no server tells a name: the one on the account's address was typed here.
     UPDATE account SET own_name = (SELECT name FROM identity WHERE account_id = account.id AND origin = 'account') WHERE kind = 'imap';
     UPDATE identity SET name = NULL WHERE origin = 'account' AND account_id IN (SELECT id FROM account WHERE kind = 'imap');
+    """
+
+    private static let v19 = """
+    -- The name of an address set up on the server, as the user has typed it here; it wins over identity.name, which is the
+    -- server's there. NULL: not typed.
+    ALTER TABLE identity ADD COLUMN own_name TEXT;
     """
 }

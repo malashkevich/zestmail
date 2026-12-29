@@ -26,7 +26,7 @@ public struct SenderIdentity: Identifiable, Hashable, Sendable {
     }
     public var id: IdentityID
     public var email: String
-    /// nil: not set, see `SenderSettings.name(of:)`.
+    /// The one typed here, else the server's. nil: not set, see `SenderSettings.name(of:)`.
     public var name: String?
     public var replyTo: String?
     public var origin: Origin
@@ -124,7 +124,7 @@ extension Store {
             case let ("chosen", id?): .chosen(id)
             default: .none
             }
-            return SenderIdentity(id: row["id"], email: row["email"], name: row["name"], replyTo: row["reply_to"],
+            return SenderIdentity(id: row["id"], email: row["email"], name: row["own_name"] ?? row["name"], replyTo: row["reply_to"],
                                   origin: SenderIdentity.Origin(rawValue: row["origin"]) ?? .local, isDefault: row["is_default"],
                                   signature: choice)
         }
@@ -163,13 +163,16 @@ extension Store {
     }
 
     /// The name in From. The name of the account's own address is the account's. For another address set up on the server the
-    /// next synchronization brings back the server's name.
+    /// typed name stays over the server's; empty: the server's is used again.
     public func renameIdentity(_ id: IdentityID, to name: String?) async throws {
         try await write { db in
             try db.execute(sql: "UPDATE account SET own_name = ? WHERE id = (SELECT account_id FROM identity WHERE id = ? AND origin = 'account')",
                            arguments: [Self.nonEmpty(name), id])
             guard db.changesCount == 0 else { return }
-            try db.execute(sql: "UPDATE identity SET name = ? WHERE id = ?", arguments: [Self.nonEmpty(name), id])
+            try db.execute(sql: """
+                UPDATE identity SET own_name = CASE WHEN origin = 'server' THEN ?1 END,
+                    name = CASE WHEN origin = 'server' THEN name ELSE ?1 END WHERE id = ?2
+                """, arguments: [Self.nonEmpty(name), id])
         }
     }
 

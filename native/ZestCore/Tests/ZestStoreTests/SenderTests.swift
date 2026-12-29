@@ -161,6 +161,14 @@ struct SenderTests {
         try await store.renameIdentity(own.id, to: "By address")
         #expect(try await senders().profile.ownName == "By address")
         #expect(try await names() == ["By address", "By address", "Sales"])
+
+        // A name typed for an address of the server stays over the server's, and an empty one gives the server's back.
+        let sales = try #require(try await senders().identity("sales@example.com"))
+        try await store.renameIdentity(sales.id, to: "Typed")
+        try await sync("Renamed")
+        #expect(try await names() == ["By address", "By address", "Typed"])
+        try await store.renameIdentity(sales.id, to: "")
+        #expect(try await names() == ["By address", "By address", "Sales"])
     }
 
     /// Before, a name typed for the account's address was kept with the address. Only with a password was it surely typed.

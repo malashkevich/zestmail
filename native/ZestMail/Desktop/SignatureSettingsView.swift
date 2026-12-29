@@ -69,20 +69,19 @@ struct SenderSettingsRows: View {
                     ForEach(choices(for: identity), id: \.self) { Text(choiceName($0)) }
                 }
             }
-            if isOnServer == false {
-                Menu {
-                    Button("Change Name…") { edit(IdentityForm(identity, in: senders.settings)) }
-                    if !identity.isDefault { Button("Make Default") { senders.makeDefault(identity) } }
-                    if identity.origin == .local { Button("Remove", role: .destructive) { senders.remove(identity) } }
-                } label: {
-                    Image(systemName: "ellipsis").foregroundStyle(Theme.Palette.textSecondary)
-                }
-                .menuStyle(.button)
-                .menuIndicator(.hidden)
-                .settingsButton()
-                .fixedSize()
-                .accessibilityLabel("Actions for \(identity.email)")
+            // The name can be typed for any address; the default one of a mailbox that keeps them is chosen there.
+            Menu {
+                Button("Change Name…") { edit(IdentityForm(identity, in: senders.settings)) }
+                if isOnServer == false, !identity.isDefault { Button("Make Default") { senders.makeDefault(identity) } }
+                if identity.origin == .local { Button("Remove", role: .destructive) { senders.remove(identity) } }
+            } label: {
+                Image(systemName: "ellipsis").foregroundStyle(Theme.Palette.textSecondary)
             }
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .settingsButton()
+            .fixedSize()
+            .accessibilityLabel("Actions for \(identity.email)")
         }
         .settingsRow(hasDetail: name != nil)
     }
