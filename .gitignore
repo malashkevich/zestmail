@@ -4,3 +4,6 @@ node_modules/
 # Working notes and the design kit stay on the owner's Mac
 /design/
 /docs/
+
+# Working copies of Claude Code sessions
+/.claude/worktrees/
